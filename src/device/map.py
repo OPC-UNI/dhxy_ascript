@@ -14,6 +14,8 @@
   世界地图右键模板位置；两者均带 1s 确认等待，复检仍打开才点击——
   防关闭/传送动画瞬态误检点击落到游戏世界取消寻路）
 - find_template：模板查找（返回窗口相对坐标）
+- match_green_link_np：绿字链接掩码匹配（半透明面板后景漂移场景，
+  灰模板分数随背景起伏，见函数说明）
 
 坐标约定：全部使用窗口相对坐标，由调用方通过 human_click 转屏幕坐标。
 """
@@ -713,6 +715,78 @@ def match_frame_multi(img_np, icons, threshold=0.8, regions=None):
         h, w = tpl.shape[:2]
         result[icon] = (ox + max_loc[0] + w // 2, oy + max_loc[1] + h // 2)
     return result
+
+
+# ---- 绿字链接掩码匹配（半透明面板背景随场景漂移，灰模板分数不稳；
+#      2026-11-28 自动面板「取消」链接实机教训） ----
+# 判定与 task_tracker.green_mask 同源（亮绿文字）：G 通道亮度下限 +
+# 对 R/B 的色相优势。R/B 条件对称，BGR/RGB 帧通用。
+GREEN_LINK_MIN_G = 150       # 亮绿文字 G 下限（链接文字/下划线为亮绿）
+GREEN_LINK_DOMINANCE = 30    # G 须高出 R/B 的差值
+GREEN_LINK_MIN_PX = 20       # 模板亮绿像素少于此值不做掩码匹配（退化为噪声）
+_GREEN_LINK_CACHE = {}       # icon -> (mtime_ns, 绿掩码 float32 或 None)
+
+
+def _bright_green_mask(img):
+    """亮绿像素布尔掩码（R/B 对称判定，BGR/RGB 帧通用）。"""
+    g = img[:, :, 1].astype(np.int16)
+    r = img[:, :, 0].astype(np.int16)
+    b = img[:, :, 2].astype(np.int16)
+    return (g > GREEN_LINK_MIN_G) & (g > r + GREEN_LINK_DOMINANCE) \
+        & (g > b + GREEN_LINK_DOMINANCE)
+
+
+def _green_link_mask(icon):
+    """模板的亮绿像素掩码（float32 0/1；磁盘解码一次后按 mtime 缓存）。"""
+    path = Path(R.img(icon))
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        return None
+    cached = _GREEN_LINK_CACHE.get(icon)
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    tpl = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if tpl is None:
+        return None
+    mask = _bright_green_mask(tpl).astype(np.float32)
+    if mask.sum() < GREEN_LINK_MIN_PX:
+        mask = None  # 非绿字模板不适合掩码匹配
+    _GREEN_LINK_CACHE[icon] = (mtime, mask)
+    return mask
+
+
+def match_green_link_np(img_np, icon, region=None):
+    """绿字链接掩码匹配：返回 (绿字覆盖率, 匹配中心)。
+
+    半透明面板（自动面板等）的后景随战斗场景变化，灰模板分数实测
+    0.687~0.883 漂移（2026-11-28 捕捉环教训：取消自动=0.845 差 0.005
+    未达 0.85 点击门，自动战斗未取消）。本接口只比对亮绿文字形状：
+    以模板亮绿像素为掩码做相关，覆盖率=模板绿字落在帧内亮绿像素上的
+    比例，背景完全不参与——实机同帧「取消」链接覆盖率 1.000，异体
+    链接（「自动」）交叉 ≤0.61，阈值判定余量充分。
+
+    region=(l,t,r,b) 限定搜索条带（不回退全帧，由调用方标定）；
+    模板缺失/非绿字模板/大于搜索区返回 (0.0, (0, 0))。
+    """
+    tpl_mask = _green_link_mask(icon)
+    if tpl_mask is None:
+        return 0.0, (0, 0)
+    search = img_np
+    ox = oy = 0
+    if region is not None:
+        l, t, r, b = region
+        search = img_np[max(0, t):min(img_np.shape[0], b),
+                        max(0, l):min(img_np.shape[1], r)]
+        ox, oy = max(0, l), max(0, t)
+    th, tw = tpl_mask.shape
+    if th > search.shape[0] or tw > search.shape[1]:
+        return 0.0, (0, 0)
+    frame_mask = _bright_green_mask(search).astype(np.float32)
+    res = cv2.matchTemplate(frame_mask, tpl_mask, cv2.TM_CCORR)
+    _, max_val, _, max_loc = cv2.minMaxLoc(res)
+    return float(max_val / tpl_mask.sum()), \
+        (ox + max_loc[0] + tw // 2, oy + max_loc[1] + th // 2)
 
 
 def find_templates(win, icon, threshold=0.8):

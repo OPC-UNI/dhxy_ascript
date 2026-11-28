@@ -930,6 +930,43 @@ def test_handle_dialogs_option_click(monkeypatch):
     assert clicks == [opt]
 
 
+def test_handle_dialogs_first_option_fallback(monkeypatch):
+    """未配置选项的对话框默认点第一个选项（用户 2026-11-28 规则，300环）。
+
+    仅 opt-in 调用方启用（其他任务零影响）；已知选项文案在场（本帧点过
+    但未点到，多为 OCR 抖动）时不抢点，交下一轮重试。
+    """
+    fallback = []
+    monkeypatch.setattr(engine, "click_green_option_safe",
+                        lambda *a, **k: False)
+    monkeypatch.setattr(engine, "dialog_frame_score", lambda img: 0.99)
+    monkeypatch.setattr(engine, "click_first_green_option",
+                        lambda win, items, img_np, prefix="": (
+                            fallback.append(1) or (True, "乱世乆久夏")))
+    items = [("以下哪位大侠获得最新季度天梯赛后赛巅峰组季军荣誉",
+              (435, 382, 810, 400), 0.99),
+             ("乱世乆久夏", (435, 400, 527, 422), 0.99)]
+    # 默认关：其他任务的对话框链行为不变
+    assert engine._handle_dialogs(object(), items, None, None) is False
+    assert fallback == []
+    # opt-in + 无配置选项 → 点第一个选项
+    assert engine._handle_dialogs(object(), items, None, None,
+                                  first_option_fallback=True) is True
+    assert fallback == [1]
+    # 已知选项文案在场（点击失败）→ 不抢点
+    fallback.clear()
+    assert engine._handle_dialogs(object(), items, None, None,
+                                  known_green_options=("乱世乆久夏",),
+                                  first_option_fallback=True) is False
+    assert fallback == []
+    # 无标准对话框模板（世界画面/无边框面板）→ 不点
+    fallback.clear()
+    monkeypatch.setattr(engine, "dialog_frame_score", lambda img: 0.6)
+    assert engine._handle_dialogs(object(), items, None, None,
+                                  first_option_fallback=True) is False
+    assert fallback == []
+
+
 def test_follow_task_dialog_present_does_not_block_gone(monkeypatch):
     """面板缺席 + 标准对话框在场 → 直接判任务完成，不等对话框推进。
 

@@ -581,6 +581,14 @@ STORY_FAST_CHANGE_EPS = 1.5     # 文字区平均像素差「换页」阈值
 STORY_FAST_PAGE_TIMEOUT = 1.2   # 点击后页面不变的放弃时限（交回正常链）
 STORY_FAST_MAX_PAGES = 30       # 单次连续翻页上限（防失控）
 STORY_FAST_MAX_SECONDS = 15.0   # 快速翻页总时限（秒）
+# 换页后判「寻路中」的最长等待（秒）。2026-11-28 实测（白晶晶多页对话，
+# 300环日志 21:40:52→21:40:59 每页 ~7s）：换页后的像素差分「移动」多为
+# 背景动画误判（位置标签条半透明，背后世界动画持续变化），旧实现直接
+# break 回正常轮询链，链上要再等 3s 坐标复核 + 2 轮确认 + 1s 间隔——
+# 每页 6~7s。现在快速翻页内自行等待并每轮做坐标复核（quick_verify），
+# 误判 ~1.2s 即放行继续翻页；真寻路则等满本时限后交回正常链（与旧行为
+# 一致，只是等待发生在快速翻页内，仍不点屏）。
+STORY_FAST_WALK_WAIT = 3.5
 
 
 def _position_crop(img):
@@ -674,11 +682,16 @@ class WalkGuard:
         self._verify_at = 0.0
         self._verify_pos = None
 
-    def walking(self, win=None, img=None):
+    def walking(self, win=None, img=None, quick_verify=False):
         """人物是否仍在寻路。True=禁止点屏 / False=站定 / None=无法判断。
 
         无帧可查（截窗失败/调用方无窗口）返回 None，默认方向由调用方
         决定：剧情点屏按未寻路放行（保持旧行为）。
+
+        quick_verify：跳过「移动 ≥3s 才复核」的等待，首次判移动即读坐标，
+        两次读数间隔仍保持 STORY_MOVE_VERIFY_INTERVAL（坐标刷新周期）。
+        仅供快速翻页热路径（换页后的误判每秒都在烧时间）；正常点屏链
+        不受影响。像素判移动仍照常比对，真寻路（坐标变化）不会误放行。
         """
         walking = self._move.walking(win, img)
         if walking is None:
@@ -690,7 +703,8 @@ class WalkGuard:
         now = time.time()
         if self._moving_since is None:
             self._moving_since = now
-        if now - self._moving_since < STORY_MOVE_VERIFY_AFTER:
+        if not quick_verify \
+                and now - self._moving_since < STORY_MOVE_VERIFY_AFTER:
             return True
         if now - self._verify_at < STORY_MOVE_VERIFY_INTERVAL:
             return True
@@ -958,6 +972,52 @@ def green_option_row_present_px(img_np, region=None):
     return False
 
 
+def click_first_green_option(win, items, img_np, prefix="", region=None):
+    """点击对话框最上方的整行绿字选项（未配置选项的对话兜底）。
+
+    2026-11-28 用户规则（300环）：任务过程中出现对话框、但对话选项
+    不在配置表里时默认点第一个选项——如「千古一题」的常识/榜单题
+    （问题行过长不进诗句库，四个玩家名选项均未配置），旧链路
+    StoryDialogDismisser 因有整行绿字选项拒绝点屏，任务卡到超时。
+
+    候选行须同时满足：
+    - 位于对话框文字/选项区（默认 DIALOG_BOX_REGION，选项都在框内；
+      框外世界浮名不参与）；
+    - 整行绿字（green_option_row_present：行内绿色链接/名字不算选项，
+      与剧情点屏兜底共用判据）；
+    - 非危险选项（DIALOG_OPTION_EXCLUDE，放弃类绝不点击）。
+    按 (y, x) 取最上方一行为「第一个选项」，点击其绿字像素中心。
+
+    返回 (是否已点击, 选项文案)；无候选返回 (False, "")。
+    """
+    import numpy as np
+    if img_np is None:
+        return False, ""
+    arr = np.asarray(img_np)
+    l, t, r, b = DIALOG_BOX_REGION if region is None else region
+    tag = f"[{prefix}] " if prefix else ""
+    rows = []
+    for txt, rect, score in items or []:
+        if score < 0.55 or rect[0] < task_tracker.PANEL_MAX_X:
+            continue
+        if rect[0] < l or rect[1] < t or rect[2] > r or rect[3] > b:
+            continue
+        if any(x in txt for x in DIALOG_OPTION_EXCLUDE):
+            continue
+        if not green_option_row_present(arr, [(txt, rect, score)]):
+            continue
+        rows.append((txt, rect))
+    if not rows:
+        return False, ""
+    rows.sort(key=lambda it: (it[1][1], it[1][0]))
+    txt, rect = rows[0]
+    cx, cy = green_option_center(arr, rect, len(txt), len(txt))
+    human_click(win, cx, cy)
+    log(f"{tag}对话框选项未配置，默认点击第一个选项「{txt}」@({cx},{cy})", "SYS")
+    move_away(win)  # 鼠标停留选项上会使其悬停变色，干扰后续绿字判定
+    return True, txt
+
+
 def _dialog_box_crop(img):
     """对话框文字区裁剪（快速翻页的页面变化信号）。失败返回 None。"""
     import numpy as np
@@ -993,7 +1053,9 @@ class StoryDialogDismisser:
        不算选项，照常推进（2026-11-15 实机卡死教训，见
        green_option_row_present）；
     ⑥ 连续 2 轮询命中（单帧可能是渲染过渡），点击间隔 ≥1s（多屏对话
-       逐页推进，防连点）；
+       逐页推进，防连点）；**换页放行**：上一页点屏快照与当前帧对话
+       文字区不同 = 新一页已渲染、上次点击已被对话框消费，跳过 2 轮
+       确认直接点（2026-11-28，正常链兜底时每页省 ~1 轮）；
     ⑦ 人物已站定（地图位置文字区域像素连续 STORY_MOVE_STATIC_POLLS
        次不变）——寻路中点屏幕中间会取消自动寻路、人物停下不再走
        （2026-11-11 用户实机教训）。刚点过任务追踪的
@@ -1013,52 +1075,69 @@ class StoryDialogDismisser:
         self.last_click_at = 0.0
         self._walk = WalkGuard()    # 寻路判定（像素直接信号 + 坐标 OCR 复核）
         self._move_log_at = 0.0     # 寻路抑制日志限频时间戳
+        # 上次点屏时的对话文字区像素：下一轮询比对出「已换页」即跳过
+        # 2 轮确认（换页证明上次点击已被对话框消费，见 try_dismiss）。
+        self._click_crop = None
 
     def _reset_walk(self):
         """重置寻路判定状态（对话关闭/守卫失败时调用）。"""
         self._walk.reset()
 
-    def _walking(self, win, img=None):
+    def _reset_dialog(self):
+        """对话关闭/不可推进：清确认计数、寻路判定与换页快照。"""
+        self.streak = 0
+        self._reset_walk()
+        self._click_crop = None
+
+    def _walking(self, win, img=None, quick_verify=False):
         """人物是否仍在寻路。True = 禁止点屏（判定见 WalkGuard）。
 
         2026-11-11 用户实机：寻路中点屏幕中间会取消自动寻路，人物停下
         不再走。无帧可查（截窗失败/调用方无窗口）按未寻路放行：保持
         旧行为，防无坐标场景的剧情对话永不推进（模板/绿字守卫仍在）。
         背景动画导致像素差分误判「寻路中」时由 WalkGuard 的坐标 OCR
-        复核兜底（2026-11-17 五庄观实机）。
+        复核兜底（2026-11-17 五庄观实机）。quick_verify 仅快速翻页用。
         """
-        return self._walk.walking(win, img)
+        return self._walk.walking(win, img, quick_verify=quick_verify)
 
     def try_dismiss(self, win, items, img_np, prefix="", img=None):
         """满足全部守卫时点屏幕中间一次，返回是否已点击。"""
+        import numpy as np
         if self.allow_dismiss is not None and not self.allow_dismiss():
-            self.streak = 0
+            self._reset_dialog()
             return False
         dl, dt = task_tracker.DIALOG_REGION[0], task_tracker.DIALOG_REGION[1]
         region_items = [it for it in items
                         if it[2] >= 0.55 and it[1][0] >= dl and it[1][1] >= dt]
         if not region_items:
-            self.streak = 0
-            self._reset_walk()
+            self._reset_dialog()
             return False
         if any(_dialog_text_present(region_items, t)
                for t in self.known_texts):
-            self.streak = 0
-            self._reset_walk()
+            self._reset_dialog()
             return False
         if dialog_frame_score(img_np) < DIALOG_FRAME_THRESHOLD:
-            self.streak = 0
-            self._reset_walk()
+            self._reset_dialog()
             return False
         if green_option_row_present(img_np, region_items):
-            self.streak = 0  # 有绿字选项：不是无选项剧情对话
-            self._reset_walk()
+            self._reset_dialog()  # 有绿字选项：不是无选项剧情对话
             return False
+        # 换页快速放行（2026-11-28）：上次点屏时的文字区快照与本帧不同
+        # = 新一页已渲染，上次点击已被对话框消费——不必再等 2 轮确认
+        # （正常轮询链兜底时每页省 ~1 个轮询）。2 轮确认保留给「同一页
+        # 未变化」的首帧（渲染过渡/点击未生效）与全新对话首屏。
+        crop = _dialog_box_crop(img) if img is not None else None
+        page_changed = False
+        if crop is not None and self._click_crop is not None \
+                and crop.shape == self._click_crop.shape:
+            page_changed = float(np.abs(crop - self._click_crop).mean()) \
+                >= STORY_FAST_CHANGE_EPS
         self.streak += 1
-        if self.streak < 2:
+        if self.streak < 2 and not page_changed:
             return False
         now = time.time()
-        if now - self.last_click_at < 1.0:
+        if now - self.last_click_at \
+                < (STORY_FAST_INTERVAL if page_changed else 1.0):
             return False
         if self._walking(win, img):
             if now - self._move_log_at >= STORY_MOVE_LOG_INTERVAL:
@@ -1068,6 +1147,9 @@ class StoryDialogDismisser:
             return False
         self.last_click_at = now
         self.streak = 0
+        if crop is None:
+            crop = _dialog_box_crop(img)
+        self._click_crop = crop
         txt = region_items[0][0][:20]
         log(f"[{prefix}] 检测到无选项剧情对话「{txt}」，点击屏幕中间推进", "SYS")
         _click_screen_center(win, times=1, prefix=prefix)
@@ -1111,7 +1193,10 @@ class StoryDialogDismisser:
         对话框关闭/绿字选项页/页面不再变化（末页或点击未生效）即停，
         交回正常轮询链（其 2 轮确认与 1s 间隔兜底）。
         人物寻路中点屏会取消寻路（2026-11-11 用户实机），每页点击前
-        复用 WalkGuard 复查。
+        复用 WalkGuard 复查；换页后判「移动」不立即放弃，在
+        STORY_FAST_WALK_WAIT 内用坐标 OCR 快速复核等待（背景动画误判
+        ~1.2s 即放行，2026-11-28 实测每页 6~7s → 预期 ~1-2s），真寻路
+        等满时限后交回正常链。
         """
         import numpy as np
         if img is None:
@@ -1122,6 +1207,8 @@ class StoryDialogDismisser:
         pages = 0
         deadline = time.time() + STORY_FAST_MAX_SECONDS
         last_click = time.time()
+        walk_since = None   # 换页后连续判「移动」的起点（None=本页未判移动）
+        awaited = False     # 当前新页已做过稳定性等待（寻路等待期不重复付）
         while time.time() < deadline and pages < STORY_FAST_MAX_PAGES:
             app_utils.raise_if_aborted()
             time.sleep(STORY_FAST_INTERVAL)
@@ -1129,29 +1216,45 @@ class StoryDialogDismisser:
             if frame is None:
                 continue
             if dialog_frame_score(frame) < DIALOG_FRAME_THRESHOLD:
-                break  # 对话框已关闭（末页点击生效）
+                self._click_crop = None  # 对话框已关闭（末页点击生效）
+                break
             crop = _dialog_box_crop(frame)
             if crop is None:
                 break
             if float(np.abs(crop - snapshot).mean()) < STORY_FAST_CHANGE_EPS:
-                if time.time() - last_click > STORY_FAST_PAGE_TIMEOUT:
+                if walk_since is not None:
+                    # 换页后又判移动且页面未再变：等坐标复核或时限
+                    if time.time() - walk_since >= STORY_FAST_WALK_WAIT:
+                        break
+                elif time.time() - last_click > STORY_FAST_PAGE_TIMEOUT:
                     break  # 点击后页面不再变化：交回正常轮询链
                 continue
-            # 页面变化：等稳定帧（跳过淡出/淡入过渡）再判定与点屏
-            frame = self._wait_stable_page(win)
-            if frame is None:
-                break
-            if dialog_frame_score(frame) < DIALOG_FRAME_THRESHOLD:
-                break
-            if green_option_row_present_px(np.asarray(frame)):
-                break  # 绿字选项页：交回正常对话链点击选项
-            if self._walking(win, frame):
-                break  # 人物在移动：点屏会取消寻路
+            if not awaited:
+                # 页面变化：等稳定帧（跳过淡出/淡入过渡）再判定与点屏
+                frame = self._wait_stable_page(win)
+                awaited = True
+                if frame is None:
+                    break
+                if dialog_frame_score(frame) < DIALOG_FRAME_THRESHOLD:
+                    self._click_crop = None
+                    break
+                if green_option_row_present_px(np.asarray(frame)):
+                    break  # 绿字选项页：交回正常对话链点击选项
+            if self._walking(win, frame, quick_verify=True):
+                # 点屏会取消寻路：等待（多为背景动画误判，坐标复核放行）
+                if walk_since is None:
+                    walk_since = time.time()
+                elif time.time() - walk_since >= STORY_FAST_WALK_WAIT:
+                    break
+                continue
+            walk_since = None
             self.last_click_at = time.time()
             _click_screen_center(win, times=1, prefix=prefix)
             new_snapshot = _dialog_box_crop(frame)
             if new_snapshot is not None:
                 snapshot = new_snapshot
+                self._click_crop = new_snapshot
+            awaited = False
             pages += 1
             last_click = time.time()
         if pages >= 2:

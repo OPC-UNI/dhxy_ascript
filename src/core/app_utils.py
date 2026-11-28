@@ -342,7 +342,7 @@ def press_alt_hotkey(win, key, label, prefix=""):
     return True, f"已按 {name} {label}"
 
 
-def _silent_click(win, x, y, button="primary"):
+def _silent_click(win, x, y, button="primary", park=True):
     """静默点击统一出口：延迟导入防循环（silent_click 反向导入本模块
     拿 _INPUT_LOCK）。
 
@@ -351,7 +351,8 @@ def _silent_click(win, x, y, button="primary"):
     点击是否送达无从确认）。返回投递描述供调用方诊断。
     """
     from ..device import silent_click
-    info = silent_click.send_silent_click(win, x=x, y=y, button=button)
+    info = silent_click.send_silent_click(win, x=x, y=y, button=button,
+                                          park=park)
     if info is None:
         log(f"[点击] 静默点击投递失败 @({x},{y})（窗口/客户区获取失败）", "WARN")
     return info
@@ -462,7 +463,8 @@ def human_move(target_x: int, target_y: int, duration: float = None):
         _mouse_call(Mouse.mouse_move, target_x, target_y, move_duration=duration)
 
 
-def human_click(win, x: int, y: int, button: str = "primary"):
+def human_click(win, x: int, y: int, button: str = "primary",
+                park: bool = True):
     """拟人化点击：平滑弧线移动到窗口相对坐标并点击。
 
     落点带 ±2px 随机偏移，模拟人手的不精确性。
@@ -473,9 +475,13 @@ def human_click(win, x: int, y: int, button: str = "primary"):
         x: 窗口相对 X 坐标
         y: 窗口相对 Y 坐标
         button: 鼠标按键，'primary' 左键 / 'secondary' 右键
+        park: 静默通道点击后是否把虚拟光标移回左下角中性区（防悬停
+            残留污染后续绿字判定）。小游戏成串连点（300环拼图交换）
+            传 False，光标直接走向下一个点击点，由调用方在截帧判定前
+            统一补一次移开；物理通道本身不自动移开，该参数无作用。
     """
     if _SILENT_CLICK:
-        _silent_click(win, x, y, button=button)
+        _silent_click(win, x, y, button=button, park=park)
         return
     with _INPUT_LOCK:
         sx = win.rect.left + x + random.randint(-2, 2)
@@ -1165,6 +1171,73 @@ def task_progress_add(win, mode, done):
         user_data.update_state(_merge, role)
     except Exception as e:
         log(f"[进度] {mode} 进度持久化失败: {e}", "WARN")
+
+
+# ---- 300环当前环数（进度展示口径，用户 2026-11-28） ----
+# 与 task_progress（完成次数）分开存：300环的「次数」= 完整链数，
+# 而展示进度是游戏任务栏的「目前环数：168/300」。旧 task_progress
+# 里 300环 的段数不再使用，避免旧口径命中次数上限。
+_RING_PROGRESS_KEY = "ring_progress"  # {date, modes: {mode: {no,total,chains_done}}}
+
+
+def ring_progress_set(win, mode, no, total, chains_done=None):
+    """记录该角色当天当前环数（任务进程写，跨进程看板读）。
+
+    chains_done：当天已跑完的完整链数；None 表示沿用已存值（环数刷新
+    时不覆盖链数）。
+    """
+    ckey = char_key(win)
+    role = user_data.role_id_from_char_key(ckey)
+    today = time.strftime("%Y-%m-%d")
+
+    def _merge(state):
+        entry = state.get(_RING_PROGRESS_KEY)
+        if not isinstance(entry, dict) or entry.get("date") != today:
+            entry = {"date": today, "modes": {}}
+        modes = entry.setdefault("modes", {})
+        old = modes.get(mode) if isinstance(modes.get(mode), dict) else {}
+        modes[mode] = {
+            "no": int(no),
+            "total": int(total),
+            "chains_done": (int(chains_done) if chains_done is not None
+                            else int(old.get("chains_done", 0) or 0)),
+        }
+        state[_RING_PROGRESS_KEY] = entry
+        return state
+
+    try:
+        user_data.update_state(_merge, role)
+    except Exception as e:
+        log(f"[进度] {mode} 环数持久化失败: {e}", "WARN")
+
+
+def ring_progress_get(role=None, mode="300环"):
+    """读取该角色当天环数 → (当前环数, 总环数, 已完成链数)。
+
+    无记录/跨天返回 (None, None, 0)。
+    """
+    today = time.strftime("%Y-%m-%d")
+    try:
+        entry = user_data.get_state(_RING_PROGRESS_KEY, role, None)
+    except Exception:
+        entry = None
+    if not isinstance(entry, dict) or entry.get("date") != today:
+        return (None, None, 0)
+    item = (entry.get("modes") or {}).get(mode)
+    if not isinstance(item, dict):
+        return (None, None, 0)
+    try:
+        return (int(item.get("no")), int(item.get("total")),
+                int(item.get("chains_done", 0) or 0))
+    except Exception:
+        return (None, None, 0)
+
+
+def ring_progress_done(win, mode="300环"):
+    """该角色当天已跑完的完整链数（300环次数口径）。"""
+    ckey = char_key(win)
+    role = user_data.role_id_from_char_key(ckey)
+    return ring_progress_get(role, mode)[2]
 
 
 # ---- 启动清屏幂等（窗口句柄与角色均未变化时跳过） ----

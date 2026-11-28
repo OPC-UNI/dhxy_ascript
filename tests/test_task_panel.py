@@ -337,6 +337,25 @@ def test_open_task_panel_uses_hotkey_when_closed(monkeypatch):
     assert ok and hotkeys == [1]
 
 
+def test_open_task_panel_abort_check_stops_wait(monkeypatch):
+    """abort_check 命中立即放弃等待（300环刷新战斗中止损，2026-11-28）。"""
+    monkeypatch.setattr(tp, "time", _FakeClock())
+    monkeypatch.setattr(tp, "_capture_bgr", lambda _w: (object(), object()))
+    monkeypatch.setattr(tp, "locate_panel", lambda _b: None)  # 一直未打开
+    hotkeys = []
+    monkeypatch.setattr(tp, "_press_toggle_hotkey",
+                        lambda _w: hotkeys.append(1) or (True, "已投递"))
+    abort = {"n": 0}
+
+    def _abort():
+        abort["n"] += 1
+        return abort["n"] >= 3  # 首次热键投递后的等待轮询中命中
+
+    ok, info = tp.open_task_panel(object(), abort_check=_abort)
+    assert not ok and "放弃" in info
+    assert hotkeys == [1]  # 放弃后不再第二次投递
+
+
 def test_open_task_panel_skips_hotkey_when_open(monkeypatch):
     monkeypatch.setattr(tp, "time", _FakeClock())
     monkeypatch.setattr(tp, "_capture_bgr", lambda _w: (object(), object()))
@@ -357,7 +376,8 @@ def test_close_task_panel_clicks_close_button(monkeypatch):
         # 初始 + 关闭前各一次命中；点击后轮询判关闭
         return _fake_panel() if calls["locate"] <= 2 else None
 
-    monkeypatch.setattr(tp, "_capture_bgr", lambda _w: (object(), object()))
+    monkeypatch.setattr(tp, "_capture_valid_bgr",
+                        lambda _w: (object(), object()))
     monkeypatch.setattr(tp, "locate_panel", fake_locate)
     monkeypatch.setattr(tp, "_match_close_button",
                         lambda _b: (0.99, (944, 259)))
@@ -376,7 +396,8 @@ def test_close_task_panel_hotkey_fallback(monkeypatch):
         calls["locate"] += 1
         return _fake_panel() if calls["locate"] <= 2 else None
 
-    monkeypatch.setattr(tp, "_capture_bgr", lambda _w: (object(), object()))
+    monkeypatch.setattr(tp, "_capture_valid_bgr",
+                        lambda _w: (object(), object()))
     monkeypatch.setattr(tp, "locate_panel", fake_locate)
     monkeypatch.setattr(tp, "_match_close_button", lambda _b: None)
     keys = []
@@ -384,6 +405,48 @@ def test_close_task_panel_hotkey_fallback(monkeypatch):
                         lambda _w: keys.append(1) or (True, "已投递"))
     ok, info = tp.close_task_panel(object())
     assert ok and keys == [1] and "Alt+Q" in info
+
+
+def test_frame_valid_rejects_black_and_blank_frames():
+    """黑帧/空帧判定：全黑与无亮区帧无效，正常游戏帧有效。"""
+    assert tp._frame_valid(np.zeros((831, 1378, 3), dtype=np.uint8)) is False
+    assert tp._frame_valid(None) is False
+    assert tp._frame_valid(object()) is False
+    assert tp._frame_valid(_noise_frame()) is True
+
+
+def test_close_task_panel_unverified_on_blank_frames(monkeypatch):
+    """截图持续黑帧：返回失败（不得断言「任务栏未打开」直接放行）。"""
+    monkeypatch.setattr(tp, "time", _FakeClock())
+    monkeypatch.setattr(tp, "_capture_valid_bgr", lambda _w: (None, None))
+    clicks = []
+    monkeypatch.setattr(tp, "human_click",
+                        lambda _w, x, y: clicks.append((x, y)))
+    ok, info = tp.close_task_panel(object())
+    assert not ok and "无效" in info and clicks == []
+
+
+def test_close_task_panel_requires_two_absent_frames(monkeypatch):
+    """单帧空档（重绘瞬态）不算关闭：须连续两帧标题条都不在场。"""
+    monkeypatch.setattr(tp, "time", _FakeClock())
+    calls = {"locate": 0}
+
+    def fake_locate(_b):
+        calls["locate"] += 1
+        # 1-2: 打开中；3: 点击后瞬态空档；4: 又渲染出面板；5-6: 真正关闭
+        return _fake_panel() if calls["locate"] in (1, 2, 4) else None
+
+    monkeypatch.setattr(tp, "_capture_valid_bgr",
+                        lambda _w: (object(), object()))
+    monkeypatch.setattr(tp, "locate_panel", fake_locate)
+    monkeypatch.setattr(tp, "_match_close_button",
+                        lambda _b: (0.99, (944, 259)))
+    clicks = []
+    monkeypatch.setattr(tp, "human_click",
+                        lambda _w, x, y: clicks.append((x, y)))
+    ok, _info = tp.close_task_panel(object())
+    # 瞬态空档（第 3 帧）不算关闭：须等到第 5-6 帧连续缺席才返回成功
+    assert ok and clicks == [(944, 259)] and calls["locate"] >= 6
 
 
 def test_read_first_group_task_expands_and_skips_selected_child(monkeypatch):

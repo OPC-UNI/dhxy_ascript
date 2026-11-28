@@ -504,12 +504,14 @@ def test_handle_hezi_reuses_frame(monkeypatch):
 
 # ---- 取消自动（自动中判定，2026-11-23 用户实机规则） ----
 
-def _cancel_auto_env(monkeypatch, scores):
-    """_cancel_auto_frame 测试环境：模板分数打桩 + 点击/日志记录。"""
+def _cancel_auto_env(monkeypatch, scores, green=(0.0, (0, 0))):
+    """_cancel_auto_frame 测试环境：模板分数/绿字覆盖率打桩 + 点击/日志记录。"""
     clicks, logs = [], []
     monkeypatch.setattr(battle.game_map, "best_match_np",
                         lambda img, icon, region=None: scores.get(
                             icon, (0.0, (0, 0))))
+    monkeypatch.setattr(battle.game_map, "match_green_link_np",
+                        lambda img, icon, region=None: green)
     monkeypatch.setattr(battle, "human_click",
                         lambda win, x, y: clicks.append((x, y)))
     monkeypatch.setattr(battle, "_park_mouse", lambda win: None)
@@ -568,6 +570,52 @@ def test_cancel_auto_frame_non_auto_quiet(monkeypatch):
     })
     assert battle._cancel_auto_frame(object(), _battle_frame()) is False
     assert clicks == [] and logs == []
+
+
+def test_cancel_auto_frame_green_link_overrides_weak_gray(monkeypatch):
+    """2026-11-28 捕捉环实机回归：取消自动灰模板=0.845，差 0.005 未达
+    0.85 点击门（自动面板半透明、后景随战斗场景漂移，灰模板实测
+    0.687~0.883），但面板「取消」绿字链接覆盖率 1.000——绿字路径须
+    点击取消，否则自动战斗抢走捕捉操作（21:04:56 实机）。"""
+    clicks, logs = _cancel_auto_env(monkeypatch, {
+        battle.AUTO_CANCEL_ICON: (0.845, (76, 780)),
+        battle.AUTO_ICON: (1.000, (1341, 678)),
+        battle.AUTO2_ICON: (0.435, (166, 40)),
+    }, green=(1.000, (76, 780)))
+    assert battle._cancel_auto_frame(object(), _battle_frame()) is True
+    assert clicks == [(76, 780)]
+    assert any("取消链接覆盖率" in m for _lv, m in logs)
+
+
+def test_cancel_auto_frame_green_link_band_fallback(monkeypatch):
+    """面板条带未命中时全带兜底（面板漂移保险），以全带结果点击。"""
+    clicks, _logs = _cancel_auto_env(monkeypatch, {})
+    calls = []
+
+    def fake_match(img, icon, region=None):
+        calls.append(region)
+        return (0.2, (0, 0)) if region == battle.AUTO_PANEL_BAND \
+            else (0.95, (76, 780))
+
+    monkeypatch.setattr(battle.game_map, "match_green_link_np", fake_match)
+    assert battle._cancel_auto_frame(object(), _battle_frame()) is True
+    assert calls[0] == battle.AUTO_PANEL_BAND
+    assert clicks == [(76, 780)]
+
+
+def test_cancel_auto_frame_weak_link_logs_unconfirmed(monkeypatch):
+    """弱匹配日志不得再写「非自动状态」：操作条「自动」按钮自动/手动
+    两态都在场（实机恒 1.000），其分数不构成非自动证据——2026-11-28
+    用户按该日志排障被误导（实际自动中）。"""
+    clicks, logs = _cancel_auto_env(monkeypatch, {
+        battle.AUTO_CANCEL_ICON: (0.845, (76, 780)),
+        battle.AUTO_ICON: (1.000, (1341, 678)),
+        battle.AUTO2_ICON: (0.435, (166, 40)),
+    }, green=(0.60, (76, 780)))
+    assert battle._cancel_auto_frame(object(), _battle_frame()) is False
+    assert clicks == []
+    assert logs and "未确认自动状态" in logs[0][1]
+    assert "非自动状态" not in logs[0][1]
 
 
 # ---- 捕捉战斗计划：第 2 回合人物逃跑 + 召唤兽防御（用户 2026-11-27 规则） ----

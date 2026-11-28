@@ -32,7 +32,8 @@ from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD, DIALOG_LOSE_TEXTS,
                              PositionStillness, StoryDialogDismisser,
                              _click_dialog_option_by_index,
                              _click_screen_center, _dialog_text_present,
-                             abort_if_kicked, click_green_option_safe,
+                             abort_if_kicked, click_first_green_option,
+                             click_green_option_safe,
                              dialog_frame_score, dialog_ocr_skip)
 
 # ---- 共享默认对话表（自玄枢轶闻迁移；保持既有调用方行为）----
@@ -548,18 +549,23 @@ def _handle_dialogs(win, items, img_np, img, title="", prefix="",
                     fallback_keywords=None, require_coord=False,
                     skip_texts=None, dialog_option_map=None,
                     dialog_option_index_map=None, known_green_options=None,
-                    option_click_handler=None):
+                    option_click_handler=None, first_option_fallback=False):
     """follow 轮询的内置对话框处理链，返回是否已处理。
 
-    顺序：特定对话框指定绿字 → 点屏幕中间跳过 → 已知绿字选项 → 无选项
-    剧情对话点屏兜底。任务面板在场时的正常轮询调用（面板缺席即任务
-    结束，走消失确认，不做对话框处理——对话框不挡追踪面板，用户
-    2026-11-12 确认）。
+    顺序：特定对话框指定绿字 → 点屏幕中间跳过 → 已知绿字选项 →
+    未配置选项默认点第一个（first_option_fallback）→ 无选项剧情对话
+    点屏兜底。任务面板在场时的正常轮询调用（面板缺席即任务结束，走
+    消失确认，不做对话框处理——对话框不挡追踪面板，用户 2026-11-12
+    确认）。
 
     dialog_option_map / dialog_option_index_map / known_green_options：
     任务对话表；缺省用共享默认表（调用方可经 follow_task 显式覆盖）。
     option_click_handler：选项点击成功后的任务专属回调 (opt)（如玄枢
     钓鱼入口点击后开启窗口检测）。
+    first_option_fallback：对话框出现但选项不在任何配置表里时默认点
+    第一个整行绿字选项（用户 2026-11-28 规则，300环启用）。见
+    dialog_common.click_first_green_option；标准对话框模板在场才兜底，
+    已知选项文案在场（本次点到但未成功）时不抢点、交下一轮重试。
     """
     option_map = DEFAULT_DIALOG_OPTION_MAP if dialog_option_map is None \
         else dialog_option_map
@@ -615,6 +621,27 @@ def _handle_dialogs(win, items, img_np, img, title="", prefix="",
                 debug_overlay.set_phase("任务对话")  # 看板阶段
                 handled = True
                 break
+    if not handled and first_option_fallback:
+        # 未配置选项的对话框默认点第一个选项（用户 2026-11-28 规则，
+        # 见 dialog_common.click_first_green_option）：标准对话框模板
+        # 在场才兜底（无边框面板/世界画面不点）；本帧已命中指定对话或
+        # 已知选项文案（点过但未成功，多为 OCR 抖动）时不抢点，交下一
+        # 轮重试——配置的选项优先于兜底。只看对话区行（x≥PANEL_MAX_X）：
+        # 追踪面板文案可能含相同短语，不能把兜底永久拦死
+        dlg_items = [it for it in items
+                     if it[1][0] >= task_tracker.PANEL_MAX_X]
+        frame = img if img is not None else img_np
+        if dlg_items \
+                and dialog_frame_score(frame) >= DIALOG_FRAME_THRESHOLD \
+                and not any(_dialog_text_present(dlg_items, t)
+                            for t in option_map) \
+                and not any(_dialog_text_present(dlg_items, o)
+                            for o in known_options):
+            ok_first, _opt_txt = click_first_green_option(win, items, img_np,
+                                                          prefix=prefix)
+            if ok_first:
+                debug_overlay.set_phase("任务对话")  # 看板阶段
+                handled = True
     # 无选项剧情对话兜底：点屏幕中间推进/关闭（不处理会常驻屏幕，
     # 对话门每轮命中、对话区 OCR 每 0.5s 空烧，2026-11-10 实测）
     # img 为本轮已截帧（复用 OCR 结果时为 None，寻路判定内部补截）：
@@ -637,7 +664,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 battle_resume_reclick=False,
                 dialog_option_map=None, dialog_option_index_map=None,
                 known_green_options=None, wait_handler=None,
-                option_click_handler=None, battle_end_handler=None):
+                option_click_handler=None, battle_end_handler=None,
+                first_option_fallback=False, panel_absent_gone=True):
     """循环跟踪任务直到完成（prefix 供其他任务复用，如五环）。
 
     每轮：点击任务当前第一个绿色文案 → 等待任务信息变化（内容更新）
@@ -699,6 +727,14 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     在无追踪任务时会把面板自动收起（只剩左缘小箭头）——追踪面板消失
     即任务结束。修罗/五倍的任务完成由战斗驱动（目标战斗结束后返程），
     不走面板缺席判定；「看打！」进入战斗后战斗结束 → 返程领任务。
+    panel_absent_gone：追踪面板缺席是否按任务消失判定（默认 True，保持
+    既有任务行为）。传 False 用于「剧情任务会隐藏追踪面板而任务仍在
+    进行」的场景（300环 200环剧情环 2026-11-28 用户实机：剧情演出时
+    面板消失，任务栏显示目前环数 200/300；旧逻辑按面板缺席判完成 → 主
+    循环复核「running」后误走萧举人领取，空等 150s）——调用方须先用
+    任务栏复核确认任务仍在，再以本参数重入；等待期内面板缺席不作为
+    完成证据，照常处理剧情对话/小游戏，直到面板回归（task_seen 置位
+    后恢复常规完成判定）或本次跟踪超时交回调用方复核。
     dialog_tpl_gate：高性能模式下用对话框模板门控对话区 OCR（未命中
     模板即跳过，实测匹配 ~9ms vs OCR 470~930ms）。标准对话框
     （巫医/修罗/客栈/五倍领取与开打等）均命中；无标准边框的例外
@@ -715,6 +751,9 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     锄遗聚宝）。引擎本身不感知任何任务专属小游戏。
     option_click_handler：对话框选项点击成功后的回调 (opt)，用于任务专属
     的 armed 动作（如点击「先钓一下再说！」后开启钓鱼窗口检测）。
+    first_option_fallback：对话框出现但选项不在任何配置表里时默认点
+    第一个整行绿字选项（用户 2026-11-28 规则，300环启用）。默认关，
+    其他任务零影响。
     dialog_option_map / dialog_option_index_map / known_green_options：
     任务对话表；缺省用共享默认表（保持既有任务行为）。
     battle_extras_tpl_gate：战斗中 extras 通道（每 BATTLE_EXTRAS_INTERVAL
@@ -807,6 +846,38 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             return task_gone_polls()
         return TASK_GONE_CONFIRM_POLLS if task_gone_polls is None \
             else task_gone_polls
+
+    absent_veto_logged = [False]
+
+    def _absent_tolerated(img):
+        """剧情过渡容忍（panel_absent_gone=False）：面板缺席且任务本轮
+        尚未被识别到 → 不当作完成证据（见 panel_absent_gone 说明）。
+
+        限定 task_seen 未置位：面板回归、任务被识别后立即恢复常规完成
+        判定——剧情环在后续轮次再隐藏面板时，由调用方（任务栏复核）
+        再次以本模式重入，避免每次剧情过渡都空等到超时。
+        """
+        if panel_absent_gone or task_seen:
+            return False
+        absent = not task_tracker.panel_visible(img=img, win=win)
+        if absent and not absent_veto_logged[0]:
+            absent_veto_logged[0] = True
+            log(f"[{prefix}] 追踪面板缺席但任务仍在（剧情过渡），"
+                f"不做任务消失判定，继续处理对话等待面板回归", "INFO")
+        return absent
+
+    def _dialogs(items, img_np, img):
+        """内置对话框处理链（参数集固定，见 _handle_dialogs）。"""
+        return _handle_dialogs(
+            win, items, img_np, img, title=title, prefix=prefix,
+            story_gate=story_gate, green_order=green_order,
+            green_picker=green_picker, fallback_keywords=fallback_keywords,
+            require_coord=require_coord, skip_texts=skip_texts,
+            dialog_option_map=option_map,
+            dialog_option_index_map=option_index_map,
+            known_green_options=known_options,
+            option_click_handler=option_click_handler,
+            first_option_fallback=first_option_fallback)
     while time.time() < deadline:
         # 会话级中止（顶号等）：检测线程只置标志，主任务线程在此抛出，
         # 穿透任务循环由 task_start 干净收口（2026-11-22 方案 A）
@@ -871,6 +942,19 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             task_tracker.group_tasks(items, task_tracker.panel_row_xmax(img_np)),
             title)
         if task is None:
+            if _absent_tolerated(img):
+                # 剧情过渡（panel_absent_gone=False）：面板缺席不是完成
+                # 证据，本帧照常处理对话/小游戏，等面板回归（本分支是
+                # 等待期主循环，与内层 poll 同一条处理链）
+                handled = False
+                if extra_dialog_handler is not None:
+                    handled = extra_dialog_handler(win, items, img_np)
+                if not handled and wait_handler is not None:
+                    handled = wait_handler(win, items, img_np, img)
+                if not handled:
+                    _dialogs(items, img_np, img)
+                time.sleep(FOLLOW_POLL_INTERVAL)
+                continue
             # 战斗刚结束的首个非战斗轮：面板缺席按任务消失处理（用户
             # 2026-11-11 确认）——否则要空等 6s 后不判定（战斗结束
             # 返程慢 10s）
@@ -944,6 +1028,9 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # 确认后才补这次多余点击，点不到绿字 → 整轮 fail 少记 1 次）。
             # 先做任务消失确认：确认消失即按完成返回（用户规则：任务追踪
             # 消失=任务结束），任务仍在才保持原失败。
+            if _absent_tolerated(img):
+                # 剧情过渡：面板缺席不判完成，回外层继续等待面板回归
+                continue
             if _confirm_task_gone(win, title, fallback_keywords,
                                   polls=_gone_polls(),
                                   low_contrast_recheck=True):
@@ -1098,7 +1185,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 # 变化须新签名与首次变化时相似；进度键变化须与首次变化时
                 # 相等。单一信号的单次 OCR 抖动被过滤，两个信号各抖一次
                 # 也无法组合骗过
-                items = track_gate.ocr(img)
+                items = track_gate.ocr(
+                    img, skip_when_absent=not panel_absent_gone)
                 img_np = np.zeros_like(np.asarray(img))
                 track_gate.paste_track(img, img_np)
                 task2 = task_tracker.find_task(
@@ -1106,6 +1194,11 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                         items, task_tracker.panel_row_xmax(img_np)),
                     title)
                 if task2 is None:
+                    if _absent_tolerated(img):
+                        # 剧情过渡：面板缺席不判完成，处理对话后回正常轮询
+                        _dialogs(items, img_np, img)
+                        changed_once = False
+                        continue
                     if _confirm_task_gone(win, title, fallback_keywords,
                         first_img=img, polls=_gone_polls(),
                         low_contrast_recheck=not was_battle):
@@ -1187,9 +1280,12 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 # 战斗结束路径：面板消失即视为任务消失（用户 2026-11-11
                 # 确认：战斗结束后任务追踪会消失，随即应打开背包返程）；
                 # 跳过遮挡检查（返程快路径，对话由 _task_gone_dialog_guard
-                # 兜底，省 ~0.55s）
-                if _confirm_task_gone(win, title, fallback_keywords,
-                    first_img=img, polls=_gone_polls(), check_occluders=False):
+                # 兜底，省 ~0.55s）。剧情过渡容忍时不走快路径（面板缺席
+                # 不是完成证据，回正常轮询处理对话）
+                if not _absent_tolerated(img) \
+                        and _confirm_task_gone(
+                            win, title, fallback_keywords, first_img=img,
+                            polls=_gone_polls(), check_occluders=False):
                     if _task_gone_dialog_guard(win, extra_dialog_handler,
                         tpl_gate=dialog_tpl_gate,
                         extra_gate=dialog_extra_gate):
@@ -1209,7 +1305,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 # 比对永不命中，面板核心静止即复用面板 OCR 结论；对话框
                 # 区域逐轮 OCR（对话随时可能出现，移动世界像素持续变化、
                 # 差分门不适用）
-                track_items = track_gate.ocr(img)
+                track_items = track_gate.ocr(
+                    img, skip_when_absent=not panel_absent_gone)
                 if dialog_tpl_gate and dialog_ocr_skip(img, win) \
                         and not (dialog_extra_gate is not None
                                  and dialog_extra_gate(img)):
@@ -1256,6 +1353,14 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                                          task_tracker.panel_row_xmax(img_np)),
                 title)
             if task2 is None:
+                if _absent_tolerated(img):
+                    # 剧情过渡：面板缺席不是完成证据——照常走对话框处理链
+                    # （剧情点屏推进/已知选项/首选项兜底），等面板回归
+                    if stall_watch is not None:
+                        stall_watch.reset()  # 面板缺席：静止属正常，不补点
+                    _dialogs(items, img_np, img)
+                    changed_once = False
+                    continue
                 if _confirm_task_gone(win, title, fallback_keywords,
                     first_img=img, polls=_gone_polls(),
                     low_contrast_recheck=True):
@@ -1311,16 +1416,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # 防止回调点击后的陈旧帧继续命中内置表造成同帧双点（审计契约问题 1）
             if extras_handled:
                 continue
-            dlg_handled = _handle_dialogs(
-                win, items, img_np, img, title=title, prefix=prefix,
-                story_gate=story_gate, green_order=green_order,
-                green_picker=green_picker,
-                fallback_keywords=fallback_keywords,
-                require_coord=require_coord, skip_texts=skip_texts,
-                dialog_option_map=option_map,
-                dialog_option_index_map=option_index_map,
-                known_green_options=known_options,
-                option_click_handler=option_click_handler)
+            dlg_handled = _dialogs(items, img_np, img)
             # 战斗结束补点恢复（battle_resume_reclick，见常量说明）：战斗
             # 打断点击链接发起的自动寻路后，签名不变而人物站定即判寻路
             # 已断——宽限期（等胜利推进的面板更新）后补点任务链接恢复

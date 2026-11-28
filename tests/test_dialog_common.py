@@ -173,6 +173,113 @@ def test_story_dismiss_allow_dismiss_veto(monkeypatch):
     assert clicks == []
 
 
+def test_story_dismiss_page_changed_clicks_without_two_poll_confirm(monkeypatch):
+    """点屏后对话框文字区已变化（新一页）：跳过 2 轮确认直接点下一页。
+
+    2026-11-28 300环实测（白晶晶多页对话 21:40:52→21:40:59 每页 ~7s）：
+    快速翻页被打断后正常链每页要重新等 2 轮确认。换页本身证明上次点击
+    已被对话框消费，可直接点；同页不变仍保持 2 轮确认（渲染过渡兜底）。
+    """
+    gate, clicks, frame = _dismiss_env(monkeypatch)
+    monkeypatch.setattr(dialog_common.time, "sleep", lambda s: None)
+    assert _dismiss(gate, frame) is False        # 首屏第 1 轮
+    assert _dismiss(gate, frame) is False        # 寻路判定首帧基线
+    assert _dismiss(gate, frame) is True         # 第 2 轮确认后点击
+    assert clicks == [1]
+    # 同页不变：仍需 2 轮确认（间隔按测试时钟归零）
+    gate.last_click_at = 0.0
+    assert _dismiss(gate, frame) is False
+    gate.last_click_at = 0.0
+    assert _dismiss(gate, frame) is True
+    assert clicks == [1, 1]
+    # 换页（文字区像素变化）：单轮直接点击
+    gate.last_click_at = 0.0
+    l, t, r, b = dialog_common.DIALOG_BOX_REGION
+    frame[t:b, l:r] = 200
+    assert _dismiss(gate, frame) is True
+    assert clicks == [1, 1, 1]
+
+
+def test_fast_advance_waits_out_walking_then_clicks(monkeypatch):
+    """换页后判「移动」：快速翻页内等待复核放行，继续点下一页。
+
+    2026-11-28 300环实测：白晶晶多页对话每页 ~7s，卡在换页后背景动画
+    误判寻路直接 break 回正常链（再等 3s 坐标复核 + 2 轮确认）。现在
+    误判期间在快速翻页内等待（quick_verify ~1.2s 放行），真寻路才交回。
+    """
+    import numpy as np
+    clicks = []
+    score = {"v": 0.99}
+    frames = {"f": None}
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return frames["f"]
+
+    def _click(win, times=1, prefix=""):
+        clicks.append(times)
+        score["v"] = 0.5  # 点击后对话框关闭（末页）
+
+    monkeypatch.setattr(dialog_common, "dialog_frame_score",
+                        lambda img: score["v"])
+    monkeypatch.setattr(dialog_common, "_click_screen_center", _click)
+    monkeypatch.setattr(dialog_common, "log", lambda *a, **k: None)
+    monkeypatch.setattr(dialog_common.time, "sleep", lambda s: None)
+    old = np.zeros((831, 1378, 3), np.uint8)
+    new = old.copy()
+    new[350:360, 450:900] = 120
+    frames["f"] = new
+    gate = dialog_common.StoryDialogDismisser()
+    walks = iter([True, True, False])  # 两次误判「移动」后坐标复核放行
+    monkeypatch.setattr(gate, "_walking",
+                        lambda win, img=None, quick_verify=False: next(walks))
+    assert gate._fast_advance(_Win(), prefix="测试", img=old) == 1
+    assert clicks == [1]
+
+
+def test_fast_advance_walking_wait_has_cap(monkeypatch):
+    """持续判「移动」（真寻路）：等满 STORY_FAST_WALK_WAIT 后放弃点屏。"""
+    import numpy as np
+    clicks = []
+    score = {"v": 0.99}
+    new = np.zeros((831, 1378, 3), np.uint8)
+    old = new.copy()
+    new[350:360, 450:900] = 120
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return new
+
+    monkeypatch.setattr(dialog_common, "dialog_frame_score",
+                        lambda img: score["v"])
+    monkeypatch.setattr(dialog_common, "_click_screen_center",
+                        lambda win, times=1, prefix="": clicks.append(times))
+    monkeypatch.setattr(dialog_common, "log", lambda *a, **k: None)
+    monkeypatch.setattr(dialog_common.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dialog_common, "STORY_FAST_WALK_WAIT", 0.0)
+    gate = dialog_common.StoryDialogDismisser()
+    monkeypatch.setattr(gate, "_walking", lambda *a, **k: True)
+    assert gate._fast_advance(_Win(), prefix="测试", img=old) == 0
+    assert clicks == []
+
+
+def test_walking_quick_verify_needs_two_reads_but_skips_3s_wait(monkeypatch):
+    """quick_verify：首次判移动即读坐标（不熬 3s），两次一致才放行。"""
+    import time as _time
+    from src.device import dialog_common as dc
+    d = dc.StoryDialogDismisser()
+    monkeypatch.setattr(d._walk._move, "walking", lambda *a, **k: True)
+    reads = iter([("五庄观", 7, 31), ("五庄观", 7, 31)])
+    called = []
+    monkeypatch.setattr(dc.game_map, "read_map_position",
+                        lambda win, img=None: called.append(1) or next(reads))
+    d._walk._moving_since = _time.time()  # 刚判移动：正常路径此时不 OCR
+    assert d._walking(None, quick_verify=True) is True   # 首次读数仅作基线
+    assert called == [1]
+    d._walk._verify_at = 0.0                              # 模拟已过刷新周期
+    assert d._walking(None, quick_verify=True) is False  # 两次一致 → 站定
+
+
 # ---- 连点推进的对话框在场复检（2026-11-11：对话提前结束后的多余
 #      点击会落到世界画面、取消自动寻路） ----
 
@@ -465,6 +572,53 @@ def test_green_option_row_px_rejects_inline_green_link():
     frame[t + 60:t + 78, l + 15:l + 380] = (230, 230, 230)
     frame[t + 60:t + 78, l + 120:l + 200] = (20, 210, 20)
     assert not dialog_common.green_option_row_present_px(frame)
+
+
+# ---- 未配置选项的对话框默认点第一个选项（用户 2026-11-28 规则，300环） ----
+
+def test_click_first_green_option_picks_top_row(monkeypatch):
+    """取最上方的整行绿字选项；行内绿色链接/放弃选项/框外浮名不参与。
+
+    2026-11-28 实机（300环千古一题的榜单题）：问题行过长不进诗句库、
+    四个玩家名选项均未配置，剧情点屏兜底又被整行绿字拦下，任务卡到
+    超时。兜底须只认可点击的整行绿字选项，不能点到放弃选项或世界浮名。
+    """
+    frame = _dialog_box_frame()
+    l, t, _r, b = dialog_common.DIALOG_BOX_REGION
+    # 最靠上的行内绿字链接（白正文 + 绿字混排）：不是选项
+    frame[t + 20:t + 38, l + 15:l + 515] = (230, 230, 230)
+    frame[t + 20:t + 38, l + 120:l + 200] = (20, 210, 20)
+    items = [("这是带绿色链接的剧情行", [l + 15, t + 20, l + 515, t + 38], 0.99)]
+    # 放弃选项：任何路径都不点
+    frame[t + 46:t + 64, l + 15:l + 215] = (20, 210, 20)
+    items.append(("放弃本次任务", [l + 15, t + 46, l + 215, t + 64], 0.99))
+    # 第一/第二个选项（整行绿字）
+    frame[t + 72:t + 90, l + 15:l + 215] = (20, 210, 20)
+    items.append(("乱世乆久夏", [l + 15, t + 72, l + 215, t + 90], 0.99))
+    frame[t + 98:t + 116, l + 15:l + 215] = (20, 210, 20)
+    items.append(("芳心收割机", [l + 15, t + 98, l + 215, t + 116], 0.99))
+    # 对话框下方框外的绿字（世界浮名）：不参与
+    frame[b + 10:b + 28, l + 15:l + 115] = (20, 210, 20)
+    items.append(("路过的玩家", [l + 15, b + 10, l + 115, b + 28], 0.99))
+    clicks = []
+    monkeypatch.setattr(dialog_common, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(dialog_common, "move_away", lambda win: None)
+    monkeypatch.setattr(dialog_common, "log", lambda msg, level="INFO": None)
+
+    ok, txt = dialog_common.click_first_green_option(None, items, frame,
+                                                     prefix="测试")
+    assert ok is True and txt == "乱世乆久夏"
+    assert len(clicks) == 1
+    x, y = clicks[0]
+    assert l <= x <= l + 215 and t + 72 <= y <= t + 90
+
+    # 无整行绿字选项（纯剧情对话）：不点击
+    clicks.clear()
+    ok, txt = dialog_common.click_first_green_option(None, items[:1], frame,
+                                                     prefix="测试")
+    assert ok is False and txt == ""
+    assert clicks == []
 
 
 # ---- 任务结束自清理（2026-11-28 用户需求：残留对话框/奇遇遮挡下一任务） ----

@@ -113,6 +113,34 @@ def test_best_match_np_double_template():
     assert (cx, cy) == (50 + tpl.shape[1] // 2, 100 + tpl.shape[0] // 2)
 
 
+def test_match_green_link_np_shape_only_ignores_background():
+    """绿字掩码匹配：覆盖率只由亮绿文字形状决定，后景任意。
+
+    真实「取消」链接模板贴入噪声帧（模拟半透明面板后景变化）仍 1.000；
+    随机噪声帧最高约 0.39，异体「自动」链接交叉约 0.585——阈值 0.8
+    余量充分（2026-11-28 自动面板实机标定）。
+    """
+    tpl = _tpl("auto_cancel.png")
+    frame = paste_template(make_bgr_frame(), tpl, 20, 100)
+    score, (cx, cy) = game_map.match_green_link_np(frame, "auto_cancel.png")
+    assert score >= 0.95
+    assert (cx, cy) == (20 + tpl.shape[1] // 2, 100 + tpl.shape[0] // 2)
+    noise_score, _pt = game_map.match_green_link_np(
+        make_bgr_frame(seed=7), "auto_cancel.png")
+    assert noise_score < 0.8
+
+
+def test_match_green_link_np_cross_template_and_region():
+    """异体绿字链接（「自动」）交叉分低于阈值；条带外不回退全帧。"""
+    tpl = _tpl("auto_resume.png")  # 面板「自动」链接（绿字）
+    frame = paste_template(make_bgr_frame(), tpl, 20, 100)
+    score, _pt = game_map.match_green_link_np(frame, "auto_cancel.png")
+    assert score < 0.8
+    score2, _pt2 = game_map.match_green_link_np(
+        frame, "auto_cancel.png", region=(0, 300, 400, 500))
+    assert score2 < 0.8
+
+
 def test_best_match_multi_np_two_templates():
     """同帧多模板取分（一次灰度转换）：命中模板返回中心，未命中低分。"""
     tpl = _tpl("fashu.png")

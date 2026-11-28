@@ -23,7 +23,12 @@
   （宝宝装备，提示框「等级：N级」行复核区间）；
 - give_choice_panel_open(img_np)：双选一给与面板在场（面板说明行模板）；
 - pick_choice_and_give(win, candidates, prefix)：双选一面板点选物品 →
-  待给予框复核 → 点确定（2026-11-27 实机「千年魂石或天书残卷一或二」）。
+  待给予框复核 → 点确定（2026-11-27 实机「千年魂石或天书残卷一或二」）；
+- choice_occupied_cells(img)：双选一面板物品格枚举（空格/有物品像素判定）；
+- read_choice_cell(win, pt)：悬停物品格 → 帧差定位提示框 → (名称, 等级)；
+- pick_choice_by_grid(win, matchers, prefix)：逐占用格悬停按 matcher 选物 →
+  确定（等级类别装备「11~14级装备」无法逐件登记模板，2026-11-28）；
+- close_choice_panel(win, prefix)：点右上角 X 关闭双选一面板（Esc 无效）。
 """
 import re
 import time
@@ -187,6 +192,16 @@ TOOLTIP_HIDE_WAIT = 0.25
 GIVE_SLOT_OFFSETS = (0, 35, 70, 105, 140)
 
 
+def park_cursor(win):
+    """把光标停到面板外空白处并等提示框消失（防提示框遮挡后续匹配/锚点）。
+
+    悬停读提示框后必须调用：提示框会盖住邻近物品格与面板锚点模板
+    （2026-11-27 给与面板实测；背包预检的属性行复核同样需要）。
+    """
+    _hover(win, *SCAN_PARK_POINT)
+    time.sleep(TOOLTIP_HIDE_WAIT)
+
+
 def iter_slot_candidates(win, icons, threshold=CANDIDATE_THRESHOLD,
                          prefix=""):
     """逐储物格产出 (格子标签, {icon: [pt,...]})；面板丢失即停。
@@ -200,8 +215,7 @@ def iter_slot_candidates(win, icons, threshold=CANDIDATE_THRESHOLD,
     （提示框盖住 give_title 会误判面板丢失）；面板丢失立即中止，绝不
     盲点（2026-11-26 摄妖香切格点击落到地图的教训）。
     """
-    _hover(win, *SCAN_PARK_POINT)  # 清掉上一次悬停残留的提示框
-    time.sleep(TOOLTIP_HIDE_WAIT)
+    park_cursor(win)  # 清掉上一次悬停残留的提示框
     # 储物格按钮坐标必须在任何悬停之前从干净帧取：悬停提示框可能覆盖
     # 右侧储物格列（物品靠右时提示框向右翻转），切到一半再取会取不到
     base = bag.find_box_one_close(win)
@@ -209,8 +223,7 @@ def iter_slot_candidates(win, icons, threshold=CANDIDATE_THRESHOLD,
     if base is None:
         return
     for i, offset in enumerate(GIVE_SLOT_OFFSETS):
-        _hover(win, *SCAN_PARK_POINT)
-        time.sleep(TOOLTIP_HIDE_WAIT)
+        park_cursor(win)
         if not bag.is_slot_panel_open(win):
             log(f"{prefix}给与面板不在前台，中止储物格切换", "WARN")
             return
@@ -243,6 +256,20 @@ def _tooltip_attr(items):
         if m:
             return int(m.group(1))
     return None
+
+
+def attr_in_name(name, attr_value):
+    """提示框名称行是否自带属性前缀（「属性13的云罗帐」= 庭院打造任务道具）。
+
+    聚灵台打造的属性类任务道具在游戏里的显示名直接带「属性N的」前缀
+    （2026-11-27 实机给与日志「已选择『属性13的忆梦符』」；2026-11-28
+    用户截图提示框「属性13的云罗帐」「任务道具」），图标是无角标原图、
+    提示框没有独立抗性行；普通同名炼妖石名称不含前缀、提示框有抗性行。
+    两种形态都可交（用户 2026-11-28：普通款 +13 符合属性13 的要求）——
+    本函数只负责前者，后者由调用方的属性行判定覆盖。只用于定值属性
+    （区间/等级类没有这种名称写法）。
+    """
+    return f"属性{int(attr_value)}的" in (name or "")
 
 
 # 提示框等级行：「等级：1级」（2026-11-27 实机宝宝装备悬停 1.000）。
@@ -382,14 +409,22 @@ def pick_and_give(win, icon, accept, keyword, prefix=""):
     return False, f"候选物品均不匹配（读到 {tried or '无'}）"
 
 
-def pick_and_give_attr(win, candidates, low, high, prefix=""):
+def pick_and_give_attr(win, candidates, low, high, prefix="",
+                       named_attr_item=False):
     """类别型给与（属性定值/区间）：批次定位 → 悬停读名+属性 → 达标才给与。
 
     candidates 为 [(icon, name), ...]（device.items.ItemDef 的 icon/name）。
     名称命中只说明图标像；属性以提示框属性行为准——同类不同属性的物品
     图标模板会互相命中（2026-11-27 实机：+8 沧海珠命中 +9 模板 0.925、
     +8 蓝田玉命中 0.98），只按名称会把不达标物品递出去（任务「9-12
-    属性的炼妖石」，背包内同款 +8/+9 并存）。返回 (ok, 描述)。
+    属性的炼妖石」，背包内同款 +8/+9 并存）。
+    named_attr_item：任务文案是「属性N的<具体物品名>」（如「属性13的
+    云罗帐」，2026-11-28 实机）时置 True，接受两种形态：
+    - 庭院打造的任务道具「属性13的云罗帐」（图标无角标、名称自带前缀、
+      提示框无抗性行，实机给与面板读到「属性13的云罗帐」）；
+    - 同名普通炼妖石的抗性行等于要求值（+13 符合属性13 的要求，用户
+      2026-11-28 确认可提交）。
+    返回 (ok, 描述)。
     """
     icons = [icon for icon, _name in candidates]
     tried, hit_pts = [], 0
@@ -405,7 +440,14 @@ def pick_and_give_attr(win, candidates, low, high, prefix=""):
                     continue
                 tried.append(f"{seen}+{attr}" if attr is not None
                              else f"{seen}(属性未识别)")
-                if attr is None or not (low <= attr <= high):
+                if named_attr_item:
+                    # 任务道具名称自带「属性N的」前缀（无抗性行）；或普通
+                    # 同名炼妖石抗性行等于要求值（属性不符的 +8/+9 不递）
+                    if not (attr == low
+                            or (attr is None
+                                and attr_in_name(seen, low))):
+                        continue
+                elif attr is None or not (low <= attr <= high):
                     continue
                 return _click_and_give(win, pt, seen, prefix)
     req = f"{low}" if low == high else f"{low}-{high}"
@@ -415,6 +457,10 @@ def pick_and_give_attr(win, candidates, low, high, prefix=""):
                            f"（扫 {scanned} 个储物格）")
         return False, (f"给与面板未找到候选物品图标"
                        f"（{len(icons)} 个模板，扫 {scanned} 个储物格）")
+    if named_attr_item:
+        return False, (f"未找到任务道具「属性{req}的…」或属性{req} 的同名"
+                       f"炼妖石（扫 {scanned} 个储物格，读到 "
+                       f"{tried or '无'}）")
     return False, (f"候选物品属性均不满足 {req}"
                    f"（扫 {scanned} 个储物格，读到 {tried or '无'}）")
 
@@ -459,8 +505,9 @@ def pick_and_give_level(win, candidates, low, high, prefix=""):
 # ---- 双选一给与面板（2026-11-27 可乐可口实机）----
 # 面板：「请从两种物品任选一种给予（雅誉不同）」+ 上半部两种需求物品与
 # 雅誉（如「物品 天书残卷一或二 / 雅誉 3」「物品 千年魂石 / 雅誉 40」）+
-# 中间「待给予物品」框 + 确定按钮 + 下方物品格（5 列 × 2 行，只列出本次
-# 可交的物品，可能是多页）+ 底部 NPC 行（与旧给与面板相同）。
+# 中间「待给予物品」框 + 确定按钮 + 下方物品格（6 列 × 2 行，只列出本次
+# 可交的物品，实机 2026-11-28 实测无翻页需要）+ 底部 NPC 行（与旧给与
+# 面板相同）。
 # 交互（2026-11-27 实机逐步验证）：点物品格里的图标 → 该格红框选中、
 # 「待给予物品」框显示该物品 → 点「确定」才真正给与；不点确定不会给出去，
 # 点已选中的物品不会取消选择（重试安全）。
@@ -472,7 +519,9 @@ GIVE_CHOICE_TITLE_ICON = "give_choice_title.png"      # 顶部说明行（固定
 GIVE_CHOICE_TITLE_BAND = (470, 235, 905, 320)
 GIVE_CHOICE_CONFIRM_ICON = "give_choice_confirm.png"  # 「确定」按钮
 GIVE_CHOICE_CONFIRM_BAND = (620, 440, 780, 510)
-GIVE_CHOICE_GRID_BAND = (528, 486, 862, 578)          # 物品格
+# 物品格（6 列 × 2 行，实机网格 539..844 × 490..592；下缘须覆盖第二行
+# 图标底部——旧带 578 会裁掉第二行图标下 1/4，模板分数掉到阈值以下）
+GIVE_CHOICE_GRID_BAND = (528, 486, 862, 596)
 GIVE_CHOICE_PENDING_BAND = (655, 300, 735, 370)       # 待给予物品框
 # 双选一面板的 NPC 行比旧面板低（实机「NPC：梅花仙」(518,614)-(626,638)，
 # 旧带 (520,565,740,615) 只擦到上缘读不到）
@@ -586,3 +635,330 @@ def pick_choice_and_give(win, candidates, prefix=""):
             return True, f"已给与「{name}」"
         time.sleep(GIVE_CHOICE_CONFIRM_POLL)
     return False, f"已点确定但面板未关闭（物品「{name}」可能未给出）"
+
+
+# ---- 双选一面板：逐格悬停读提示框（等级类别给与，用户 2026-11-28）----
+# 实机「找到一个11~14级装备(30点雅誉)或猕猴桃(4点雅誉)，并将其交给空慈
+# 方丈」：11~14 级装备是**类别**，无法把全部装备登记成图标模板。给与面板
+# 物品格只列本次可交物品（用户规则：可交的一定在格子里，不需要翻背包），
+# 改用逐格悬停读游戏提示框：装备提示框带「【等级】十一级」行（中文数字，
+# 2026-11-28 实机 OCR 0.994），按区间判定；所有格都为空 = 没有可交物品
+# → 任务侧先点 X 关面板、再去庭院打造（用户 2026-11-28 规则）。
+# 物品格实机标定（2026-11-28 可乐可口帧）：6 列 × 2 行，格宽/行高 51px，
+# 首格中心 (563,515)，网格左缘 539 / 上缘 491。空格是纯暗橄榄底色
+# RGB(32,28,0)（采样区偏离像素 0.000），有物品的格图标占 0.366（阈值
+# 0.05，余量 >7 倍）。分页箭头存在但面板只列单页可交物品，未做翻页。
+GIVE_CHOICE_GRID_COLS = (563, 614, 665, 716, 767, 818)
+GIVE_CHOICE_GRID_ROWS = (515, 566)
+GIVE_CHOICE_CELL_HALF = 22          # 占用判定采样半宽（覆盖图标区）
+GIVE_CHOICE_CELL_BG = (32, 28, 0)   # 空格底色（RGB，实机 2026-11-28）
+GIVE_CHOICE_CELL_PIXEL_DEV = 25     # 单像素与底色的偏差阈值（三通道和）
+GIVE_CHOICE_CELL_OCCUPIED = 0.05    # 偏离像素占比 ≥ 此值判为有物品
+
+# 提示框定位：停光标后截基线帧 → 悬停目标格截帧 → 帧差取最大变化暗色
+# 区域（提示框是深色遮罩：面板米色 566→82、世界 300→60）。面板/任务追踪
+# 自身文字两帧完全一致（不变暗）；世界静止（实测相邻 1s 帧差均值 0.20、
+# 无 >2000px 连通块），帧差只留下提示框与格高亮，提示框面积 ~3.4 万 px
+# 远大于格高亮 ~2.5 千。只 OCR 提示框区域，避免把面板「物品/雅誉/NPC」
+# 文字与左侧任务追踪文案混进提示框行。
+CHOICE_TOOLTIP_DIFF = 60            # 帧差阈值（三通道和）
+CHOICE_TOOLTIP_MIN_AREA = 2000      # 提示框遮罩最小面积（实机 ~34000）
+CHOICE_TOOLTIP_MAX_RATIO = 0.6      # 超过带区面积该比例视为画面异常，丢弃
+CHOICE_TOOLTIP_DARK_SUM = 150       # 提示框底色亮度上界（三通道和，实机 60-90）
+CHOICE_EMPTY_RECHECK_WAIT = 0.5     # 全空复核（防面板刚开、物品未渲染）
+# 选中复核：点击后格子出现 2px 红框（实机选中 402 红像素、未选中 0），
+# 只数格子外圈防红色物品图标误判。
+GIVE_CHOICE_SELECT_RED = 80
+# 面板关闭按钮（右上角 X）：与队伍面板同款游戏关闭按钮 zudui_close
+# （实机双选一面板 0.991 命中 (866,251)；Esc 对该面板无效——实测按 Esc
+# 后标题模板仍 1.00）。
+GIVE_CHOICE_CLOSE_ICON = "zudui_close.png"
+GIVE_CHOICE_CLOSE_BAND = (835, 228, 900, 275)
+GIVE_CHOICE_CLOSE_THRESHOLD = 0.9
+GIVE_CHOICE_CLOSE_TIMEOUT = 3.0
+GIVE_CHOICE_CLOSE_POLL = 0.3
+
+
+def choice_cell_points():
+    """双选一面板物品格中心 [(x, y)]（行优先，每行从左到右）。"""
+    return [(x, y) for y in GIVE_CHOICE_GRID_ROWS
+            for x in GIVE_CHOICE_GRID_COLS]
+
+
+def _rgb_arr(img):
+    """PIL/RGB 帧 → RGB numpy（int16，供像素判定）。"""
+    return np.asarray(img)[:, :, :3].astype(np.int16)
+
+
+def choice_occupied_cells(img):
+    """双选一面板物品格里放了物品的格子中心（img 为 PIL 帧）。
+
+    悬停会改变格子渲染（高亮/提示框遮挡），判定前须先把光标停到面板外
+    （见 pick_choice_by_grid）。全空 = 本次没有可交物品。
+    """
+    if img is None:
+        return []
+    arr = _rgb_arr(img)
+    h, w = arr.shape[:2]
+    bg = np.array(GIVE_CHOICE_CELL_BG, dtype=np.int16)
+    half = GIVE_CHOICE_CELL_HALF
+    out = []
+    for x, y in choice_cell_points():
+        l, t = max(0, x - half), max(0, y - half)
+        r, b = min(w, x + half), min(h, y + half)
+        if r - l < 8 or b - t < 8:
+            continue
+        cell = arr[t:b, l:r]
+        dev = np.abs(cell - bg).sum(axis=2) > GIVE_CHOICE_CELL_PIXEL_DEV
+        if float(dev.mean()) >= GIVE_CHOICE_CELL_OCCUPIED:
+            out.append((x, y))
+    return out
+
+
+def _tooltip_box(base_img, hover_img, band):
+    """帧差定位提示框：两帧最大变化暗色区域的 bbox；无提示框返回 None。
+
+    提示框是深色遮罩（面板米色 566→82），悬停格高亮也在帧差里但面积小
+    一个数量级；底部亮度上界校验防把亮色世界动画当提示框。
+    """
+    l, t, r, b = [int(v) for v in band]
+    l, t = max(0, l), max(0, t)
+    w, h = base_img.size
+    r, b = min(w, r), min(h, b)
+    if r - l < 20 or b - t < 20:
+        return None
+    base = np.asarray(base_img)[t:b, l:r, :3].astype(np.int16)
+    hover = np.asarray(hover_img)[t:b, l:r, :3].astype(np.int16)
+    diff = np.abs(hover - base).sum(axis=2)
+    mask = (diff > CHOICE_TOOLTIP_DIFF).astype(np.uint8)
+    n, _labels, stats, _cent = cv2.connectedComponentsWithStats(mask, 8)
+    best = None
+    for i in range(1, n):
+        x, y, bw, bh, area = (int(v) for v in stats[i])
+        if area < CHOICE_TOOLTIP_MIN_AREA:
+            continue
+        if best is None or area > best[4]:
+            best = (x, y, bw, bh, area)
+    if best is None:
+        return None
+    x, y, bw, bh, _area = best
+    if bw * bh > (r - l) * (b - t) * CHOICE_TOOLTIP_MAX_RATIO:
+        return None  # 变化区域过大：画面异常（非提示框）
+    roi = hover[y:y + bh, x:x + bw]
+    if float(roi.reshape(-1, roi.shape[-1]).mean()) > CHOICE_TOOLTIP_DARK_SUM:
+        return None  # 亮色区域：世界动画/面板高亮，不是提示框
+    m = 2
+    return (l + x - m, t + y - m, l + x + bw + m, t + y + bh + m)
+
+
+# 装备等级提示行：高级装备「【等级】十一级」（中文数字，2026-11-28 实机）；
+# 宝宝装备「等级：1级」（阿拉伯数字，2026-11-27 实机）。「等级需求 100级
+# 或3转」不匹配：中文式要求等级后直接是数字+级（需求/阿拉伯数字均不中），
+# 阿拉伯式要求带冒号。
+_CN_NUM_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3,
+                  "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_NUM_UNITS = {"十": 10, "百": 100}
+_TOOLTIP_LEVEL_CN_RE = re.compile(
+    r"等级[】\]]?\s*[：:]?\s*([零〇一二两三四五六七八九十百]+)\s*级")
+_TOOLTIP_LEVEL_AR_RE = re.compile(r"等级\s*[：:]\s*(\d+)\s*级")
+
+
+def cn_number(text):
+    """中文数字 → int（「十一」11、「二十」20、「一百六十」160）；失败 None。"""
+    text = (text or "").strip()
+    if not text:
+        return None
+    total = num = 0
+    for ch in text:
+        if ch in _CN_NUM_DIGITS:
+            num = _CN_NUM_DIGITS[ch]
+        elif ch in _CN_NUM_UNITS:
+            total += (num or 1) * _CN_NUM_UNITS[ch]
+            num = 0
+        else:
+            return None
+    return total + num
+
+
+def parse_tooltip_level(text):
+    """提示框 OCR 行 → 装备等级：中文「【等级】十一级」优先，阿拉伯兜底。"""
+    m = _TOOLTIP_LEVEL_CN_RE.search(text or "")
+    if m:
+        return cn_number(m.group(1))
+    m = _TOOLTIP_LEVEL_AR_RE.search(text or "")
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def read_choice_cell(win, pt, prefix=""):
+    """悬停双选一面板物品格 → (物品名, 等级, 提示框文本行)。
+
+    停光标清残留提示框 → 截基线帧 → 悬停目标格 → 等提示框渲染 → 截帧 →
+    帧差定位提示框只 OCR 提示框区域。名称取提示框最上方几行里最短的一行
+    （标题行，描述行更长）；等级按 parse_tooltip_level 读。空格悬停不出现
+    提示框 → (None, None, [])。
+    """
+    park_cursor(win)
+    base = win.capture(force_activate=False)
+    if base is None:
+        return None, None, []
+    if not _hover(win, pt[0], pt[1]):
+        return None, None, []
+    time.sleep(TOOLTIP_WAIT)
+    hover = win.capture(force_activate=False)
+    if hover is None:
+        return None, None, []
+    box = _tooltip_box(base, hover, tooltip_band(pt, hover.size))
+    if box is None:
+        return None, None, []
+    try:
+        items, _ = game_map.ocr_region(hover, box)
+    except Exception:  # noqa: BLE001 —— OCR 异常按未读到提示框处理
+        return None, None, []
+    lines = sorted(
+        [(t, r, s) for t, r, s in items or [] if s >= 0.55 and t],
+        key=lambda it: (it[1][1], it[1][0]))
+    if not lines:
+        return None, None, []
+    name = min((t for t, _r, _s in lines[:3]), key=len)
+    level = None
+    for t, _r, _s in lines:
+        level = parse_tooltip_level(t)
+        if level is not None:
+            break
+    return name, level, [t for t, _r, _s in lines]
+
+
+def cell_selected(img, pt):
+    """点击后物品格是否出现选中红框（只数格子外圈，防红色图标误判）。"""
+    if img is None:
+        return False
+    arr = _rgb_arr(img)
+    h, w = arr.shape[:2]
+    l, t = max(0, pt[0] - 26), max(0, pt[1] - 26)
+    r, b = min(w, pt[0] + 26), min(h, pt[1] + 26)
+    roi = arr[t:b, l:r]
+    if roi.shape[0] < 8 or roi.shape[1] < 8:
+        return False
+    red = ((roi[:, :, 0] > 120) & (roi[:, :, 1] < 90)
+           & (roi[:, :, 2] < 90))
+    ring = np.zeros(red.shape, dtype=bool)
+    ring[:3, :] = True
+    ring[-3:, :] = True
+    ring[:, :3] = True
+    ring[:, -3:] = True
+    return int((red & ring).sum()) >= GIVE_CHOICE_SELECT_RED
+
+
+def pick_choice_by_grid(win, matchers, prefix=""):
+    """双选一面板：逐占用格悬停读提示框 → 按 matcher 顺序选物 → 点确定。
+
+    matchers 为 [(label, accept(name, level)), ...]，调用方按雅誉偏好排序；
+    accept 返回 True 表示该格物品满足该候选。返回 (status, 描述)：
+    - "given"：已选物并点确定、面板已关闭；
+    - "empty"：物品格全部为空（两帧复核）——没有可交物品；
+    - "no_match"：格子有物品但都不满足候选（读到名称/等级供排查）；
+    - "read_failed"：格子有物品但悬停一次提示框都没读到（OCR/帧差异常，
+      不代表没有可交物品，调用方不得据此去庭院打造）；
+    - "no_panel"/"error"：面板不在场/点击或复核失败（未给出物品）。
+    不点确定前任何一步失败都不会给出物品（点已选中的物品不取消选择，
+    重试安全）。
+    """
+    park_cursor(win)  # 清残留提示框（会把提示框/高亮算成物品）
+    img = win.capture(force_activate=False)
+    if img is None:
+        return "error", "截帧失败（双选一给与面板）"
+    if not give_choice_panel_open(img):
+        return "no_panel", "双选一给与面板不在场"
+    occupied = choice_occupied_cells(img)
+    if not occupied:
+        # 面板刚弹出、物品还没渲染的过渡帧同样是全空：隔一拍复核
+        time.sleep(CHOICE_EMPTY_RECHECK_WAIT)
+        img = win.capture(force_activate=False)
+        occupied = choice_occupied_cells(img)
+    if not occupied:
+        return "empty", "物品格全部为空（两帧复核，没有可交物品）"
+    reads = []
+    for pt in occupied:
+        name, level, _lines = read_choice_cell(win, pt, prefix=prefix)
+        if name is None and level is None:
+            # 有物品的格必然有提示框：读不到按瞬时失败重试一次
+            name, level, _lines = read_choice_cell(win, pt, prefix=prefix)
+        reads.append((pt, name, level))
+        lv = f"【等级】{level}级" if level is not None else ""
+        log(f"{prefix}给与面板格 {pt}：{name or '(未读到提示框)'}{lv}", "INFO")
+        time.sleep(CANDIDATE_GAP)
+    park_cursor(win)  # 提示框可能盖住确定按钮
+    chosen = None
+    for label, accept in matchers or []:
+        for pt, name, level in reads:
+            try:
+                hit = bool(accept(name, level))
+            except Exception:  # noqa: BLE001 —— 单个 matcher 异常不中断选物
+                hit = False
+            if hit:
+                chosen = (pt, name, label)
+                break
+        if chosen:
+            break
+    if chosen is None:
+        if not any(n is not None or lv is not None
+                   for _p, n, lv in reads):
+            return "read_failed", "物品格有物品但悬停未读到提示框"
+        got = "、".join(
+            f"{n or '?'}" + (f"({lv}级)" if lv is not None else "")
+            for _p, n, lv in reads)
+        return "no_match", f"物品格没有可交物品（读到 {got or '无'}）"
+    pt, name, label = chosen
+    human_click(win, pt[0], pt[1])
+    time.sleep(GIVE_CHOICE_SELECT_WAIT)
+    img2 = win.capture(force_activate=False)
+    if img2 is None or not cell_selected(img2, pt):
+        return "error", f"已点「{name}」但格子未出现选中红框（未点确定）"
+    btn = game_map.match_frame_np(
+        game_map.bgr_frame(img2), GIVE_CHOICE_CONFIRM_ICON,
+        region=GIVE_CHOICE_CONFIRM_BAND, fallback=False)
+    if btn is None:
+        return "error", f"已选「{name}」但未找到确定按钮（未点确定）"
+    human_click(win, btn[0], btn[1])
+    deadline = time.time() + GIVE_CHOICE_CONFIRM_TIMEOUT
+    while time.time() < deadline:
+        img3 = win.capture(force_activate=False)
+        if img3 is None:
+            time.sleep(GIVE_CHOICE_CONFIRM_POLL)
+            continue
+        if not give_choice_panel_open(img3):
+            log(f"{prefix}已选择「{name}」（{label}）并点击确定，面板已关闭",
+                "SYS")
+            return "given", f"已给与「{name}」（{label}）"
+        time.sleep(GIVE_CHOICE_CONFIRM_POLL)
+    return "error", f"已点确定但面板未关闭（物品「{name}」可能未给出）"
+
+
+def close_choice_panel(win, prefix=""):
+    """关闭双选一给与面板：点面板右上角 X（Esc 对该面板无效，实机实测）。
+
+    去庭院打造前必须先关面板（用户 2026-11-28），残留面板会挡住后续
+    世界/导航点击。返回是否已关闭。
+    """
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False
+    if not give_choice_panel_open(img):
+        return True
+    score, pt = game_map.best_match_np(
+        game_map.bgr_frame(img), GIVE_CHOICE_CLOSE_ICON,
+        region=GIVE_CHOICE_CLOSE_BAND)
+    if pt is None or score < GIVE_CHOICE_CLOSE_THRESHOLD:
+        log(f"{prefix}未找到给与面板关闭按钮（最佳匹配 {score:.2f}）", "WARN")
+        return False
+    human_click(win, pt[0], pt[1])
+    deadline = time.time() + GIVE_CHOICE_CLOSE_TIMEOUT
+    while time.time() < deadline:
+        time.sleep(GIVE_CHOICE_CLOSE_POLL)
+        img = win.capture(force_activate=False)
+        if img is not None and not give_choice_panel_open(img):
+            log(f"{prefix}已关闭给与面板", "SYS")
+            return True
+    return False

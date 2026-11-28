@@ -7,6 +7,8 @@
 3. 萧举人对话框无标准边框，立绘模板门控（低分帧不 OCR）。
 """
 import numpy as np
+import pytest
+import time
 
 from src.tasks import sanbaihuan as sb
 
@@ -175,14 +177,16 @@ def test_give_panel_category_candidates_any(monkeypatch):
     monkeypatch.setattr(sb.give_flow, "read_give_npc", lambda win: "梅花仙")
     calls = {}
 
-    def _pick(win, pairs, low, high, prefix):
+    def _pick(win, pairs, low, high, prefix, named_attr_item=False):
         calls["pairs"] = pairs
         calls["range"] = (low, high)
+        calls["named"] = named_attr_item
         return True, "已给与「辟邪珠」"
 
     monkeypatch.setattr(sb.give_flow, "pick_and_give_attr", _pick)
     assert sb._extra_dialog_handler(object(), items, object()) is True
     assert calls["range"] == (13, 13)
+    assert calls["named"] is False           # 类别型按属性行复核
     assert calls["pairs"] == [("item_pixiezhu.png", "辟邪珠"),
                               ("item_lieyansha.png", "烈焰砂")]
 
@@ -232,16 +236,46 @@ def test_give_panel_range_candidates_any(monkeypatch):
                         lambda win: "乌鸡国御林军")
     calls = {}
 
-    def _pick(win, pairs, low, high, prefix):
+    def _pick(win, pairs, low, high, prefix, named_attr_item=False):
         calls["pairs"] = pairs
         calls["range"] = (low, high)
+        calls["named"] = named_attr_item
         return True, "已给与「蓝田玉」"
 
     monkeypatch.setattr(sb.give_flow, "pick_and_give_attr", _pick)
     assert sb._extra_dialog_handler(object(), items, object()) is True
     assert calls["range"] == (9, 12)
+    assert calls["named"] is False           # 区间型按属性行复核
     assert [p[1] for p in calls["pairs"]] == [
         "沧海珠", "蓝田玉", "灵犀角", "霄汉鼎", "忆梦符", "云罗帐", "武帝袍"]
+
+
+def test_give_panel_named_attr_item_requires_task_item(monkeypatch):
+    """「属性13的云罗帐」：按同名条目给候选并启用两种形态复核（named）。
+
+    用户 2026-11-28 实机：庭院打造款「属性13的云罗帐」（名称前缀）与
+    普通同名炼妖石（抗性行 +13）都可交，走 named_attr_item 模式。
+    """
+    text = ("急人所急江湖历练任务快去找到一个属性13的云罗帐(9点雅誉)，"
+            "并将其交给太白金星")
+    items = [(text, (10, 260, 300, 280), 0.99)]
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    monkeypatch.setattr(sb.give_flow, "give_choice_panel_in_items",
+                        lambda items: False)
+    monkeypatch.setattr(sb.give_flow, "give_panel_open", lambda img: True)
+    monkeypatch.setattr(sb.give_flow, "read_give_npc",
+                        lambda win: "太白金星")
+    calls = {}
+
+    def _pick(win, pairs, low, high, prefix, named_attr_item=False):
+        calls.update(pairs=pairs, rng=(low, high), req=named_attr_item)
+        return True, "已给与「属性13的云罗帐」"
+
+    monkeypatch.setattr(sb.give_flow, "pick_and_give_attr", _pick)
+    assert sb._extra_dialog_handler(object(), items, object()) is True
+    assert calls["rng"] == (13, 13)
+    assert calls["req"] is True
+    assert calls["pairs"] == [("item_yunluozhang.png", "云罗帐")]
 
 
 # ---- 给与类（等级类别型：1级或2级宝宝装备，2026-11-27 实机）----
@@ -773,6 +807,68 @@ def test_quiz_tick_starts_intro_and_random_fallback(monkeypatch):
     assert calls["once"] == ["青云之交不可攀"]
 
 
+# ---- 千古一题问答会话结束补点（2026-11-28 用户反馈） ----
+
+def _patch_quiz_session(monkeypatch):
+    """会话补点测试环境：可控时钟/对话模板分/追踪签名/点链接记录。"""
+    clock = _Clock()
+    monkeypatch.setattr(sb.time, "time", clock.time)
+    state = {"score": 0.99, "sig": "千古一题灵儿"}
+    monkeypatch.setattr(sb, "dialog_frame_score", lambda _img: state["score"])
+    monkeypatch.setattr(sb, "_track_sig_key", lambda _its, _img: state["sig"])
+    clicks = []
+    monkeypatch.setattr(sb.task_tracker, "track_task",
+                        lambda _w, _t, **k: clicks.append(k) or (True, "ok"))
+    monkeypatch.setattr(sb.app_utils, "mark_track_walk", lambda: None)
+    monkeypatch.setattr(sb, "log", lambda *a, **k: None)
+    sb._QUIZ_SESSION.update(seen=False, sig="", reclicked=False, gone_at=0.0)
+    items = [("千古一题[江湖历练任务]", (9, 230, 191, 252), 0.997)]
+    frame = np.zeros((831, 1378, 3), np.uint8)
+    return clock, state, clicks, items, frame
+
+
+def test_quiz_session_reclick_when_track_unchanged(monkeypatch):
+    """对话关闭、追踪文案未变（同型连环环）→ 立即补点追踪链接一次，
+    不再等 15s 寻路看门狗；已补点后不重复点击。"""
+    clock, state, clicks, items, frame = _patch_quiz_session(monkeypatch)
+    # 对话在场：建立会话，不动作
+    assert sb._quiz_session_tick(None, items, frame) is False
+    # 对话关闭：宽限期内不补点（等追踪面板更新）
+    state["score"] = 0.0
+    assert sb._quiz_session_tick(None, items, frame) is False
+    clock.sleep(sb.QUIZ_RECLICK_GRACE + 0.1)
+    assert sb._quiz_session_tick(None, items, frame) is True
+    assert len(clicks) == 1 and clicks[0]["pre_items"] is not None
+    # 已补点：不重复点击
+    assert sb._quiz_session_tick(None, items, frame) is False
+    assert len(clicks) == 1
+    # 新问答对话出现：会话重新武装，下次关闭可再补点
+    state["score"] = 0.99
+    assert sb._quiz_session_tick(None, items, frame) is False
+    state["score"] = 0.0
+    assert sb._quiz_session_tick(None, items, frame) is False  # 宽限期起点
+    clock.sleep(sb.QUIZ_RECLICK_GRACE + 0.1)
+    assert sb._quiz_session_tick(None, items, frame) is True
+    assert len(clicks) == 2
+
+
+def test_quiz_session_no_reclick_when_track_changed(monkeypatch):
+    """对话关闭后追踪文案已变（下一环换类型/目标）→ 不补点，交 follow
+    正常链点新链接；非千古一题环整段零动作。"""
+    clock, state, clicks, items, frame = _patch_quiz_session(monkeypatch)
+    assert sb._quiz_session_tick(None, items, frame) is False  # 会话建立
+    state["score"] = 0.0
+    state["sig"] = "千古一题马面"
+    clock.sleep(sb.QUIZ_RECLICK_GRACE + 0.1)
+    assert sb._quiz_session_tick(None, items, frame) is False
+    assert clicks == []
+    assert sb._QUIZ_SESSION["seen"] is False  # 状态复位：换了环不再补点
+    # 非千古一题环：无对话也不动作
+    other = [("挖宝[江湖历练任务]", (9, 230, 191, 252), 0.997)]
+    assert sb._quiz_session_tick(None, other, frame) is False
+    assert clicks == []
+
+
 # ---- 追踪签名（见多识广环目标切换，2026-11-27 实机） ----
 
 def _track_items(title, first_line):
@@ -805,6 +901,31 @@ def test_visit_ring_signature_detects_target_change():
     assert "蟹将" in give
 
 
+def test_quiz_ring_signature_target_only():
+    """千古一题签名只取行首目标 NPC 名（2026-11-28 用户反馈）。
+
+    连环两个千古一题环追踪文案基本相同，只差行首 NPC 名（灵儿→马面）：
+    默认「标题+首行」签名相似度 ≈0.89 ≥ 0.8 被当 OCR 抖动过滤、不点新
+    链接，只能等 15s 寻路看门狗补点。签名只取目标名后切换立即检出、
+    单字误读仍过滤；半行过渡帧（如实机「…江湖历练任务孤」）返回空串，
+    不作变化信号（防半行/全行翻转把同一条链接连点两次）。
+    """
+    from src.workflows.follow import _signatures_similar
+
+    def sig(line):
+        return sb._track_sig_key(
+            _track_items("千古一题[江湖历练任务]", line), None)
+
+    a = sig("灵儿正到处找饱学之士回答他的千古谜题，前往一试吧！")
+    b = sig("马面正到处找饱学之士回答他的千古谜题，前往一试吧！")
+    assert a and b and a != b
+    assert not _signatures_similar(a, b)      # 灵儿 → 马面：立即检出
+    assert _signatures_similar(
+        a, sig("灵几正到处找饱学之士回答他的千古谜题，前往一试吧！"))
+    assert sig("孤") == ""                     # 半行过渡帧：不作信号
+    assert sig("的千古谜题，前往一试吧！") == ""  # 行首名未读出：不作信号
+
+
 # ---- 庭院打造类给与（灵宝物品，用户 2026-11-27） ----
 
 def _give_track_items(first, second):
@@ -825,6 +946,16 @@ def test_courtyard_craft_key_craftable_give():
         "快去找到一个属性13的忆梦符(9", "点雅誉），并将其交给饲马小仙"))
     assert item2 == "属性13的忆梦符" and target2 == "饲马小仙"
     assert key2 == (sb.norm_text("忆梦符"), sb.norm_text("饲马小仙"))
+    # 属性13的云罗帐默认也配置庭院打造（用户 2026-11-28 实机太白金星）
+    key3, item3, target3 = sb._courtyard_craft_key(_give_track_items(
+        "快去找到一个属性13的云罗帐(9", "点雅誉），并将其交给太白金星"))
+    assert item3 == "属性13的云罗帐" and target3 == "太白金星"
+    assert key3 == (sb.norm_text("云罗帐"), sb.norm_text("太白金星"))
+    # 其余炼妖石同理（用户 2026-11-28：属性13的武帝袍等也默认庭院打造）
+    key4, item4, target4 = sb._courtyard_craft_key(_give_track_items(
+        "快去找到一个属性13的武帝袍(7", "点雅誉），并将其交给莽汉"))
+    assert item4 == "属性13的武帝袍" and target4 == "莽汉"
+    assert key4 == (sb.norm_text("武帝袍"), sb.norm_text("莽汉"))
     # 非可打造物品（天书残卷）不触发
     assert sb._courtyard_craft_key(_give_track_items(
         "快去找到一个天书残卷三(3", "点雅誉），并将其交给高小姐"))[0] is None
@@ -839,6 +970,9 @@ def test_courtyard_craft_key_craftable_give():
 def test_courtyard_craft_guard_once_per_key(monkeypatch):
     """同一物品+目标只打造一次；目标变化或文案切走再回来会重新打造。"""
     calls = []
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_item",
+                        lambda win, name, prefix="", attr_value=None:
+                        (False, "背包未找到"))
     monkeypatch.setattr(sb.courtyard_craft, "craft_item",
                         lambda win, item, prefix="":
                         calls.append(item) or (True, "已打造"))
@@ -860,9 +994,58 @@ def test_courtyard_craft_guard_once_per_key(monkeypatch):
     assert calls == ["灵宝天威印"] * 3
 
 
+def test_courtyard_craft_guard_bag_hit_skips_craft(monkeypatch):
+    """背包已有任务物品 → 跳过庭院打造（用户 2026-11-28 规则）。"""
+    calls = []
+    checks = []
+
+    def _bag_has(win, name, prefix="", attr_value=None):
+        checks.append(name)
+        return True, "背包已有「灵宝天威印」（直接检测到）"
+
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_item", _bag_has)
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: calls.append(1) or (True, "已打造"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    items = _give_track_items("快去找到一个灵宝天威印(7",
+                              "点雅誉），并将其交给莽汉")
+    sb._courtyard_craft_guard(None, items, None)
+    assert calls == []
+    assert checks == ["灵宝天威印"]
+    assert sb._CRAFT_TASK_STATE["done"] is True
+    # 同一键再次进入：不再查背包（背检也只做一次）
+    sb._courtyard_craft_guard(None, items, None)
+    assert checks == ["灵宝天威印"]
+
+
+def test_courtyard_craft_guard_passes_attr_for_named_attr_item(monkeypatch):
+    """「属性13的云罗帐」背包预检带属性值：同名不同属性须悬停复核。"""
+    seen = {}
+
+    def _bag_has(win, name, prefix="", attr_value=None):
+        seen.update(name=name, attr=attr_value)
+        return None, "背包预检未完成"
+
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_item", _bag_has)
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda win, item, prefix="": (True, "已打造"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard(None, _give_track_items(
+        "快去找到一个属性13的云罗帐(9", "点雅誉），并将其交给太白金星"), None)
+    assert seen == {"name": "云罗帐", "attr": 13}
+    # 普通可打造物品（无属性前缀）不带属性值
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard(None, _give_track_items(
+        "快去找到一个灵宝天威印(7", "点雅誉），并将其交给莽汉"), None)
+    assert seen == {"name": "灵宝天威印", "attr": None}
+
+
 def test_courtyard_craft_guard_retries_then_escalates(monkeypatch):
     """打造失败按次数重试；连续失败累计 fails（3 次升级 ERROR 由日志层）。"""
     calls = []
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_item",
+                        lambda win, name, prefix="", attr_value=None:
+                        (False, "背包未找到"))
     monkeypatch.setattr(sb.courtyard_craft, "craft_item",
                         lambda win, item, prefix="":
                         calls.append(item) or (False, "面板未出现"))
@@ -1031,3 +1214,408 @@ def test_jiesuo_restart_uses_idle_gate(monkeypatch):
     clock.sleep(sb.JIESUO_RESTART_INTERVAL)
     assert sb._jiesuo_tick(object(), object(), [], object()) is False
     assert calls == [1]
+
+
+# ---- 当前环数（用户 2026-11-28：任务栏→日常活动→江湖历练→历练征程） ----
+
+def test_parse_ring_progress_variants():
+    assert sb.parse_ring_progress("任务状态：目前环数：168/300") == (168, 300)
+    assert sb.parse_ring_progress("目前环数:1/300") == (1, 300)
+    assert sb.parse_ring_progress(
+        "江湖历练时间：13小时43分本周免费暂停次数：5/15") is None
+    assert sb.parse_ring_progress("") is None
+
+
+def _fake_row(text, rect, cy):
+    return {"cy": cy, "text": text, "rect": rect,
+            "items": [(text, rect, 0.99)]}
+
+
+def test_read_ring_from_child_selects_lianli(monkeypatch):
+    """运行中必须选中「历练征程」子行，分组行详情只有当前环目标。"""
+    rows = [
+        _fake_row("江湖历练任务[2]", [436, 534, 571, 559], 546),
+        _fake_row("历练征程", [452, 557, 518, 578], 567),
+        _fake_row("安抚灵兽[~]", [454, 577, 519, 599], 587),
+    ]
+    selected = []
+    detail = [("目前环数：168/300", [660, 533, 798, 557], 0.99)]
+    monkeypatch.setattr(sb.task_panel, "ensure_group_expanded",
+                        lambda w, k, prefix="", abort_check=None:
+                        (True, "已展开", rows[0]))
+    monkeypatch.setattr(sb.task_panel, "read_list_rows",
+                        lambda w: (rows, "ok"))
+    monkeypatch.setattr(sb.task_panel, "select_row",
+                        lambda w, row, prefix="":
+                        selected.append(row["text"]) or (True, "ok"))
+    monkeypatch.setattr(sb.task_panel, "read_detail_lines",
+                        lambda w: (detail, "ok"))
+    ring, info = sb._read_ring_from_child(object())
+    assert ring == (168, 300)
+    assert selected == ["历练征程"]
+
+
+def _probe_env(monkeypatch, group, children, detail):
+    """probe_chain 环境：记录选中行/详情读取/环数读取。"""
+    calls = {"select": [], "detail": 0, "ring": 0}
+    monkeypatch.setattr(sb.task_panel, "open_task_panel",
+                        lambda w, p: (True, "已打开"))
+    monkeypatch.setattr(sb, "_panel_rows",
+                        lambda w, p: (group, children, "已读取"))
+    monkeypatch.setattr(sb.task_panel, "select_row",
+                        lambda w, row, prefix="":
+                        calls["select"].append(row["text"]) or (True, "ok"))
+
+    def _detail(_w):
+        calls["detail"] += 1
+        return detail, "ok"
+
+    monkeypatch.setattr(sb.task_panel, "read_detail_lines", _detail)
+
+    def _ring(w, p=sb.TAG):
+        calls["ring"] += 1
+        return (1, 300), "ok"
+
+    monkeypatch.setattr(sb, "_read_ring_from_child", _ring)
+    monkeypatch.setattr(sb.task_panel, "close_task_panel",
+                        lambda w, p: (True, "已关闭"))
+    monkeypatch.setattr(sb, "log", lambda *a, **k: None)
+    return calls
+
+
+def test_probe_chain_running_skips_group_click(monkeypatch):
+    """running 由子行/计数直接判定：不点分组行、不读详情。
+
+    分组行点击同时是展开/折叠开关，已展开时这次「选中」会把分组折叠，
+    ensure_group_expanded 随后只能看到 collapsed 再点图标重开
+    （2026-11-28 实机 22:05:52→22:05:54 自点击折叠）。
+    """
+    group = _fake_row("江湖历练任务[2]", [436, 534, 571, 559], 546)
+    children = [_fake_row("历练征程", [452, 557, 518, 578], 567),
+                _fake_row("急人所急[√]", [454, 577, 519, 599], 587)]
+    calls = _probe_env(monkeypatch, group, children, [])
+    state, _ring, _total, _info = sb.probe_chain(object())
+    assert state == "running"
+    assert calls["select"] == []
+    assert calls["detail"] == 0
+    assert calls["ring"] == 1
+
+
+def test_probe_chain_paused_selects_group_for_detail(monkeypatch):
+    """paused/none 只能靠分组详情区分：此时才选中分组行读详情。"""
+    group = _fake_row("江湖历练任务[1]", [436, 534, 571, 559], 546)
+    children = [_fake_row("历练征程", [452, 557, 518, 578], 567)]
+    detail = [("任务状态：目前环数：1/300本周免费暂停次数：1/15",
+               [660, 533, 998, 557], 0.99)]
+    calls = _probe_env(monkeypatch, group, children, detail)
+    state, _ring, _total, _info = sb.probe_chain(object())
+    assert state == "paused"
+    assert calls["select"] == ["江湖历练任务[1]"]
+    assert calls["detail"] == 1
+    assert calls["ring"] == 1
+
+
+def test_probe_chain_none_skips_ring_read(monkeypatch):
+    """none → 领取分支：ring=0、不去读子行环数（避免多一轮面板往返）。"""
+    group = _fake_row("江湖历练任务[1]", [436, 534, 571, 559], 546)
+    children = [_fake_row("历练征程", [452, 557, 518, 578], 567)]
+    detail = [("任务目的：为安抚因灵兽遭难而躁动难安的召唤兽们",
+               [660, 533, 998, 557], 0.99)]
+    calls = _probe_env(monkeypatch, group, children, detail)
+    state, ring, total, _info = sb.probe_chain(object())
+    assert (state, ring, total) == ("none", 0, sb.TOTAL_RINGS)
+    assert calls["ring"] == 0
+
+
+def test_chain_end_outcome():
+    assert sb.chain_end_outcome("paused") == "paused"
+    assert sb.chain_end_outcome("running") == "running"
+    assert sb.chain_end_outcome("none") == "complete"
+    # 任务栏读取失败：按用户暂定规则「追踪消失=完成」兜底，不卡死流程
+    assert sb.chain_end_outcome(None) == "complete"
+
+
+# ---- 环数刷新止损（用户 2026-11-28：寻路不刷新 + 战斗中立即放弃） ----
+
+def _ring_state(monkeypatch):
+    monkeypatch.setitem(sb._RING_STATE, "no", 10)
+    monkeypatch.setitem(sb._RING_STATE, "total", sb.TOTAL_RINGS)
+    monkeypatch.setitem(sb._RING_STATE, "read_at",
+                        time.time() - sb.RING_REFRESH_INTERVAL - 1)
+    monkeypatch.setitem(sb._RING_STATE, "active", True)
+    monkeypatch.setitem(sb._RING_STATE, "panel_left", False)
+    monkeypatch.setitem(sb._RING_STATE, "panel_retry_at", 0.0)
+
+
+def test_ring_refresh_skips_while_walking(monkeypatch):
+    """寻路中一律不刷新（旧「行走期兜底」已移除，2026-11-28 事故路径）。"""
+    _ring_state(monkeypatch)
+    monkeypatch.setattr(sb.battle_lib, "watch_in_battle", lambda: False)
+    monkeypatch.setattr(sb, "is_in_battle_frame", lambda _img: False)
+    monkeypatch.setattr(sb, "dialog_frame_score", lambda _img: 0.0)
+    monkeypatch.setattr(sb._RING_STILL, "seconds", lambda _img: 999.0)
+    monkeypatch.setattr(sb._RING_WALK, "walking",
+                        lambda win, img=None: True)
+    reads = []
+    monkeypatch.setattr(sb, "read_chain_progress",
+                        lambda w, prefix="": reads.append(1))
+    assert sb._ring_refresh_tick(object(), [], object()) is False
+    assert reads == []
+
+
+def test_ring_refresh_runs_when_still(monkeypatch):
+    _ring_state(monkeypatch)
+    monkeypatch.setattr(sb.battle_lib, "watch_in_battle", lambda: False)
+    monkeypatch.setattr(sb, "is_in_battle_frame", lambda _img: False)
+    monkeypatch.setattr(sb, "dialog_frame_score", lambda _img: 0.0)
+    monkeypatch.setattr(sb._RING_STILL, "seconds", lambda _img: 999.0)
+    monkeypatch.setattr(sb._RING_WALK, "walking",
+                        lambda win, img=None: False)
+    published = []
+    monkeypatch.setattr(sb, "read_chain_progress",
+                        lambda w, prefix="": ((5, 300), "ok"))
+    monkeypatch.setattr(sb, "_publish_ring",
+                        lambda w, ring, total=None, chains_done=None:
+                        published.append(ring))
+    assert sb._ring_refresh_tick(object(), [], object()) is True
+    assert published == [5]
+
+
+def test_read_ring_from_child_aborts_on_battle(monkeypatch):
+    """战斗中放弃：不再读列表/详情（止损在战斗刚起、UI 未锁时关面板）。"""
+    monkeypatch.setattr(sb.task_panel, "ensure_group_expanded",
+                        lambda w, k, prefix="", abort_check=None:
+                        (True, "已展开", {"text": "江湖历练任务[2]"}))
+    monkeypatch.setattr(sb.battle_lib, "watch_in_battle", lambda: True)
+    rows_read = []
+    monkeypatch.setattr(sb.task_panel, "read_list_rows",
+                        lambda w: rows_read.append(1) or (None, "x"))
+    ring, info = sb._read_ring_from_child(
+        object(), abort_check=sb.battle_lib.watch_in_battle)
+    assert ring is None and info == sb.RING_ABORT_BATTLE
+    assert rows_read == []
+
+
+def test_read_chain_progress_closes_panel_when_battle_starts(monkeypatch):
+    """打开面板后进战斗：立即放弃，但仍必须尝试关闭面板（防残留）。"""
+    state = {"battle": False, "closed": 0, "scanned": 0}
+    monkeypatch.setitem(sb._RING_STATE, "panel_left", False)
+    monkeypatch.setattr(sb.battle_lib, "watch_in_battle",
+                        lambda: state["battle"])
+
+    def _open(_w, prefix="", abort_check=None):
+        state["battle"] = True  # Alt+Q 投递后战斗开始
+        return True, "已打开"
+
+    monkeypatch.setattr(sb.task_panel, "open_task_panel", _open)
+    monkeypatch.setattr(sb.task_panel, "scan_list_for",
+                        lambda *a, **k: state.__setitem__("scanned", 1))
+    monkeypatch.setattr(sb.task_panel, "close_task_panel",
+                        lambda _w, prefix="": state.__setitem__(
+                            "closed", state["closed"] + 1) or (True, "ok"))
+    ring, info = sb.read_chain_progress(object())
+    assert ring is None and info == sb.RING_ABORT_BATTLE
+    assert state["closed"] == 1 and state["scanned"] == 0
+
+
+# ---- run_loop 路由：剧情环（追踪消失但任务栏 running）不去萧举人 ----
+
+class _StopLoop(Exception):
+    pass
+
+
+def _prep_run_loop(monkeypatch, state, follow_calls, claim_calls):
+    """run_loop 依赖最小化：任务栏恒返回 state，follow 捕获参数后中止。"""
+    monkeypatch.setattr(sb.settings, "load_task_counts", lambda: {})
+    monkeypatch.setattr(sb.app_utils, "ring_progress_done", lambda w, m: 0)
+    monkeypatch.setattr(sb, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(sb, "probe_chain", lambda w, p=sb.TAG: state)
+    monkeypatch.setattr(sb, "track_state", lambda w, p=sb.TAG: (False, False))
+    monkeypatch.setattr(sb, "_publish_ring", lambda *a, **k: None)
+    monkeypatch.setattr(sb, "read_chain_progress",
+                        lambda w, p=sb.TAG: ((168, 300), "已读到目前环数"))
+    monkeypatch.setattr(sb, "_claim_or_continue",
+                        lambda w, st, p=sb.TAG: claim_calls.append(st)
+                        or (True, "已点击洛阳萧举人"))
+    # 跟踪前任务栏关闭兜底（伪窗口无 capture，视为未打开）
+    monkeypatch.setattr(sb.task_panel, "ensure_task_panel_closed",
+                        lambda w, prefix=sb.TAG: (True, "任务栏未打开"))
+
+    def _follow(win, title, **kwargs):
+        follow_calls.append(kwargs)
+        raise _StopLoop()
+
+    monkeypatch.setattr(sb, "follow_task", _follow)
+
+
+def test_run_loop_running_with_absent_tracker_waits_not_claim(monkeypatch):
+    """2026-11-28 200环剧情：追踪消失但任务栏 running → 不去萧举人，
+    以 panel_absent_gone=False 重入 follow 等面板回归。"""
+    follow_calls, claim_calls = [], []
+    _prep_run_loop(monkeypatch,
+                   ("running", 200, 300, "任务栏状态读取完成"),
+                   follow_calls, claim_calls)
+    with pytest.raises(_StopLoop):
+        sb.run_loop(object())
+    assert claim_calls == []
+    assert follow_calls[0]["panel_absent_gone"] is False
+    assert follow_calls[0]["timeout"] == sb.TRACK_WAIT_TIMEOUT
+
+
+def test_run_loop_paused_claims_then_tracks_strict(monkeypatch):
+    """暂停态（面板无任务 + 任务栏 paused）：仍走萧举人续跑，随后常规跟踪。"""
+    follow_calls, claim_calls = [], []
+    _prep_run_loop(monkeypatch,
+                   ("paused", 168, 300, "任务栏状态读取完成"),
+                   follow_calls, claim_calls)
+    with pytest.raises(_StopLoop):
+        sb.run_loop(object())
+    assert claim_calls == ["paused"]
+    assert follow_calls[0]["panel_absent_gone"] is True
+    assert follow_calls[0]["timeout"] == sb.FOLLOW_TIMEOUT
+
+
+# ---- 双选一面板：等级类别给与 + 缺物庭院打造（用户 2026-11-28）----
+
+_LV_GIVE_TEXT = ("急人所急[江湖历练任务]快去找到一个11~14级装备(30点雅誉)"
+                 "或猕猴桃(4点雅誉)，并将其交给空慈方丈")
+
+
+def test_choice_give_level_offer_uses_grid_hover(monkeypatch):
+    """「11~14级装备」无法登记图标：走逐格悬停，matcher 按等级区间/名称判定。"""
+    items = [(_LV_GIVE_TEXT, (10, 260, 300, 280), 0.99)]
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    monkeypatch.setattr(sb.settings, "load_give_honor_high_first",
+                        lambda: True)
+    monkeypatch.setattr(sb.give_flow, "give_choice_panel_in_items",
+                        lambda items: True)
+    monkeypatch.setattr(sb.give_flow, "read_give_npc",
+                        lambda win, **k: "空慈方丈")
+    monkeypatch.setattr(sb, "_CHOICE_GIVE_STATE",
+                        {"key": None, "fails": 0, "alerted": False})
+    calls = {}
+
+    def _grid(win, matchers, prefix):
+        calls["matchers"] = matchers
+        return "given", "已给与「天魔爪」"
+
+    monkeypatch.setattr(sb.give_flow, "pick_choice_by_grid", _grid)
+    assert sb._extra_dialog_handler(object(), items, object()) is True
+    matchers = calls["matchers"]
+    assert [label for label, _accept in matchers] == [
+        "11~14级装备(30雅誉)", "猕猴桃(4雅誉)"]
+    assert matchers[0][1]("天魔爪", 11) is True      # 十一级在 11~14
+    assert matchers[0][1]("天魔爪", 14) is True
+    assert matchers[0][1]("天魔爪", 16) is False     # 十六级不达标
+    assert matchers[0][1]("猕猴桃", None) is False
+    assert matchers[1][1]("猕猴桃", None) is True
+    assert matchers[1][1]("天魔爪", 11) is False
+
+
+def test_choice_give_empty_panel_crafts_once(monkeypatch):
+    """物品格全空 → 先关面板再庭院打造；同一环只打造一次。"""
+    items = [(_LV_GIVE_TEXT, (10, 260, 300, 280), 0.99)]
+    monkeypatch.setattr(sb.settings, "load_give_honor_high_first",
+                        lambda: True)
+    monkeypatch.setattr(sb.give_flow, "give_choice_panel_in_items",
+                        lambda items: True)
+    monkeypatch.setattr(sb.give_flow, "read_give_npc",
+                        lambda win, **k: "空慈方丈")
+    monkeypatch.setattr(sb, "_CHOICE_GIVE_STATE",
+                        {"key": None, "fails": 0, "alerted": False})
+    monkeypatch.setattr(sb, "_CHOICE_CRAFT_STATE",
+                        {"key": None, "done": False, "fails": 0,
+                         "last_try": 0.0})
+    monkeypatch.setattr(sb.give_flow, "pick_choice_by_grid",
+                        lambda *a, **k: ("empty", "物品格全部为空"))
+    closed, crafted = [], []
+    monkeypatch.setattr(sb.give_flow, "close_choice_panel",
+                        lambda win, prefix="": closed.append(1) or True)
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda win, name, prefix="": crafted.append(name)
+                        or (True, "打造完成"))
+    for _ in range(2):
+        monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+        assert sb._extra_dialog_handler(object(), items, object()) is True
+    assert closed == [1]                    # 第二次已打造过：不再关面板跑庭院
+    assert crafted == ["11~14级装备"]
+
+
+def test_choice_craft_key_only_for_craftable_offers():
+    """庭院打造仅限等级类别装备 / 目录 craftable 物品（天书不触发）。"""
+    key, name = sb._choice_craft_key(
+        [sb.task_info.GiveOffer("11~14级装备", 30)], "空慈方丈")
+    assert key == ("level", 11, 14, "空慈方丈") and name == "11~14级装备"
+    assert sb._choice_craft_key(
+        [sb.task_info.GiveOffer("天书残卷三", 3, (3,))],
+        "高小姐") == (None, "")
+    key, name = sb._choice_craft_key(
+        [sb.task_info.GiveOffer("灵宝天威印", 7)], "莽汉")
+    assert name == "灵宝天威印"
+
+
+def test_give_spec_suspect_and_zoom_fix(monkeypatch):
+    """「11~14」「9-12」被 OCR 读成「1114」「912」：判可疑并 2x 重识别修正。"""
+    bad = ("急人所急[江湖历练任务]快去找到一个1114级装备(30点雅誉)"
+           "或猕猴桃(4点雅誉)，并将其交给空慈方丈")
+    good = ("急人所急[江湖历练任务]快去找到一个11~14级装备(30点雅誉)"
+            "或猕猴桃(4点雅誉)，并将其交给空慈方丈")
+    assert sb._give_spec_suspect(bad) is True
+    assert sb._give_spec_suspect(good) is False
+    assert sb._give_spec_suspect(
+        "找到一个千年魂石(40点雅誉)，并将其交给梅花仙") is False
+    # 属性区间丢「-」：「9-12属性」→「912属性」（2026-11-28 23:05 实机）
+    attr_bad = ("急人所急[江湖历练任务]快去找到一个912属性的炼妖石(2点雅誉)，"
+                "并将其交给宝石小贩")
+    attr_good = ("急人所急[江湖历练任务]快去找到一个9-12属性的炼妖石(2点雅誉)，"
+                 "并将其交给宝石小贩")
+    assert sb._give_spec_suspect(attr_bad) is True
+    assert sb._give_spec_suspect(attr_good) is False
+    monkeypatch.setattr(sb, "_give_text_zoom", lambda win: good)
+    assert sb._give_text_best(object(), bad) == good
+    monkeypatch.setattr(sb, "_give_text_zoom", lambda win: attr_good)
+    assert sb._give_text_best(object(), attr_bad) == attr_good
+    monkeypatch.setattr(sb, "_give_text_zoom", lambda win: "")
+    assert sb._give_text_best(object(), bad) == bad
+
+
+def test_attr_category_normalized_when_world_float_pollutes():
+    """世界浮字混进类别（「炼公主的货郎妖石」）仍归一为炼妖石并能选候选。"""
+    text = ("急人所急[江湖历练任务]快去找到一个9-12属性的炼公主的货郎妖石"
+            "(2点雅誉)，并将其交给宝石小贩")
+    lo, hi, cat = sb.parse_required_attr_range(text)
+    assert (lo, hi, cat) == (9, 12, "炼妖石")
+    from src.device import items as item_catalog
+    assert item_catalog.find_by_category_range(cat, lo, hi)
+    # 具体物品名（不含「妖石」）不被误并
+    assert sb._normalize_attr_category("炼狱战斧") == "炼狱战斧"
+    assert sb._normalize_attr_category("炼妖右") == "炼妖石"
+
+
+def test_choice_give_suspect_level_never_gives_or_crafts(monkeypatch):
+    """等级区间读错（2x 也没救回）：本轮不给与、不去庭院打造。"""
+    text = ("急人所急[江湖历练任务]快去找到一个1114级装备(30点雅誉)"
+            "或猕猴桃(4点雅誉)，并将其交给空慈方丈")
+    items = [(text, (10, 260, 300, 280), 0.99)]
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    monkeypatch.setattr(sb, "_give_text_zoom", lambda win: "")
+    monkeypatch.setattr(sb.give_flow, "give_choice_panel_in_items",
+                        lambda items: True)
+    monkeypatch.setattr(sb.give_flow, "read_give_npc",
+                        lambda win, **k: "空慈方丈")
+    monkeypatch.setattr(sb, "_CHOICE_GIVE_STATE",
+                        {"key": None, "fails": 0, "alerted": False})
+    monkeypatch.setattr(sb, "_CHOICE_CRAFT_STATE",
+                        {"key": None, "done": False, "fails": 0,
+                         "last_try": 0.0})
+    called = []
+    monkeypatch.setattr(sb.give_flow, "pick_choice_by_grid",
+                        lambda *a, **k: called.append("grid")
+                        or ("given", ""))
+    monkeypatch.setattr(sb.give_flow, "close_choice_panel",
+                        lambda *a, **k: called.append("close") or True)
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: called.append("craft")
+                        or (True, ""))
+    assert sb._extra_dialog_handler(object(), items, object()) is True
+    assert called == []

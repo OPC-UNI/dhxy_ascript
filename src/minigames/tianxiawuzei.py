@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""天下无贼（300环）小游戏：两种类型共用入口，进战斗/竞技场后区分。
+"""天下无贼（300环）小游戏：入口对话选项文案提前区分两种类型。
 
-- 竞技场型（play）：敲打江湖大盗/强盗/强盗僵尸，避开小可爱/老人；
-- 战斗型（run_firecracker_battle）：系统赠送 10 个大型爆竹，右键背包
-  爆竹后左键点怪，十字爆炸清怪；召唤兽每回合防御。详见文件后半部分
-  「战斗型：大型爆竹」区块（2026-11-27 用户规则 + 实机）。
+- 竞技场型（play）：选项带「(130分以上即可通关)」后缀 → 敲打江湖大盗/
+  强盗/强盗僵尸，避开小可爱/老人；
+- 战斗型（run_firecracker_battle）：裸「毛贼！休想逃！」→ 系统赠送 10 个
+  大型爆竹，右键背包爆竹后左键点怪，十字爆炸清怪；召唤兽每回合防御。
+  详见文件后半部分「战斗型：大型爆竹」区块（2026-11-27 用户规则 + 实机；
+  2026-11-28 用户规则：入口对话即可提前区分，见 classify_entry）。
 
 2026-11-27 实机标定（可乐可口 36096466），竞技场型流程与判据：
 - 入口：任务追踪「天下无贼[江湖历练任务]」→ 点击追踪绿字到乌鸡国王后 →
@@ -57,7 +59,7 @@ from ascript.windows.system import R
 from ascript.windows.window.Window import WindowCaptureFormat
 
 from ..core import app_utils
-from ..core.app_utils import human_click, log
+from ..core.app_utils import human_click, log, norm_text
 from ..device import bag as bag_lib
 from ..device import battle as battle_lib
 from ..device import items as item_catalog
@@ -66,8 +68,46 @@ from ..device import task_tracker
 from ..device.dialog_common import DIALOG_FRAME_THRESHOLD, dialog_frame_score
 
 # ---- 入口/过程文案（OCR 判据）----
-ENTRY_OPTION_TEXT = "毛贼！休想逃！"     # 入口绿字选项（含「(130分以上即可通关)」后缀）
+ENTRY_OPTION_TEXT = "毛贼！休想逃！"     # 入口绿字选项（两种类型共用前缀）
+# 入口对话提前区分类型（用户 2026-11-28 规则）：
+# - 竞技场型（打盗贼）：选项带「(130分以上即可通关)」后缀；
+# - 战斗型（放爆竹）：裸「毛贼！休想逃！」无后缀。
+# OCR 可能拆行/丢标点，先 norm_text 去标点；任一标记命中即判竞技场。
+# 标记全丢时按战斗型处理——多注入一份爆竹计划对竞技场无害（不进战斗），
+# 漏注入会让战斗型缺少爆竹打法。
+ARENA_ENTRY_MARKERS = ("130", "通关", "分以上")
 INTRO_TEXT = "拿起大锤"                  # 规则面板首句（实机 OCR 稳定 1.00）
+
+
+def classify_entry(dialog_text):
+    """入口对话 → "arena"（打盗贼）/ "battle"（放爆竹）。
+
+    dialog_text 为对话框区域 OCR 拼接文本。竞技场型选项后缀
+    「(130分以上即可通关)」；战斗型是裸选项。误判方向的安全设计见
+    ARENA_ENTRY_MARKERS 注释。
+    """
+    t = norm_text(dialog_text or "")
+    return "arena" if any(k in t for k in ARENA_ENTRY_MARKERS) else "battle"
+
+
+def entry_option_present(dialog_text):
+    """入口选项「毛贼！休想逃！」是否在场（入口分型的独立证据）。
+
+    2026-11-28 实机教训：入口判定不得依赖任务追踪面板文本——NPC 剧情
+    对话期间追踪面板可能暂时不在场/OCR 读废（同日 23:24:31 日志：面板
+    文本残缺，任务侧整段跳过分型与注入，裸选项被 follow 对话链直接
+    点掉，战斗以无计划开打并进入常规自动调度）。本选项文案仅本环出现，
+    命中即可独立证明本环。norm_text 去标点后精确包含；OCR 漏字时按
+    「毛贼」+「休想逃」双标记兜底。
+    """
+    t = norm_text(dialog_text or "")
+    if not t:
+        return False
+    if norm_text(ENTRY_OPTION_TEXT) in t:
+        return True
+    return "毛贼" in t and "休想逃" in t
+
+
 # ---- 竞技场开始检测：顶部计分条黄色字 ----
 # 黄色「分数：/倒计时：」实测 RGB (241,240,2)~(255,255,0)；区域
 # (560,285)-(720,335) 内黄色像素数：规则面板期 160（面板金边）、竞技场
@@ -445,9 +485,10 @@ def play(win, prefix="300环"):
 #   共 4 格（角落/边按存在格截断）。
 # - 一步倒/两步倒/三步倒 = 需要 1/2/3 次命中；本回合死亡、下回合不可见，
 #   外观不变（名字就是 HP）。
-# - 三种站形：全 1；前排全 1 / 后排 1 2 1 2 1；前排 1 2 1 2 1 /
-#   后排 1 1 3 1 1。名字标签 OCR 得到 HP 网格后按下述求解器给出的
-#   最少回合序列逐回合投掷。
+# - 站形：全 1；前排全 1 / 后排 1 2 1 2 1；前排 1 2 1 2 1 /
+#   后排 1 1 3 1 1；8 怪型（一排 3 只居中 0 1 1 1 0 / 另一排
+#   1 2 1 2 1，2026-11-28 用户实机）。名字标签 OCR 得到 HP 网格后按
+#   下述求解器给出的最少回合序列逐回合投掷。
 
 BATTLE_DAOJU_ICON = "battle_daoju.png"            # 「道具」按钮（右侧竖栏）
 BATTLE_DEFEND_ICON = "battle_fangyu_vertical.png"  # 「防御」按钮（右侧竖栏）
@@ -476,11 +517,18 @@ GRID_ROWS = (
 GRID_CLICK_DY = -25
 # 每个格子名字标签的 OCR 区域（相对精灵中心；实测 10/10 命中 1.00）
 LABEL_OCR_OFFSETS = (-18, 20, 58, 52)
-# 三种站形（用户 2026-11-27；前排/后排顺序仅作参考，实际按 OCR 网格）
+# 站形表（用户 2026-11-27 / 2026-11-28；前排/后排顺序仅作参考，实际按
+# OCR 网格，_snap_to_formations 会尝试行交换与列翻转）：
+# - 全 1（10 怪）；
+# - 一棑全 1 / 另一排 1 2 1 2 1（10 怪）；
+# - 一棑 1 2 1 2 1 / 另一排 1 1 3 1 1（10 怪）；
+# - 8 怪（2026-11-28 用户实机截图）：一排 3 只居中（0 1 1 1 0），
+#   另一排 5 只 1 2 1 2 1。0 = 该格没有怪（名字标签不存在）。
 FORMATION_PATTERNS = (
     ((1, 1, 1, 1, 1), (1, 1, 1, 1, 1)),
     ((1, 1, 1, 1, 1), (1, 2, 1, 2, 1)),
     ((1, 2, 1, 2, 1), (1, 1, 3, 1, 1)),
+    ((0, 1, 1, 1, 0), (1, 2, 1, 2, 1)),
 )
 # 顶部红色大数字倒计时（操作窗口指示；区域实测数字 x 620-760 y 155-225）
 TURN_COUNTDOWN_REGION = (520, 140, 800, 240)
@@ -513,62 +561,109 @@ def label_type(text):
     return None
 
 
-def monster_grid_from_ocr(img):
+def _label_rect(x, y):
+    """精灵中心 → 名字标签 OCR 区域（相对偏移见 LABEL_OCR_OFFSETS）。"""
+    return (x + LABEL_OCR_OFFSETS[0], y + LABEL_OCR_OFFSETS[1],
+            x + LABEL_OCR_OFFSETS[2], y + LABEL_OCR_OFFSETS[3])
+
+
+def _label_from_items(items):
+    """OCR 行 → 第一个可解析的 HP 标签（分数门 0.5）；无返回 None。"""
+    for txt, _rect, score in items:
+        if score >= 0.5:
+            typ = label_type(txt)
+            if typ is not None:
+                return typ
+    return None
+
+
+def _label_zoom(img, region):
+    """标签区域 2x 放大重识别（首帧漏检兜底），失败返回 None。
+
+    小块 2x 裁剪依赖全帧引擎 'min'/736 的额外放大检出（性能规则：
+    小块 2x 不得替换为 ocr_zoom 的 max/1600 快引擎），与修罗任务块
+    2x 重识别同款。
+    """
+    try:
+        l, t, r, b = region
+        crop = img.crop((l, t, r, b)).resize(((r - l) * 2, (b - t) * 2),
+                                             Image.LANCZOS)
+        items, _ = game_map.ocr_image(crop)
+        return _label_from_items(items)
+    except Exception:
+        return None
+
+
+def monster_grid_from_ocr(img, retry_missing=False):
     """OCR 10 个固定格子的名字标签 → {(row, col): 1/2/3/None}。
 
     标签在精灵脚下（相对精灵中心 +10,+34），区域 OCR 单格 ~25ms。
-    未知格返回 None，由 _snap_to_formations 用三种站形补齐。
+    未知格返回 None，由 _snap_to_formations 用站形表补齐。
+    retry_missing=True（开场首读）时，漏检格再做一次 2x 放大重识别——
+    开场每个存活怪都有标签，尽量把「漏读」与「该格根本没怪」区分开，
+    否则站形选择会把漏读格当不存在（2026-11-28 实机：8 怪站形漏读
+    (0,1) 标签，选型产生幻影怪，计划 4 回合而实机 3 回合可清）。
     """
     grid = {}
     for r, row in enumerate(GRID_ROWS):
         for c, (x, y) in enumerate(row):
-            l, t, rgt, b = (x + LABEL_OCR_OFFSETS[0], y + LABEL_OCR_OFFSETS[1],
-                            x + LABEL_OCR_OFFSETS[2], y + LABEL_OCR_OFFSETS[3])
-            items, _ = game_map.ocr_region(img, (l, t, rgt, b))
-            typ = None
-            for txt, _rect, score in items:
-                if score >= 0.5:
-                    typ = label_type(txt)
-                    if typ is not None:
-                        break
+            region = _label_rect(x, y)
+            items, _ = game_map.ocr_region(img, region)
+            typ = _label_from_items(items)
+            if typ is None and retry_missing and hasattr(img, "crop"):
+                typ = _label_zoom(img, region)
             grid[(r, c)] = typ
     return grid
 
 
 def _snap_to_formations(grid):
-    """把 OCR 网格按三种已知站形补齐（未知格填 1/2/3）。
+    """把 OCR 网格按已知站形补齐（未知格填站形值，0 = 该格无怪）。
 
+    站形含 8 怪型（一排 3 只居中 / 另一排 1 2 1 2 1，2026-11-28 用户
+    实机）。选型规则：
+    - 已知格必须与站形完全一致（含 0——读到标签而站形说没有怪即排除）；
+    - 多个站形同时一致时，取「未知格被断言存活」最少的解释——标签只在
+      存活怪脚下渲染，漏读一格比整格没怪少见；漏读由下一回合
+      refresh_monster_grid 按最新标签补回，而把不存在的怪当成存活会
+      白扔爆竹（2026-11-28 实机幻影怪 4 回合教训）；
+    - 仍并列时取总怪数少、原方向（不交换行、不翻列）、定义靠前的站形，
+      保证确定性。
     行/列翻转都尝试（玩家描述的「前排/后排」方向未知，列序也按屏幕
-    上→下；三种站形对列翻转对称，实际不影响求解）。返回 (hp, 命中数)；
-    无任何站形匹配（极端 OCR 误读）时未知格按 1、命中数 0。
+    上→下）。返回 (hp, 命中数)；无任何站形匹配（极端 OCR 误读）时未知
+    格按 1、命中数 0（旧行为：宁可多打几回合，交 refresh 修正）。
     """
     best = None
-    for pat in FORMATION_PATTERNS:
+    for pi, pat in enumerate(FORMATION_PATTERNS):
         for swap_rows in (False, True):
             for flip_cols in (False, True):
                 values = {}
+                missing = 0
                 ok = True
                 for r in range(2):
                     pr = 1 - r if swap_rows else r
                     for c in range(5):
                         pc = 4 - c if flip_cols else c
-                        values[(r, c)] = pat[pr][pc]
+                        v = pat[pr][pc]
+                        values[(r, c)] = v
                         known = grid.get((r, c))
-                        if known is not None and known != values[(r, c)]:
-                            ok = False
-                            break
+                        if known is not None:
+                            if known != v:
+                                ok = False
+                                break
+                        elif v > 0:
+                            missing += 1
                     if not ok:
                         break
                 if not ok:
                     continue
-                known_n = sum(1 for v in grid.values() if v is not None)
-                # 同命中数优先原方向（不翻转），保证确定性
-                key = (known_n, not swap_rows, not flip_cols)
-                if best is None or key > best[0]:
+                total = sum(1 for v in values.values() if v > 0)
+                key = (missing, total, swap_rows, flip_cols, pi)
+                if best is None or key < best[0]:
                     best = (key, values)
     if best is None:
         return ({k: (1 if v is None else v) for k, v in grid.items()}, 0)
-    return best[1], best[0][0]
+    known_n = sum(1 for v in grid.values() if v is not None)
+    return best[1], known_n
 
 
 def cross_cells(cell):
@@ -943,7 +1038,9 @@ def run_firecracker_battle(win):
             img = win.capture(force_activate=False)
             raw = {}
             if img is not None:
-                raw = monster_grid_from_ocr(img)
+                # 开场首读：漏检格 2x 放大重识别，区分「漏读」与「该格
+                # 无怪」，站形选型据此定 8 怪/10 怪（2026-11-28 实机）
+                raw = monster_grid_from_ocr(img, retry_missing=True)
             hp, matched = _snap_to_formations(raw)
             seq = plan_firecracker_placements(hp)
             log(f"[天下无贼] 战斗型：名字标签 {raw}", "SYS")

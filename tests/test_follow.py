@@ -1,0 +1,89 @@
+# -*- coding: utf-8 -*-
+"""follow_task 剧情过渡容忍（panel_absent_gone=False）核心路径单测。
+
+2026-11-28 300环 200环剧情环实机：剧情演出时任务追踪面板消失，但任务
+仍在进行（任务栏目前环数 200/300）。旧逻辑把面板缺席判成任务完成，主
+循环复核 running 后误走萧举人领取、空等 150s。本参数让面板缺席不作为
+完成证据；面板在场而任务不在时仍按常规完成判定。
+"""
+import numpy as np
+
+from src.workflows import follow as fw
+
+
+class _Clock:
+    """可控时钟：time 返回虚拟时间，sleep 推进虚拟时间。"""
+
+    def __init__(self, t0=1000.0):
+        self.t = t0
+
+    def time(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class _Win:
+    def capture(self, force_activate=False):
+        return np.zeros((831, 1378, 3), np.uint8)
+
+
+def _prep(monkeypatch, panel_present):
+    """最小化 follow 轮询环境：面板无任务、无对话项、无战斗。"""
+    clock = _Clock()
+    monkeypatch.setattr(fw, "time", clock)
+    monkeypatch.setattr(fw.app_utils, "raise_if_aborted", lambda: None)
+    monkeypatch.setattr(fw.tab_group, "pass_active", False)
+    monkeypatch.setattr(fw.tab_group, "active", lambda: False)
+    monkeypatch.setattr(fw, "battle_watch_in_battle", lambda: False)
+    monkeypatch.setattr(fw, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(fw.task_tracker, "ocr_follow",
+                        lambda img: ([], np.zeros((831, 1378, 3), np.uint8)))
+    monkeypatch.setattr(fw.task_tracker, "find_task",
+                        lambda tasks, title: None)
+    monkeypatch.setattr(fw.task_tracker, "panel_row_xmax", lambda img: 400)
+    monkeypatch.setattr(fw.task_tracker, "panel_visible",
+                        lambda img=None, win=None: panel_present)
+    return clock
+
+
+def _run(monkeypatch, timeout=3.0, **kwargs):
+    spy = {"confirm": 0}
+
+    def _confirm(*_a, **_k):
+        spy["confirm"] += 1
+        return True
+
+    monkeypatch.setattr(fw, "_confirm_task_gone", _confirm)
+    ok, info = fw.follow_task(
+        _Win(), "江湖历练任务", timeout=timeout, prefix="测试",
+        dialog_option_map={}, dialog_option_index_map={},
+        known_green_options=(), skip_texts={}, story_dialog_dismiss=False,
+        **kwargs)
+    return ok, info, spy
+
+
+def test_panel_absent_not_completion_when_tolerated(monkeypatch):
+    clock = _prep(monkeypatch, panel_present=False)
+    ok, info, spy = _run(monkeypatch, panel_absent_gone=False)
+    # 面板缺席不作为完成证据：一直处理/等待到本次跟踪超时
+    assert not ok and "跟踪任务超时" in info
+    assert spy["confirm"] == 0
+    assert clock.t >= 1000.0 + 3.0
+
+
+def test_panel_absent_completes_by_default(monkeypatch):
+    _prep(monkeypatch, panel_present=False)
+    ok, info, spy = _run(monkeypatch, timeout=30.0)
+    # 默认行为保持：面板缺席 → 任务消失确认 → 从未出现即失败返回
+    assert spy["confirm"] == 1
+    assert not ok and "从未出现在追踪面板" in info
+
+
+def test_panel_present_missing_task_completes_when_tolerated(monkeypatch):
+    _prep(monkeypatch, panel_present=True)
+    ok, info, spy = _run(monkeypatch, timeout=30.0, panel_absent_gone=False)
+    # 面板在场但任务不在（任务真的结束/面板显示其它任务）：按常规判定
+    assert spy["confirm"] == 1
+    assert not ok and "从未出现在追踪面板" in info

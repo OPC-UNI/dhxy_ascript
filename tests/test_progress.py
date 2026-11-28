@@ -97,3 +97,34 @@ def test_task_progress_summary_zero_total(monkeypatch):
         "percent": 0, "done": 0, "total": 0,
         "per_task": {"五倍": {"done": 5, "count": 0, "percent": 0}},
     }
+
+
+def test_task_progress_summary_300ring_uses_ring_progress(monkeypatch):
+    """300环展示口径=任务栏目前环数；次数上限仍是完整链数（用户 2026-11-28）。"""
+    monkeypatch.setattr(progress, "load_selected_modes", lambda: ["300环"])
+    monkeypatch.setattr(progress, "load_task_counts", lambda: {"300环": 1})
+    monkeypatch.setattr(progress, "_fresh_progress_modes", lambda: {})
+    monkeypatch.setattr(progress.app_utils, "ring_progress_get",
+                        lambda role=None, mode="300环": (168, 300, 0))
+    result = progress.task_progress_summary()
+    assert result["total"] == 300 and result["done"] == 168
+    assert result["percent"] == 56
+    item = result["per_task"]["300环"]
+    assert item["detail"] == "168/300"
+    assert item["done"] == 168 and item["count"] == 300
+    assert item["chain_done"] == 0 and item["chain_count"] == 1
+
+
+def test_task_progress_summary_300ring_without_ring_entry(monkeypatch):
+    """当天还没开始：回退完整链数口径（旧任务段数不参与）。"""
+    monkeypatch.setattr(progress, "load_selected_modes", lambda: ["300环"])
+    monkeypatch.setattr(progress, "load_task_counts", lambda: {"300环": 1})
+    monkeypatch.setattr(progress, "_fresh_progress_modes",
+                        lambda: {"300环": 1})
+    monkeypatch.setattr(progress.app_utils, "ring_progress_get",
+                        lambda role=None, mode="300环": (None, None, 0))
+    result = progress.task_progress_summary()
+    item = result["per_task"]["300环"]
+    assert "detail" not in item
+    assert item["done"] == 0 and item["count"] == 1
+    assert result["done"] == 0 and result["total"] == 1

@@ -142,6 +142,20 @@ def test_send_silent_click_custom_point(monkeypatch):
     assert fake.msgs[0][3] == (155 << 16) | 10
 
 
+def test_send_silent_click_park_false_skips_away_move(monkeypatch):
+    """park=False：成串连点（300环拼图交换，用户 2026-11-28 反馈不要每次
+    跳左下角）不投末尾移出消息，光标停在点击点走向下一个交换点；
+    截帧前的统一移开由调用方负责。"""
+    fake = _FakeUser32(client=(1366, 768))
+    monkeypatch.setattr(silent_click, "user32", fake)
+    monkeypatch.setattr(silent_click.game, "list_tab_windows", lambda w: [])
+    info = silent_click.send_silent_click(_FakeWin(0x123), x=100, y=200,
+                                          park=False)
+    assert [m[1] for m in fake.msgs] == [WM_MOUSEMOVE, WM_LBUTTONDOWN,
+                                         WM_LBUTTONUP]
+    assert info["msg_results"] == (0, 0, 0, 0)
+
+
 def test_send_silent_click_burst_sequence(monkeypatch):
     """批量连点：一次移动 + 连续 按下/抬起 × times + 一次移开。
 

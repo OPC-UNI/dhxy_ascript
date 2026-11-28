@@ -1,0 +1,225 @@
+# -*- coding: utf-8 -*-
+"""记忆黑点小游戏通用闭环（300环「妙趣横生·擦拭古籍」）核心路径单测。
+
+覆盖：
+1. 顶部轮次/倒计时解析 + 底部记忆/点击阶段判定；
+2. 真实面板帧黑点检测校准（有黑点帧 5/5、无黑点帧 0 误检）；
+3. 面板锚点/「开始」按钮模板阈值门（防低分点击世界）；
+4. 主循环：记录黑点 → 阶段切换 → 逐点两下 → 面板关闭结束；
+5. 两下点击的残留复检与补点（浮现态/已擦净/面板已关）。
+"""
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+from ascript.windows.system import R
+
+from src.minigames import memory_dots as mem
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def _pil(bgr):
+    return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+
+
+def _frame(value=200):
+    return np.full((831, 1378, 3), value, np.uint8)
+
+
+def _noise(seed=20261128):
+    r = np.random.default_rng(seed)
+    return r.integers(0, 256, (831, 1378, 3), dtype=np.uint8)
+
+
+class _FakeWin:
+    """按顺序返回帧；耗尽后复用最后一帧（防循环等帧卡死）。"""
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.last = self.frames[0] if self.frames else None
+
+    def capture(self, force_activate=False):
+        if self.frames:
+            self.last = self.frames.pop(0)
+        return self.last
+
+
+# ---- 文本解析 ----
+
+def test_parse_top_and_stage_hint():
+    assert mem.parse_top("第 1 次灰尘 剩余 36 秒") == (1, 36)
+    assert mem.parse_top("第2次灰尘剩余8秒") == (2, 8)
+    assert mem.parse_top("第三次灰尘 剩余 10 秒") == (3, 10)
+    assert mem.parse_top("") == (None, None)
+    assert mem.top_present("第 1 次灰尘 剩余 36 秒") is True
+    assert mem.top_present("无法识别的乱码") is False
+    memory = "请记下灰尘出现的位置，3秒后灰尘将消失无踪"
+    click = "请找到被灰尘侵蚀脏污的地方：点击一次让灰尘浮现，再点击一次擦拭灰尘！"
+    assert mem.stage_hint(memory) == "memory"
+    assert mem.stage_hint(click) == "click"
+    assert mem.stage_hint("游戏规则") is None
+
+
+# ---- 真实面板帧黑点检测 ----
+
+def test_find_dots_real_frame_calibration():
+    """2026-11-28 实机截帧裁出的检测区：记忆帧 5 个、点击阶段无黑点帧 0。"""
+    dots = mem.find_dots(cv2.imread(str(FIXTURES / "chenai_dots.png")),
+                         region=(0, 0, 625, 275))
+    assert len(dots) == 5, dots
+    got = sorted((x, y) for x, y, _a in dots)
+    expected = sorted([(697 - 380, 383 - 300), (504 - 380, 456 - 300),
+                       (600 - 380, 456 - 300), (793 - 380, 456 - 300),
+                       (888 - 380, 456 - 300)])
+    for (x, y), (ex, ey) in zip(got, expected):
+        assert abs(x - ex) <= 3 and abs(y - ey) <= 3, (got, expected)
+    assert mem.find_dots(
+        cv2.imread(str(FIXTURES / "chenai_clean.png")),
+        region=(0, 0, 625, 275)) == []
+
+
+def test_track_and_pick_dots_confirmation():
+    entries = []
+    mem.track_dots(entries, [(100, 100, 200)], 1.0)
+    assert mem.pick_dots(entries) == [(100, 100)]  # 单帧兜底保留
+    mem.track_dots(entries, [(102, 101, 180)], 1.3)
+    assert entries[0]["hits"] == 2
+    assert mem.pick_dots(entries) == [(102, 101)]
+
+
+# ---- 面板/开始按钮模板门 ----
+
+def test_panel_and_start_template_thresholds():
+    anchor = cv2.imread(R.img(mem.CHENAI.panel_icon), cv2.IMREAD_COLOR)
+    assert mem.is_ready(_noise()) is False
+    l, t, r, b = mem.CHENAI.panel_band
+    ah, aw = anchor.shape[:2]
+    px, py = (l + r) // 2 - aw // 2, (t + b) // 2 - ah // 2
+    frame = _noise()
+    frame[py:py + ah, px:px + aw] = anchor
+    assert mem.is_ready(frame) is True
+
+    # 2026-11-28 实机回归：旧锚点裁片顶部含卷轴上方 2 行世界背景，异图
+    # 掉到 0.835<0.9，规则面板从未接管、「开始」未点击（任务卡死教训）。
+    # 规则面板条带取自异图实机失败帧（修罗古城背景），新锚点必须命中。
+    l, t, r, b = mem.CHENAI.panel_band
+    frame = _noise()
+    frame[t:b, l:r] = cv2.imread(str(FIXTURES / "chenai_rule_band.png"))
+    assert mem.is_ready(frame) is True
+    # 交叉验证：300环开锁面板同条带（相近米色面板）不得误判接管
+    frame = _noise()
+    frame[t:b, l:r] = cv2.imread(str(FIXTURES / "chenai_kaisuo_band.png"))
+    assert mem.is_ready(frame) is False
+
+    start = cv2.imread(R.img(mem.CHENAI.start_icon), cv2.IMREAD_COLOR)
+    assert mem._start_center(_noise(), mem.CHENAI) is None
+    l, t, r, b = mem.CHENAI.start_band
+    sh, sw = start.shape[:2]
+    px, py = (l + r) // 2 - sw // 2, (t + b) // 2 - sh // 2
+    frame = _noise()
+    frame[py:py + sh, px:px + sw] = start
+    assert mem._start_center(frame, mem.CHENAI) == (px + sw // 2,
+                                                    py + sh // 2)
+
+
+# ---- 主循环状态机 ----
+
+def test_play_records_dots_and_purifies(monkeypatch):
+    dots = [(420, 380), (500, 450)]
+    state = {"frames": 0, "top_calls": 0, "purified": None}
+
+    def fake_ocr(img, region):
+        if region == mem.CHENAI.top_region:
+            state["top_calls"] += 1
+            if state["top_calls"] <= 6:
+                return "第 1 次灰尘 剩余 30 秒"
+            return None
+        return None
+
+    def fake_gated(img, region, cache, force=False):
+        if region == mem.CHENAI.bottom_region:
+            return "请记下灰尘出现的位置，3秒后灰尘将消失无踪" \
+                if state["frames"] <= 2 else \
+                "点击一次让灰尘浮现，再点击一次擦拭灰尘！"
+        return None
+
+    def fake_find(bgr, region=None):
+        state["frames"] += 1
+        if state["frames"] <= 2:
+            return [(x, y, 200) for x, y in dots]
+        return []
+
+    def fake_purify(win, ds, profile, prefix):
+        state["purified"] = list(ds)
+        return [{"x": x, "y": y, "t1": 1.0, "t2": 2.0, "retry": 0.0,
+                 "cleared": True} for x, y in ds]
+
+    monkeypatch.setattr(mem, "TOP_OCR_INTERVAL", 0.0)
+    monkeypatch.setattr(mem, "BOTTOM_OCR_INTERVAL", 0.0)
+    monkeypatch.setattr(mem, "POLL_INTERVAL", 0.0)
+    monkeypatch.setattr(mem, "MEMORY_MIN_SEC", 0.0)
+    monkeypatch.setattr(mem.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mem, "is_ready", lambda bgr, profile=mem.CHENAI: True)
+    monkeypatch.setattr(mem, "_start_center",
+                        lambda bgr, profile: None)  # 已过规则面板
+    monkeypatch.setattr(mem, "_ocr", fake_ocr)
+    monkeypatch.setattr(mem, "_text_gated", fake_gated)
+    monkeypatch.setattr(mem, "find_dots", fake_find)
+    monkeypatch.setattr(mem, "_purify_dots", fake_purify)
+    win = _FakeWin([_pil(_frame())])
+    ok, info = mem.play(win)
+    assert ok and "1 批" in info
+    assert state["purified"] == dots
+
+
+# ---- 两下点击 / 残留复检 ----
+
+def _dark_dot_frame(x, y):
+    frame = _frame(200)
+    cv2.circle(frame, (x, y), 12, (20, 20, 20), -1)
+    return _pil(frame)
+
+
+def test_purify_dot_two_clicks_then_clean(monkeypatch):
+    clean = _pil(_frame(200))
+    win = _FakeWin([clean, clean])  # 点击前面板帧 + 点后已擦净帧
+    clicks = []
+    monkeypatch.setattr(mem, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(mem, "is_ready",
+                        lambda bgr, profile=mem.CHENAI: True)
+    monkeypatch.setattr(mem.time, "sleep", lambda s: None)
+    rec = mem._purify_dot(win, 500, 400, mem.CHENAI, "测试")
+    assert clicks == [(500, 400), (500, 400)]
+    assert rec["cleared"] is True and rec["retry"] == 0.0
+
+
+def test_purify_dot_retries_when_residue(monkeypatch):
+    clean = _pil(_frame(200))
+    residue = _dark_dot_frame(500, 400)
+    # 点击前帧 → 点后残留 → 二次确认仍残留 → 补点后干净
+    win = _FakeWin([clean, residue, residue, clean])
+    clicks = []
+    monkeypatch.setattr(mem, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(mem, "is_ready",
+                        lambda bgr, profile=mem.CHENAI: True)
+    monkeypatch.setattr(mem.time, "sleep", lambda s: None)
+    rec = mem._purify_dot(win, 500, 400, mem.CHENAI, "测试")
+    assert clicks == [(500, 400)] * 3
+    assert rec["cleared"] is True and rec["retry"] > 0
+
+
+def test_purify_dot_stops_when_panel_closed(monkeypatch):
+    win = _FakeWin([_pil(_frame(200))])
+    clicks = []
+    monkeypatch.setattr(mem, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(mem, "is_ready",
+                        lambda bgr, profile=mem.CHENAI: False)
+    monkeypatch.setattr(mem.time, "sleep", lambda s: None)
+    assert mem._purify_dot(win, 500, 400, mem.CHENAI, "测试") is None
+    assert clicks == []

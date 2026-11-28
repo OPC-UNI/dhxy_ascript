@@ -67,6 +67,32 @@ def task_progress_summary(role=None):
     for mode in modes:
         count = counts.get(mode, 0) or 0
         done = done_map.get(mode, 0) or 0
+        if mode == "300环":
+            # 300环展示口径 = 任务栏「目前环数：168/300」；次数上限仍按
+            # 完整链数（用户 2026-11-28）。旧 task_progress 段数不再使用。
+            ring_no, ring_total, chains = app_utils.ring_progress_get(role)
+            chain_done = min(chains, count) if count > 0 else chains
+            if ring_total:
+                ring_no = min(int(ring_no or 0), ring_total)
+                pct = min(100, round(ring_no * 100.0 / ring_total))
+                per_task[mode] = {
+                    "done": ring_no, "count": ring_total, "percent": pct,
+                    "detail": f"{ring_no}/{ring_total}",
+                    "chain_done": chain_done, "chain_count": count,
+                }
+                total += ring_total
+                done_total += ring_no
+            else:
+                per_task[mode] = {
+                    "done": chain_done, "count": count,
+                    "percent": (min(100, round(chain_done * 100.0 / count))
+                                if count else 0),
+                    "chain_done": chain_done, "chain_count": count,
+                }
+                if count > 0:
+                    total += count
+                    done_total += chain_done
+            continue
         if count > 0:
             total += count
             done_total += min(done, count)

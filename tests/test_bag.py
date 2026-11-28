@@ -270,6 +270,20 @@ def test_find_item_with_slots_aborts_when_bag_covered(monkeypatch):
     assert clicks == []  # 面板已不在前台，一次储物格点击都不能发
 
 
+def test_find_item_with_slots_accept_skips_rejected_hits(monkeypatch):
+    """accept 附加复核（如属性行）：同格首个命中被拒时继续用下一个命中。
+
+    同类不同属性（+8/+9/+13）图标模板互相弱命中，只凭图标会把属性不符
+    的物品当成已有（2026-11-28 实机云罗帐）。
+    """
+    r1 = type("R", (), {"x": 1, "y": 2, "confidence": 0.90})()
+    r2 = type("R", (), {"x": 3, "y": 4, "confidence": 0.88})()
+    monkeypatch.setattr(bag, "find_item_in_bag", lambda *a, **k: [r1, r2])
+    hit, desc = bag.find_item_with_slots(
+        object(), "item_yunluozhang.png", "云罗帐", accept=lambda r: r is r2)
+    assert hit is r2 and desc == "直接检测到"
+
+
 def test_slot_panel_on_frame_give_panel(monkeypatch):
     """给与面板在场（给与横幅命中、背包锚点全低分）也判「带储物格列面板在场」。
 

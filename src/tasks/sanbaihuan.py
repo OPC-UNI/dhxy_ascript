@@ -9,7 +9,11 @@
      （分组 [1] + 仅「历练征程」），但详情有「目前环数：1/300」/
      「本周免费暂停次数」→ 去萧举人点续跑；
    - 无任务：列表同暂停，但详情没有环数/暂停 → 去萧举人点领取。
-   任务追踪面板的「江湖历练任务」标题消失 = 本轮结束（300环跑完）。
+   任务追踪面板的「江湖历练任务」标题消失 ≠ 本轮结束——暂停态追踪也
+   没有任务，剧情环（2026-11-28 实机 200环）剧情演出时追踪面板同样
+   消失而任务仍在进行。标题消失后必须用任务栏复核：running → 不去萧
+   举人，以 panel_absent_gone=False 重入 follow 等待面板回归（见
+   TRACK_WAIT_TIMEOUT）；paused → 萧举人续跑；none → 本轮跑完。
 2. 洛阳小地图：勾选底部「普通」筛选（显示 NPC 绿字）→ 点击萧举人
    （洛阳 434,142 附近）→ 点击后立即取消「普通」筛选（勾选时 NPC 名
    会吃掉其它点击，用户要求不能残留）→ 到达后自动弹出对话框。
@@ -33,16 +37,21 @@
   minigames/huafu —— 左纸模板符文骨架提取 + 粗端起笔方向运笔，
   完成不响应则关窗重走追踪换符文（空闲帧才重走，2026-11-28）；
 - 天下无贼（2026-11-27 实机）：minigames/tianxiawuzei —— 两种类型共用
-  追踪文案与入口选项「毛贼！休想逃！」：竞技场型 → 48s 敲怪（背景差分
-  + 颜色直方图分类）；战斗型 → 进战斗后战斗线程按注入的大型爆竹计划
-  执行（右键爆竹/点怪/召唤兽防御，十字爆炸），失败后本模块重走追踪
-  链接再挑战；
+  追踪文案，入口对话选项文案提前区分（2026-11-28 用户规则）：竞技场型
+  选项带「(130分以上即可通关)」后缀 → 48s 敲怪（背景差分 + 颜色直方图
+  分类）；战斗型为裸「毛贼！休想逃！」→ 选项出现时注入大型爆竹战斗
+  计划，战斗线程执行（右键爆竹/点怪/召唤兽防御，十字爆炸），失败后
+  本模块重走追踪链接再挑战；
 - 挖宝（2026-11-26）：到达藏宝处并站定后，背包-任务储物格右键挖宝锄头
   （降落不是必须的，用户 2026-11-27）；
 - 答题（千古一题，2026-11-27）：诗句库（core/poem_bank.py）自动选句；
 - 四锁四色钥匙开锁（妙趣横生变体，2026-11-27 实机）：minigames/
   sanbaihuan_jiesuo —— 阿合奇阿洪对话框「解开这奇锁！」→ 开锁面板
-  （剩余 10 次）Mastermind 求解；次数不足点 X 关窗重开一次。
+  （剩余 10 次）Mastermind 求解；次数不足点 X 关窗重开一次；
+- 擦拭古籍（妙趣横生变体，2026-11-28 实机）：minigames/memory_dots ——
+  「认真擦拭古籍」→ 规则面板「开始」→ 记住飘过的灰尘黑点（约 3 秒），
+  消失后每个坐标点两下（第一下浮现、第二下擦净），多批循环到倒计时
+  结束；面板在场即接管（模板锚点判定），见 `_wait_handler`。
 """
 import random
 import re
@@ -63,14 +72,17 @@ from ..device import task_panel
 from ..device import task_tracker
 from ..device import battle as battle_lib
 from ..device import zuoqi
-from ..device.battle import is_in_battle
+from ..device.battle import is_in_battle, is_in_battle_frame
 from ..device.dialog_common import (_click_green_option_once,
                                     _dialog_text_present,
                                     click_green_option_safe,
                                     DIALOG_FRAME_THRESHOLD,
                                     dialog_frame_score,
+                                    MoveWatch,
+                                    PositionStillness,
                                     WalkGuard)
 from ..minigames import huafu as huafu_mini
+from ..minigames import memory_dots as chenai_mini
 from ..minigames import sanbaihuan_jiesuo as jiesuo_mini
 from ..minigames import sanbaihuan_jigsaw as jigsaw
 from ..minigames import tianxiawuzei as txwz
@@ -124,6 +136,14 @@ CLAIM_CLICK_POLL = 0.6
 
 # 跟踪超时：单段 300环可能跨多张地图，与五环同量级（1800s）
 FOLLOW_TIMEOUT = 1800
+# 剧情过渡等待上限（秒，2026-11-28 用户实机 200环剧情）：剧情任务会让
+# 任务追踪面板消失而任务仍在进行（任务栏「目前环数 200/300」）。此时
+# 以 panel_absent_gone=False 重入 follow——面板缺席不判完成，照常处理
+# 剧情对话/小游戏，等面板回归后立即恢复常规跟踪；本超时不是失败，只是
+# 回主循环用任务栏复核一次（running → 继续等、none/paused → 领取/续跑）。
+# 剧情隐藏实测约 3 分钟，取 120s：剧情期内最多复核 1~2 次，同时把
+# 「任务真的结束了」的发现延迟限制在 2 分钟内。
+TRACK_WAIT_TIMEOUT = 120.0
 
 
 def _panel_rows(win, prefix=TAG):
@@ -154,6 +174,173 @@ def _panel_rows(win, prefix=TAG):
 # 快去找萧举人继续任务吧！」。无任务帧没有这些行。
 PAUSED_DETAIL_NEEDLES = ("目前环数", "暂停")
 
+# ---- 当前环数（用户 2026-11-28 指定路径） ----
+# 任务栏 → 日常活动 → 江湖历练任务 → 历练征程 → 任务详情
+# 「任务状态：目前环数：168/300」。2026-11-28 实机验证：300环运行中
+# （安抚灵兽环）也能读到；运行中分组行详情只有当前环目标（赤焰妖正在
+# 长安城中喷火），必须选中「历练征程」子行。任务栏打开期间自动寻路
+# 不会中断（实机面板开 3s 位置仍在变化），但行走期可能撞暗雷战斗，
+# 刷新前加站定门（见 RING_STILL_SECONDS）。
+RING_CHILD_KEYWORD = "历练征程"
+TOTAL_RINGS = 300
+_RING_PROGRESS_RE = re.compile(r"目前环数\s*[：:]\s*(\d+)\s*/\s*(\d+)")
+RING_DETAIL_TIMEOUT = 4.0
+RING_DETAIL_POLL = 0.4
+# 运行中刷新环数间隔（秒）：任务栏开关一次约 3~6s，仅用于进度展示，
+# 5 分钟一次足够；开始/领取后必定校准，环数最多滞后一个周期。
+RING_REFRESH_INTERVAL = 300.0
+# 刷新前要求人物真正站定（位置文字区像素比对 + 寻路信号，零 OCR）：
+# 行走中开任务栏会让刷新与暗雷战斗撞车——实机 19:07 面板读到一半进
+# 战斗，close 的 X 模板失配/Alt+Q 被战斗锁，任务栏残留在战斗画面中央
+# （2026-11-28）。寻路中一律不刷新（不再有「超过两个刷新周期允许行走
+# 期刷新」的兜底——那是同一次事故的路径），刷新延到真正停下的间隙；
+# 刚点过追踪链接的 STORY_MOVE_TRACK_GRACE 秒内按移动处理（位置文字
+# 刷新滞后，起步瞬间像素看似静止）。
+RING_STILL_SECONDS = 1.5
+# 刷新链路等待轮次的战斗放弃信号（2026-11-28 用户要求）：读到一半进
+# 战斗时立刻停——战斗刚起 UI 未锁，X/Alt+Q 关闭成功率最高；读到面板
+# 消失才关就只剩战斗中的失败回退。
+RING_ABORT_BATTLE = "检测到战斗，放弃刷新"
+_RING_STATE = {"no": None, "total": TOTAL_RINGS, "read_at": 0.0,
+               "active": False,  # active：run_loop 运行中才允许定期刷新
+               "panel_left": False, "panel_retry_at": 0.0}
+_RING_STILL = PositionStillness()
+_RING_WALK = MoveWatch()  # 寻路信号：追踪点击宽限期 + 像素移动/站定/退避
+
+
+def parse_ring_progress(detail_text):
+    """任务详情文本 → (当前环数, 总环数)；未读到「目前环数」返回 None。"""
+    m = _RING_PROGRESS_RE.search(detail_text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def chain_end_outcome(state):
+    """follow 成功（追踪面板任务消失）后，任务栏复核 → 结束处理方式。
+
+    "paused"=暂停（有环数），继续续跑、不计完成；"running"=任务仍在
+    任务栏（追踪消失是过渡帧），继续跟踪；"complete"=跑完（none），
+    任务栏读取失败也按完成处理——用户 2026-11-28 暂定规则「追踪面板
+    没有300环任务就算完成」，读取失败不得卡死流程。
+    """
+    return state if state in ("paused", "running") else "complete"
+
+
+def _panel_detail_text(items):
+    """任务详情 OCR 行 → 拼接文本（低置信度行剔除）。"""
+    return "".join(t for t, _r, s in (items or [])
+                   if s >= task_panel.TASK_PANEL_MIN_OCR_SCORE)
+
+
+def _read_ring_from_child(win, prefix=TAG, abort_check=None):
+    """任务栏已打开：确保分组展开 → 选中「历练征程」→ 读目前环数。
+
+    返回 ((ring, total) | None, 描述)。调用方负责开关任务栏。运行中
+    与暂停态均适用（2026-11-28 实机：运行中安抚灵兽环读到 168/300）。
+    abort_check：每个等待轮次调用，True=立即放弃（战斗中刷新止损，
+    见 RING_ABORT_BATTLE）；调用方负责关闭已打开的任务栏。
+    """
+    ok, info, _group = task_panel.ensure_group_expanded(
+        win, TASK_GROUP_KEYWORD, prefix=prefix, abort_check=abort_check)
+    if not ok:
+        return None, f"展开「{TASK_GROUP_KEYWORD}」失败：{info}"
+    last = "未读到任务详情"
+    for _attempt in (1, 2):
+        if abort_check is not None and abort_check():
+            return None, RING_ABORT_BATTLE
+        rows, rinfo = task_panel.read_list_rows(win)
+        if rows is None:
+            last = f"读取任务列表失败：{rinfo}"
+        else:
+            group = task_panel.find_group_row(rows, TASK_GROUP_KEYWORD)
+            child = (task_panel.first_child_row(
+                rows, group, RING_CHILD_KEYWORD) if group else None)
+            if child is None:
+                last = f"未找到「{RING_CHILD_KEYWORD}」子行"
+            else:
+                task_panel.select_row(win, child, prefix)
+        deadline = time.time() + RING_DETAIL_TIMEOUT
+        while time.time() < deadline:
+            if abort_check is not None and abort_check():
+                return None, RING_ABORT_BATTLE
+            items, dinfo = task_panel.read_detail_lines(win)
+            if items is None:
+                last = f"读取任务详情失败：{dinfo}"
+                time.sleep(RING_DETAIL_POLL)  # 面板瞬态未定位：下轮重读
+                continue
+            ring = parse_ring_progress(_panel_detail_text(items))
+            if ring is not None:
+                return ring, "已读到目前环数"
+            last = "任务详情无「目前环数」"
+            time.sleep(RING_DETAIL_POLL)
+    return None, last
+
+
+def read_chain_progress(win, prefix=TAG):
+    """任务栏 → 日常活动 → 江湖历练任务 → 历练征程，读当前环数。
+
+    返回 ((ring, total) | None, 描述)。打开并关闭任务栏；运行中自动
+    寻路不会中断（2026-11-28 实机），用于任务运行中的限频刷新。
+    面板瞬态（列表未渲染/详情栏未定位）重试一次，避免一次抖动就
+    错过 5 分钟刷新窗口。
+
+    战斗止损（2026-11-28 用户要求）：每个等待轮次检查战斗线程共享
+    状态，战斗中立刻放弃并关面板——战斗刚起 UI 未锁，X/Alt+Q 关闭
+    成功率最高；等读到最后再关只剩战斗中的失败回退（X 模板失配、
+    Alt+Q 被锁，面板残留战斗画面）。
+    """
+    abort = battle_lib.watch_in_battle
+    last = "未读到任务栏"
+    aborted = False
+    for _attempt in (1, 2):
+        opened = False
+        try:
+            if abort():
+                last = RING_ABORT_BATTLE
+                aborted = True
+                break
+            ok, info = task_panel.open_task_panel(
+                win, prefix, abort_check=abort)
+            opened = ok
+            if not ok:
+                last = info
+                continue
+            if abort():  # 打开期间进战斗：不读列表，直接走 finally 关闭
+                last = RING_ABORT_BATTLE
+                aborted = True
+                break
+            row, info = task_panel.scan_list_for(
+                win, TASK_GROUP_KEYWORD, tab=task_panel.TASK_PANEL_TAB_DAILY,
+                anchors=task_panel.TASK_PANEL_DAILY_ANCHORS, prefix=prefix,
+                abort_check=abort)
+            if row is None:
+                last = info
+                if abort():  # 扫描中途进战斗：立即放弃，finally 关面板
+                    last = RING_ABORT_BATTLE
+                    aborted = True
+                    break
+            elif abort():
+                last = RING_ABORT_BATTLE
+                aborted = True
+                break
+            else:
+                ring, rinfo = _read_ring_from_child(win, prefix,
+                                                    abort_check=abort)
+                if ring:
+                    return ring, rinfo
+                last = rinfo
+        finally:
+            # opened=False 但已中止也必须关：open_task_panel 可能在投递
+            # Alt+Q 后才检测到战斗，面板仍会随后渲染出来。
+            if opened or abort():
+                okc, cinfo = task_panel.close_task_panel(win, prefix)
+                # 面板残留会遮挡后续点击/识别：标记后由 _wait_handler 限频
+                # 补关（战斗中 X 模板可能失配、Alt+Q 也可能被战斗锁）
+                _RING_STATE["panel_left"] = not okc
+                if not okc:
+                    log(f"{prefix}关闭任务栏失败：{cinfo}", "WARN")
+        time.sleep(RING_DETAIL_POLL)
+    return None, last if aborted else f"两次读取失败：{last}"
+
 
 def chain_state_in_rows(group_text, child_texts, detail_text=""):
     """任务栏行/详情文案 → "running" / "paused" / "none"。
@@ -175,33 +362,156 @@ def chain_state_in_rows(group_text, child_texts, detail_text=""):
     return "none"
 
 
-def probe_chain_state(win, prefix=TAG):
-    """读取任务栏（列表 + 选中分组后的详情）判定 300环 状态。
+def probe_chain(win, prefix=TAG):
+    """读取任务栏（列表 + 分组详情 + 历练征程详情）：三态 + 当前环数。
 
-    返回 ("running" | "paused" | "none" | None, 描述)：None 表示读取
-    失败/不确定。选中「江湖历练任务」分组行后读详情，暂停状态靠详情里的
-    「目前环数」/「暂停」区分于无任务（列表长相完全相同）。
+    返回 (state, ring, total, 描述)：state None = 读取失败；无任务时
+    ring=0（total=300）；暂停/运行且读到环数时 ring/total 为详情值。
     """
     ok, info = task_panel.open_task_panel(win, prefix)
     if not ok:
-        return None, f"打开任务栏失败：{info}"
-    group, children, info = _panel_rows(win, prefix)
-    if group is None:
-        task_panel.close_task_panel(win, prefix)
-        return None, f"日常活动页未找到「{TASK_GROUP_KEYWORD}」：{info}"
-    # 选中分组行，确保右侧详情显示的是 300环（面板可能记住别的选中行）
-    task_panel.select_row(win, group, prefix)
-    detail_items, _dinfo = task_panel.read_detail_lines(win)
-    detail_text = "".join(t for t, _r, s in (detail_items or [])
-                          if s >= task_panel.TASK_PANEL_MIN_OCR_SCORE)
-    child_texts = [r["text"] for r in children]
-    state = chain_state_in_rows(group["text"], child_texts, detail_text)
-    log(f"{prefix}任务栏判定：分组「{group['text']}」"
-        f"子行 {child_texts or '无'}，详情"
-        f"{'含' if any(n in detail_text for n in PAUSED_DETAIL_NEEDLES) else '无'}"
-        f"环数/暂停 → {state}", "SYS")
-    task_panel.close_task_panel(win, prefix)
-    return state, "任务栏状态读取完成"
+        return None, None, None, f"打开任务栏失败：{info}"
+    try:
+        group, children, info = _panel_rows(win, prefix)
+        if group is None:
+            return None, None, None, (
+                f"日常活动页未找到「{TASK_GROUP_KEYWORD}」：{info}")
+        child_texts = [r["text"] for r in children]
+        # running 由「子行多出当前环任务 / 分组计数 ≥2」直接判定，不点分组
+        # 行：分组行点击是展开/折叠开关，已展开时这次「选中」会把分组折叠，
+        # ensure_group_expanded 随后只能看到 collapsed 再点图标重开——
+        # 每轮探测多一次折叠/展开，日志也误导成「本来折叠」
+        # （2026-11-28 实机 22:05:52 选中 → 22:05:54 判折叠 → 点图标展开）。
+        # running 不看详情；只有 paused/none 需要分组详情里的
+        # 「目前环数」「暂停」区分（用户 2026-11-26 实机暂停截图）。
+        detail_text = ""
+        detail_read = False
+        state = chain_state_in_rows(group["text"], child_texts)
+        if state != "running":
+            # 选中分组行，确保右侧详情显示的是 300环（面板可能记住别的
+            # 选中行）；已展开时这次点击会把分组折叠，paused 分支随后由
+            # _read_ring_from_child 重新展开，不做额外处理。
+            task_panel.select_row(win, group, prefix)
+            detail_items, _dinfo = task_panel.read_detail_lines(win)
+            detail_text = _panel_detail_text(detail_items)
+            detail_read = True
+            state = chain_state_in_rows(group["text"], child_texts,
+                                        detail_text)
+        ring = total = None
+        if state == "none":
+            ring, total = 0, TOTAL_RINGS
+        elif state in ("paused", "running"):
+            ring_info, rinfo = _read_ring_from_child(win, prefix)
+            if ring_info:
+                ring, total = ring_info
+            else:
+                log(f"{prefix}当前环数读取失败：{rinfo}", "WARN")
+        if not detail_read:
+            detail_desc = "未读（子行/计数已判 running）"
+        elif any(n in detail_text for n in PAUSED_DETAIL_NEEDLES):
+            detail_desc = "含环数/暂停"
+        else:
+            detail_desc = "无环数/暂停"
+        log(f"{prefix}任务栏判定：分组「{group['text']}」"
+            f"子行 {child_texts or '无'}，详情{detail_desc} → {state}；"
+            f"当前环数 "
+            f"{f'{ring}/{total}' if ring is not None else '未知'}", "SYS")
+        return state, ring, total, "任务栏状态读取完成"
+    finally:
+        okc, cinfo = task_panel.close_task_panel(win, prefix)
+        _RING_STATE["panel_left"] = not okc
+        if not okc:  # 面板残留：_wait_handler 限频补关
+            log(f"{prefix}关闭任务栏失败：{cinfo}", "WARN")
+
+
+def probe_chain_state(win, prefix=TAG):
+    """兼容旧调用：只返回 (三态, 描述)（详见 probe_chain）。"""
+    state, _ring, _total, info = probe_chain(win, prefix)
+    return state, info
+
+
+def _publish_ring(win, ring, total=None, chains_done=None):
+    """更新当前环数：内存 + 持久化（看板进度）+ 悬浮层进度行。"""
+    if ring is not None:
+        _RING_STATE["no"] = int(ring)
+    if total:
+        _RING_STATE["total"] = int(total)
+    no, tot = _RING_STATE["no"], _RING_STATE["total"] or TOTAL_RINGS
+    debug_overlay.set_progress(f"{no if no is not None else '--'}/{tot}")
+    if ring is not None:
+        _RING_STATE["read_at"] = time.time()
+        app_utils.ring_progress_set(win, MODE_NAME, no, tot,
+                                    chains_done=chains_done)
+
+
+def _ring_refresh_tick(win, items, img):
+    """运行中限频从任务栏刷新当前环数（用户 2026-11-28 指定路径）。
+
+    只在安全帧执行：非战斗、无标准对话框、无居中对话框文本（300环 NPC
+    对话常无标准边框，靠 OCR 行判断）、人物真正站定（位置文字区静止
+    + 寻路信号，防暗雷战斗撞车）；小游戏/给与面板已在 _wait_handler
+    前序分支处理，不会走到这里。
+    返回 True = 本帧执行了刷新（follow 跳过本帧识别）。
+    """
+    if not _RING_STATE.get("active"):
+        return False
+    now = time.time()
+    if now - _RING_STATE["read_at"] < RING_REFRESH_INTERVAL:
+        return False
+    if battle_lib.watch_in_battle() or is_in_battle_frame(img):
+        return False
+    if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+        return False
+    # 300环 NPC 对话框常无标准边框：用居中区的长文本行（≥8 字）判在场；
+    # 世界 NPC 名/飘字多为短词，不拦（否则几乎永远刷不到环数）。
+    if any(score >= 0.8 and rect[0] >= task_tracker.PANEL_MAX_X
+           and len((txt or "").strip()) >= 8
+           for txt, rect, score in (items or [])):
+        return False  # 居中对话框/面板文本在场：本帧不抢任务栏
+    # 站定门（2026-11-28 实机事故：行走中开任务栏，读到一半进暗雷战斗，
+    # close 的 X 模板失配/Alt+Q 被战斗锁，任务栏残留在战斗画面中央）：
+    # 1) 位置文字区连续静止 ≥RING_STILL_SECONDS；
+    # 2) 寻路信号确认站定——刚点过追踪链接的 STORY_MOVE_TRACK_GRACE 秒内
+    #    按移动处理（位置文字刷新滞后，起步瞬间像素看起来静止）。
+    # 旧「超过两个周期允许行走期刷新」的兜底已移除（同一事故路径）：
+    # 寻路中一律不刷新，兜底延到真正停下的间隙。
+    if _RING_STILL.seconds(img) < RING_STILL_SECONDS:
+        return False
+    if _RING_WALK.walking(win, img=img) is not False:
+        return False
+    _RING_STATE["read_at"] = now  # 无论成败都等下一个周期
+    ring, info = read_chain_progress(win, prefix=TAG)
+    if ring:
+        _publish_ring(win, ring[0], ring[1])
+        log(f"{TAG}环数刷新：{ring[0]}/{ring[1]}", "SYS")
+    else:
+        log(f"{TAG}环数刷新失败：{info}", "WARN")
+    # 面板开关后重建站定/寻路基线（close 点击也会造成位置区外的画面变化）
+    _RING_STILL.reset()
+    _RING_WALK.reset()
+    return True
+
+
+def _ring_panel_cleanup_tick(win):
+    """补关残留任务栏（限频 10s；正常零开销）。
+
+    刷新/复核在战斗边缘关面板可能失败（X 模板失配、Alt+Q 被战斗锁），
+    面板会盖住画面中央。战斗中 _wait_handler 不会被调用，战斗结束的
+    首个内层轮询在这里补关。返回 True = 本帧执行了补关（帧已过期）。
+    """
+    if not _RING_STATE.get("panel_left"):
+        return False
+    now = time.time()
+    if now - _RING_STATE.get("panel_retry_at", 0.0) < 10.0:
+        return False
+    _RING_STATE["panel_retry_at"] = now
+    ok, info = task_panel.close_task_panel(win, TAG)
+    if ok:
+        _RING_STATE["panel_left"] = False
+        log(f"{TAG}残留任务栏已补关", "SYS")
+    else:
+        log(f"{TAG}残留任务栏补关失败：{info}", "WARN")
+    return True
 
 
 def track_state(win, prefix=TAG):
@@ -335,8 +645,14 @@ def _wait_tracked(win, prefix=TAG, timeout=TRACK_VERIFY_TIMEOUT):
     return False, f"{timeout:.0f}s 内任务未出现在追踪面板"
 
 
+# 千古一题追踪行前缀标记（2026-11-28 用户反馈，见 _track_sig_key）：
+# 追踪行「<NPC名>正到处找饱学之士回答他的千古谜题，前往一试吧！」，
+# 行首 NPC 名是本环唯一可变部分（灵儿/马面…）。
+QUIZ_TRACK_MARKER = "正到处找"
+
+
 def _track_sig_key(items, img_np):
-    """300环文本签名：拜访类环取「环名 + 环名前的目标名」。
+    """300环文本签名：拜访/答题类环取「环名 + 环名前的目标名」。
 
     2026-11-27 实机（见多识广环）：任务推进只改追踪首行行首的 NPC 名
     （女儿国国王→灵儿→仙女），「见多识广，前往拜访一下，增加江湖见闻」
@@ -346,7 +662,16 @@ def _track_sig_key(items, img_np):
     才由 15s 寻路停滞看门狗补点，下一腿「仙女」再等 15s（用户实机
     反馈「任务追踪变化后没有立刻寻路」）。只比较目标名后：目标切换
     相似度 0.667 ≤ 阈值检出，单字误读 0.833 ≥ 阈值仍过滤（不重复点击）。
-    环名不在首行的环（给与/挖宝/答题等，如「快去找到一个9-12属性的
+
+    2026-11-28 用户反馈（千古一题）：追踪行「X正到处找饱学之士回答他
+    的千古谜题，前往一试吧！」连环两个同型环只差行首 NPC 名（灵儿/
+    马面…），默认签名相似度 0.82~0.89 ≥ 0.8 同样被过滤、等 15s 看门狗；
+    且半行过渡帧（如实机「…江湖历练任务孤」）与全行签名互相翻转会把
+    同一条链接连点两次（20:46:19/21 实机）。签名只取目标名：目标切换
+    立即检出；行首名未读出（过渡帧）返回空串——不作变化信号也不点击，
+    等下一轮复读。
+
+    环名不在首行的其他环（给与/挖宝等，如「快去找到一个9-12属性的
     炼妖石…」）沿用默认标题+首行签名，行为不变。
     """
     task = task_tracker.find_task(
@@ -361,6 +686,11 @@ def _track_sig_key(items, img_np):
         target = body.split(ring, 1)[0]
         if target:
             return norm_text(f"{ring}|{target}")
+    if "千古" in ring:  # 千古一题：正文不含环名，按标记词取行首 NPC 名
+        target = body.split(QUIZ_TRACK_MARKER, 1)[0]
+        if target and target != body:
+            return norm_text(f"千古一题|{target}")
+        return ""
     return task_tracker.task_signature(task)
 
 
@@ -393,56 +723,125 @@ def _claim_or_continue(win, state, prefix=TAG):
 def run_loop(win, cycle_interval=3.0):
     """300环主循环：判定 → 领取/续跑 → 跟踪到任务消失。
 
-    完成判据（用户 2026-11-26）：任务追踪面板中的 300环任务消失。
-    每完成一段计一次，次数设置（默认 1）达到即结束；次数 0 = 不限。
+    次数口径（用户 2026-11-28）：「次数」= 完整 300 环链数，设置 1 即
+    把当前这条链跑完。完成 = 追踪面板没有 300环任务，并用任务栏复核：
+    暂停（paused）不计完成、继续续跑；running 是追踪过渡帧、继续跟踪。
+    当前环数从任务栏 → 日常活动 → 江湖历练任务 → 历练征程 读取，
+    运行中按 RING_REFRESH_INTERVAL 限频刷新（看板/悬浮层进度）。
     """
     max_rounds = settings.load_task_counts().get(MODE_NAME, 0)
-    log(f"{TAG}任务次数上限: {max_rounds if max_rounds > 0 else '不限'}", "SYS")
-    done = app_utils.task_progress_done(win, MODE_NAME)
+    log(f"{TAG}任务次数上限: {max_rounds if max_rounds > 0 else '不限'}"
+        "（1 = 完整跑完一条 300环链）", "SYS")
+    # 可打造物品枚举（物品目录 craftable 单一来源）：给与环接到这些物品
+    # 时先查背包、缺物才去庭院打造；未登记的灵宝物品按前缀兜底
+    craftables = "、".join(e.name for e in item_catalog.craftable_items())
+    log(f"{TAG}庭院可打造物品：{craftables or '(无)'}"
+        f"（未登记灵宝物品按「{item_catalog.CRAFT_NAME_PREFIX}」前缀兜底）",
+        "SYS")
+    done = app_utils.ring_progress_done(win, MODE_NAME)
     if done:
-        log(f"{TAG}恢复当天进度: 已完成 {done} 段", "SYS")
+        log(f"{TAG}恢复当天进度: 已完成 {done} 条完整链", "SYS")
     if 0 < max_rounds <= done:
-        log(f"{TAG}当天进度已达上限 {done}/{max_rounds}，无需再执行", "SYS")
-        return f"已完成 {done} 段300环任务，达到次数上限 {max_rounds}"
+        log(f"{TAG}当天进度已达上限 {done}/{max_rounds} 条，无需再执行", "SYS")
+        return f"已完成 {done} 条300环，达到次数上限 {max_rounds}"
 
     _DIG_STATE.update(key=None, used=False, used_at=0.0,
                       last_pos_at=0.0, last_try=0.0, last_pos=None,
                       stable=0, tries=0, escalated=False)  # 复位挖宝状态
-    _TXWZ_STATE.update(ended_at=0.0, retry_at=0.0, retries=0)  # 复位天下无贼重试
+    _TXWZ_STATE.update(ended_at=0.0, retry_at=0.0, retries=0,
+                       battle_seen=False, entry_kind=None,
+                       seen_at=0.0)  # 复位天下无贼重试
+    _RING_STATE.update(no=None, total=TOTAL_RINGS, read_at=0.0, active=True,
+                       panel_left=False, panel_retry_at=0.0)
+    _RING_STILL.reset()
+    _RING_WALK.reset()
+    # 开始先读任务栏：无任务=0；暂停/运行读「目前环数」（用户 2026-11-28）
+    init_state, ring, total, info = probe_chain(win)
+    log(f"{TAG}{info}", "SYS" if init_state else "WARN")
+    if ring is not None:
+        _publish_ring(win, ring, total, chains_done=done)
+    pending_state = init_state
     fail_streak = 0  # 连续领取/续跑失败次数（用户规则：3 次升级一条 ERROR）
     while True:
         if is_in_battle(win):
             time.sleep(cycle_interval)
             continue
+        waiting_tracker = False  # 剧情过渡等待（见下）：本次跟踪不去萧举人
         tracked = track_state(win)
         if tracked is not None and tracked[0]:
             # 用户 2026-11-26：有300环正在跑时任务追踪面板有任务；暂停态
             # 追踪面板无任务（列表三态见 chain_state_in_rows）
             log(f"{TAG}任务追踪中已有300环任务"
                 f"（绿字{'可点' if tracked[1] else '未渲染'}），直接跟踪", "SYS")
+            pending_state = None  # 追踪已有任务：启动时的三态结论已不适用
         else:
-            claim_state, info = probe_chain_state(win)
+            # 启动探测的 none/paused 可复用（免重复开任务栏）；running
+            # 与追踪「无任务」矛盾（可能刚完成/暂停），必须重新探测。
+            if pending_state in ("none", "paused"):
+                claim_state = pending_state
+                info = f"沿用启动时任务栏判定（{claim_state}）"
+            else:
+                claim_state, ring, total, info = probe_chain(win)
+                if ring is not None:
+                    _publish_ring(win, ring, total, chains_done=done)
+            pending_state = None
             log(f"{TAG}{info}", "SYS" if claim_state else "WARN")
-            ok, info = _claim_or_continue(win, claim_state)
-            if not ok:
-                fail_streak += 1
-                if fail_streak >= 3:
-                    log(f"{TAG}领取/续跑连续失败 {fail_streak} 次：{info}",
-                        "ERROR")
+            if claim_state == "running":
+                # 用户 2026-11-28 实机（200环剧情）：剧情任务会让任务追踪
+                # 面板消失而任务仍在进行（任务栏「目前环数 200/300」）。
+                # 不能按「追踪消失」去萧举人领取/续跑——实机剧情期走到了
+                # 洛阳萧举人并空等立绘 150s（剧情本在自己推进）。以
+                # panel_absent_gone=False 重入 follow：面板缺席不判完成，
+                # 照常处理剧情对话/小游戏，面板回归即恢复常规跟踪；
+                # 等待超时回主循环重新复核任务栏。
+                log(f"{TAG}{info}；任务仍在进行（剧情过渡：追踪面板暂缺），"
+                    f"继续处理剧情等待追踪面板回归，不去萧举人", "SYS")
+                waiting_tracker = True
+            else:
+                ok, info = _claim_or_continue(win, claim_state)
+                if not ok:
+                    fail_streak += 1
+                    if fail_streak >= 3:
+                        log(f"{TAG}领取/续跑连续失败 {fail_streak} 次：{info}",
+                            "ERROR")
+                    else:
+                        log(f"{TAG}{info}", "WARN")
+                    time.sleep(cycle_interval)
+                    continue
+                fail_streak = 0
+                log(f"{TAG}{info}", "SYS")
+                # 领取/续跑成功后校准环数（新链从 1/300 起，暂停续跑回原环）
+                ring_info, rinfo = read_chain_progress(win, TAG)
+                if ring_info:
+                    _publish_ring(win, ring_info[0], ring_info[1],
+                                  chains_done=done)
+                    log(f"{TAG}当前环数：{ring_info[0]}/{ring_info[1]}", "SYS")
                 else:
-                    log(f"{TAG}{info}", "WARN")
-                time.sleep(cycle_interval)
-                continue
-            fail_streak = 0
-            log(f"{TAG}{info}", "SYS")
+                    log(f"{TAG}领取后环数读取失败：{rinfo}", "WARN")
+        # 跟踪前确认任务栏已关（用户 2026-11-28）：检查进度/领取续跑后任务栏
+        # 残留时，点追踪链接会在面板上再弹模态对话框；残留面板还会挡住
+        # 寻路点击。close_task_panel 本身带连续两帧确认，这里再兜底一次；
+        # 无法确认关闭时交给 _wait_handler 限频补关。
+        okc, cinfo = task_panel.ensure_task_panel_closed(win, prefix=TAG)
+        if not okc:
+            _RING_STATE["panel_left"] = True
+            log(f"{TAG}跟踪前任务栏未确认关闭：{cinfo}", "WARN")
+        elif "未打开" not in cinfo:
+            _RING_STATE["panel_left"] = False
+            log(f"{TAG}跟踪前补关任务栏：{cinfo}", "SYS")
         debug_overlay.set_phase("跟踪任务")  # 看板阶段
         # 捕捉环战斗计划不跨 follow 轮次残留：本轮若仍是捕捉环，extras 首帧
         # 会重新注入（防上一轮超时/异常后计划残留到其它环的战斗）
         battle_lib.clear_battle_plan()
         _capture_reset()
         ok, info = follow_task(
-            win, TASK_TITLE, timeout=FOLLOW_TIMEOUT, prefix=MODE_NAME,
+            win, TASK_TITLE,
+            timeout=TRACK_WAIT_TIMEOUT if waiting_tracker else FOLLOW_TIMEOUT,
+            prefix=MODE_NAME,
             task_gone_polls=2,
+            # 剧情过渡（200环剧情环，2026-11-28）：任务栏复核确认任务仍在
+            # 时，追踪面板缺席不判完成——照常处理剧情对话，等面板回归
+            panel_absent_gone=not waiting_tracker,
             # 300环 NPC 对话框没有标准对话框边框：关闭模板门控，保证
             # 「一切就交给我吧」等任务选项能被 OCR 并点击（用户 2026-11-26
             # 实机对话框与萧举人同款无边框）
@@ -459,6 +858,12 @@ def run_loop(win, cycle_interval=3.0):
             # 所需物品（用户 2026-11-27 规则；pre_click 保证人物不会先被
             # 自动寻路到给与 NPC，而是先打造再前往）
             pre_click_handler=_courtyard_craft_guard,
+            # 未配置选项的对话框默认点第一个选项（用户 2026-11-28 规则）：
+            # 300环对话表逐环实机补录，未收录的对话（如千古一题的常识/
+            # 榜单题——问题行过长不进诗句库、四个玩家名选项均未配置）
+            # 旧链路无人点击选项、剧情点屏兜底又被整行绿字拦下，任务会
+            # 空转到超时。选项表命中仍优先，兜底不抢点。
+            first_option_fallback=True,
             # 签名只比「目标名」（见 _track_sig_key）：见多识广环推进只改
             # 行首 NPC 名，默认签名相似度 0.818~0.909 被当 OCR 抖动过滤，
             # 变化后不点新链接（2026-11-27 实机）
@@ -473,15 +878,38 @@ def run_loop(win, cycle_interval=3.0):
             stall_recheck_target=None)
         if not ok:
             # 超时/卡住：任务可能仍在追踪中，回主循环继续跟踪；
-            # 只有追踪面板消失（follow 成功）才计完成
-            log(f"{TAG}跟踪未完成：{info}", "WARN")
+            # 只有追踪面板消失（follow 成功）才进入完成复核。
+            # 剧情过渡等待的超时是预期节奏（回主循环复核任务栏），不告警。
+            log(f"{TAG}跟踪未完成：{info}",
+                "INFO" if waiting_tracker else "WARN")
             continue
+        # 追踪面板消失 ≠ 链跑完：暂停态追踪也没有任务。用任务栏复核——
+        # paused 继续续跑、running 是过渡帧，只有 none 才计一条完整链。
+        end_state, ring, total, pinfo = probe_chain(win)
+        if ring is not None:
+            _publish_ring(win, ring, total, chains_done=done)
+        outcome = chain_end_outcome(end_state)
+        if outcome == "paused":
+            log(f"{TAG}{pinfo}；任务为暂停（目前环数"
+                f"{f'{ring}/{total}' if ring is not None else '未读到'}），"
+                f"不计完成，继续续跑", "SYS")
+            continue
+        if outcome == "running":
+            log(f"{TAG}{pinfo}；任务仍在任务栏，追踪消失为过渡帧，"
+                f"继续跟踪", "WARN")
+            continue
+        if end_state is None:
+            log(f"{TAG}{pinfo}；任务栏复核失败，按追踪消失计完成", "WARN")
         done += 1
-        app_utils.task_progress_add(win, MODE_NAME, done)
-        log(f"{TAG}本轮完成（任务已从追踪面板消失），累计 {done} 段", "SYS")
+        _publish_ring(win, TOTAL_RINGS, TOTAL_RINGS, chains_done=done)
+        log(f"{TAG}本轮完成（300环链已跑完），累计 {done} 条", "SYS")
         if 0 < max_rounds <= done:
-            return f"已完成 {done} 段300环任务，达到次数上限 {max_rounds}"
-        log(f"{TAG}继续下一段（重新判定领取/续跑）", "SYS")
+            _RING_STATE["active"] = False
+            # 任务结束：爆竹计划不得跨任务残留（链末为天下无贼环时追踪
+            # 直接消失，_txwz_tick 看不到「已切环」证据）
+            battle_lib.clear_battle_plan()
+            return f"已完成 {done} 条300环，达到次数上限 {max_rounds}"
+        log(f"{TAG}继续下一条300环（重新判定领取/续跑）", "SYS")
 
 
 # ---- 给与类环（用户 2026-11-26）：天书残卷按卷号选物 ----
@@ -668,22 +1096,33 @@ def _task_text_from_items(items):
 
 
 # ---- 庭院打造类给与（用户 2026-11-27）：可打造物品先去聚灵台 ----
-# 实机两种文案：
+# 实机三种文案：
 # - 「急人所急…找到一个灵宝天威印(7点雅誉)，并将其交给莽汉」；
 # - 「急人所急…找到一个属性13的忆梦符(9点雅誉)，并将其交给饲马小仙」
-#   （2026-11-27 实机，物品目录 yimengfu 已标 craftable）。
-# 触发：物品名以「灵宝」开头（灵宝类装备都在聚灵台打造，未登记物品也
-# 兜底）或物品目录登记了 craftable（device/items.py 的 ItemDef）。
-# 出发给与 NPC 前先走庭院打造流程（长安管家 → 庭院聚灵台 → 点光圈物品
-# → 打造 → 确认 → 进度标志消失）；打造完成后 follow 再点追踪链接去给与。
-# 触发放在 follow 的 pre_click_handler（点任务绿字之前）：同环中途任务
-# 文案变化时也能先打造，而不是先把人物自动寻路到给与 NPC（2026-11-27
-# 实机日志：追踪「灵宝天威印」后连续 7 轮只点链接空跑）。
-COURTYARD_CRAFT_ITEM_PREFIX = "灵宝"
+#   （2026-11-27 实机，物品目录 yimengfu 已标 craftable）；
+# - 「急人所急…找到一个属性13的云罗帐(9点雅誉)，并将其交给太白金星」
+#   （2026-11-28 实机，物品目录 yunluozhang 已标 craftable——用户规则：
+#   属性13的云罗帐默认也配置庭院打造）。
+# 用户 2026-11-28 实机说明：庭院打造款是任务道具「属性13的<石名>」
+# （图标无角标、名称自带前缀、提示框无抗性行），与普通同名炼妖石
+# （名称仅石名、提示框有抗性行）是两件不同物品，但两种都可交——普通款
+# 属性行达标（+13 符合属性13 的要求，用户当日确认）；+8/+9 不符不能递。
+# 其余炼妖石（武帝袍、沧海珠等）若任务需要属性13的也默认加入庭院打造
+# ——物品目录里所有炼妖石条目均已标 craftable。
+# 触发：物品目录登记了 craftable（device/items.py 的 ItemDef，枚举见
+# item_catalog.craftable_items）或物品名以「灵宝」开头（灵宝类装备都在
+# 聚灵台打造，未登记物品也兜底）。
+# 出发给与 NPC 前先查背包：已有任务物品则跳过打造（用户 2026-11-28，
+# 不白跑庭院、不白耗灵气）；没有才走庭院打造流程（长安管家 → 庭院聚灵台
+# → 点光圈物品 → 打造 → 确认 → 进度标志消失），完成后 follow 再点追踪
+# 链接去给与。触发放在 follow 的 pre_click_handler（点任务绿字之前）：
+# 同环中途任务文案变化时也能先处理，而不是先把人物自动寻路到给与 NPC
+# （2026-11-27 实机日志：追踪「灵宝天威印」后连续 7 轮只点链接空跑）。
 COURTYARD_CRAFT_ATTEMPTS = 2      # 单次触发内的重试次数
 COURTYARD_CRAFT_RETRY_GAP = 3.0   # 两次尝试之间等待（秒）
-# 同一物品+给与目标只打造一次；任务文案切走时复位（下一环同名物品
-# 会重新打造——上一件已交给 NPC，游戏同样要求再打造）。
+# 同一物品+给与目标只处理一次（背包已有或打造完成）；任务文案切走时
+# 复位（下一环同名物品会重新处理——上一件已交给 NPC，游戏同样要求
+# 再打造）。
 _CRAFT_TASK_STATE = {"key": None, "done": False, "fails": 0}
 
 
@@ -698,12 +1137,28 @@ def _courtyard_craft_item_name(item, text):
     return item
 
 
+def _courtyard_craft_attr(item, text):
+    """给与文案要求的属性值（「属性13的云罗帐」→ 13）；非属性类 → None。
+
+    属性类给与接受两种形态（用户 2026-11-28 实机确认）：庭院打造任务道具
+    「属性13的<石名>」（名称自带前缀）或普通同名炼妖石抗性行 +13。同名
+    炼妖石图标模板互相弱命中，背包预检（courtyard_craft.bag_has_item 的
+    attr_value）必须悬停复核名称前缀/属性行——属性不符（+8/+9）不算已有，
+    否则会跳过打造又把属性不符的物品递出去（2026-11-28 实机两次给与未推进）。
+    """
+    attr, cat = parse_required_attr_item(text)
+    if attr is None or not cat or cat not in (item or ""):
+        return None
+    return attr
+
+
 def _is_courtyard_craftable(item, text):
-    """物品是否可在聚灵台打造：灵宝前缀兜底 + 物品目录 craftable 标记。"""
-    if (item or "").startswith(COURTYARD_CRAFT_ITEM_PREFIX):
-        return True
-    entry = item_catalog.find_by_name(_courtyard_craft_item_name(item, text))
-    return bool(entry is not None and entry.craftable)
+    """物品是否可在聚灵台打造：物品目录 craftable 枚举 + 灵宝前缀兜底。
+
+    可打造物品的单一来源是物品目录（item_catalog.craftable_items）；
+    后续做「按物品开关自动打造」时在此叠加开关判定。
+    """
+    return item_catalog.is_craftable(_courtyard_craft_item_name(item, text))
 
 
 def _courtyard_craft_key(items):
@@ -722,10 +1177,12 @@ def _courtyard_craft_key(items):
 
 
 def _courtyard_craft_guard(win, items, img_np):
-    """follow.pre_click_handler：灵宝给与环先到庭院聚灵台打造。
+    """follow.pre_click_handler：可打造给与环先查背包，缺物再去庭院打造。
 
-    非灵宝给与环直接复位状态返回（零开销）；同一任务键成功后不再重复
-    打造（游戏侧也会提示「已经打造过需要的任务品了」）。失败重试
+    非可打造给与环直接复位状态返回（零开销）；同一任务键处理成功后不再
+    重复（游戏侧也会提示「已经打造过需要的任务品了」）。背包里已有任务
+    物品则跳过打造（用户 2026-11-28）；背包检查无法判定（物品未登记
+    图标/开包失败）时按需要打造继续。打造失败重试
     COURTYARD_CRAFT_ATTEMPTS 次，连续 3 次失败升级 ERROR（用户规则）。
     """
     key, item, target = _courtyard_craft_key(items)
@@ -734,7 +1191,22 @@ def _courtyard_craft_guard(win, items, img_np):
         return
     if _CRAFT_TASK_STATE["key"] == key and _CRAFT_TASK_STATE["done"]:
         return
-    log(f"{TAG}任务需要灵宝物品「{item}」（交给{target}），"
+    text = _task_text_from_items(items)
+    name = _courtyard_craft_item_name(item, text)
+    attr = _courtyard_craft_attr(item, text)
+    try:
+        found, binfo = courtyard_craft.bag_has_item(
+            win, name, prefix=TAG, attr_value=attr)
+    except Exception as e:  # noqa: BLE001 —— 背检异常按无法判定处理，不中断跟踪
+        found, binfo = None, f"背包预检异常: {e}"
+    if found:
+        _CRAFT_TASK_STATE.update(key=key, done=True, fails=0)
+        log(f"{TAG}任务物品「{name}」（交给{target}）{binfo}，跳过庭院打造",
+            "SYS")
+        return
+    if found is None:
+        log(f"{TAG}背包预检未完成：{binfo}，按需要打造继续", "WARN")
+    log(f"{TAG}任务需要可打造物品「{item}」（交给{target}），"
         f"先到庭院聚灵台打造", "SYS")
     ok, info = False, ""
     for attempt in range(1, COURTYARD_CRAFT_ATTEMPTS + 1):
@@ -776,9 +1248,18 @@ _ATTR_RANGE_RE = re.compile(
 
 
 def _normalize_attr_category(cat):
-    """属性类给与的类别名归一：OCR 变体（炼女/炼妖右等）并到「炼妖石」。"""
+    """属性类给与的类别名归一：OCR 变体并到「炼妖石」。
+
+    - 短变体：「炼女」「炼妖右」（≤3 字）；
+    - 世界浮字混入：「9-12属性的炼公主的货郎妖石」——追踪区 OCR 会把
+      面板右缘外的世界浮字（如「公主的货郎」）拼进类别（2026-11-28
+      23:05 实机），以「炼」开头且含「妖石」一律归一。具体物品名
+      （如炼狱战斧）不含「妖石」，不会被误并。
+    """
     cat = (cat or "").strip()
-    if cat and cat.startswith("炼") and len(cat) <= 3:
+    if not cat.startswith("炼"):
+        return cat
+    if len(cat) <= 3 or "妖石" in cat:
         return "炼妖石"
     return cat
 
@@ -865,6 +1346,64 @@ QUIZ_OPTION_DX = 40          # 选项与问题行左缘的水平容差
 QUIZ_OPTION_MAX_DY = 200     # 选项须在问题行下方该距离内
 QUIZ_QUESTION_MIN_LEN = 3    # 诗句问题行长度范围（norm_text 后）
 QUIZ_QUESTION_MAX_LEN = 12
+# 问答会话结束后的追踪补点（2026-11-28 用户反馈）：连环两个同型环且
+# 行首 NPC 名相同时追踪文案完全相同（签名不变），follow 的「签名未变
+# 不点新链接」门会一直等到 15s 寻路停滞看门狗才补点——用户实机反馈
+# 「如果连环两个任务一样，很高概率是等 15s 兜底重新寻路」。问答对话
+# （开场白/诗句题/收尾剧情）关闭即代表本环已推进（或答题中断），此时
+# 若追踪文案仍是会话开始时那个千古一题，补点一次追踪链接立即重新
+# 寻路。对话关闭后留 QUIZ_RECLICK_GRACE 秒等追踪面板更新——下一环是
+# 别的类型/别的 NPC 时文案会变化，交 follow 正常链点新链接，不抢点
+# （防同一链接双点，2026-11-28 实机 20:46:19/21 双点教训）。
+QUIZ_RECLICK_GRACE = 2.0
+_QUIZ_SESSION = {"seen": False, "sig": "", "reclicked": False,
+                 "gone_at": 0.0}
+
+
+def _quiz_session_tick(win, items, img_np):
+    """千古一题问答会话跟踪：对话关闭而追踪文案未变 → 补点追踪链接。
+
+    返回 True 仅在本帧真正补点了追踪链接（帧已过期）时。
+    会话签名取对话开始时的追踪签名，对话期间不跟随刷新：环推进后
+    追踪可能先于对话关闭更新，跟着刷会把「文案已变」误判成「未变」，
+    导致 follow 与本函数各点一次新链接。签名未读出时不做判断，等下一轮。
+    """
+    if "千古" not in _task_text_from_items(items):
+        _QUIZ_SESSION.update(seen=False, sig="", reclicked=False, gone_at=0.0)
+        return False
+    st = _QUIZ_SESSION
+    now = time.time()
+    dialog_open = img_np is not None \
+        and dialog_frame_score(img_np) >= DIALOG_FRAME_THRESHOLD
+    if dialog_open:
+        if not st["seen"] or not st["sig"]:
+            st["sig"] = _track_sig_key(items, img_np) or st["sig"]
+        st.update(seen=True, reclicked=False, gone_at=0.0)
+        return False
+    if not st["seen"] or st["reclicked"]:
+        return False
+    sig = _track_sig_key(items, img_np)
+    if not sig or not st["sig"]:
+        return False  # 追踪行未读出：等下一轮复读，不作判断
+    if sig != st["sig"]:
+        # 追踪文案已变（下一环换了类型/目标）：交 follow 正常链点新链接
+        st.update(seen=False, sig="", reclicked=False, gone_at=0.0)
+        return False
+    if not st["gone_at"]:
+        st["gone_at"] = now
+        return False
+    if now - st["gone_at"] < QUIZ_RECLICK_GRACE:
+        return False
+    st["reclicked"] = True
+    ok, info = task_tracker.track_task(win, TASK_TITLE,
+                                       pre_items=(items, img_np))
+    if ok:
+        app_utils.mark_track_walk()
+        log(f"{TAG}千古一题：问答对话结束且追踪文案未变，已补点追踪链接重新寻路",
+            "SYS")
+    else:
+        log(f"{TAG}千古一题：问答对话结束补点追踪链接失败: {info}", "WARN")
+    return True
 
 
 def _quiz_question_row(qitems, img_np):
@@ -1359,20 +1898,55 @@ def _give_text_complete(text):
     return bool(text) and "点雅" in text and bool(parse_give_target(text))
 
 
+# 等级类候选的等级上限：游戏装备/宝宝装备等级远低于此。超过 200 说明
+# OCR 把「11~14」读成了「1114」这类丢分隔符形态（2026-11-28 实机：标题
+# 「11~14级装备」区域 OCR 读成「1114级装备」，等级区间解析成 1114 →
+# 悬停读到天魔爪 11 级也判不达标，给与空转）。
+GIVE_LEVEL_MAX = 200
+# 属性区间丢分隔符：「9-12属性」被读成「912属性」（2026-11-28 实机
+# 23:05「急人所急…找到一个912属性的炼…」）。属性值最大两位数，3 位以上
+# 数字直接跟「属性」必然是丢了「-」的区间；不拦截会整段掉进未登记物品
+# 全格悬停兜底（24 格 × 悬停 OCR，白跑 30s 仍给不出去）。
+_CONCAT_ATTR_RE = re.compile(r"\d{3,}\s*属性")
+
+
+def _give_spec_suspect(text):
+    """给与文案的等级/属性数值是否读到不可能的值（OCR 丢分隔符）。
+
+    - 等级类别 >GIVE_LEVEL_MAX（「11~14级」→「1114级」）；
+    - 属性区间连写（「9-12属性」→「912属性」）。
+    读到可疑值时须 2x 重识别修正；仍未修正的文本不得用于给与/打造。
+    """
+    text = text or ""
+    if _CONCAT_ATTR_RE.search(text):
+        return True
+    for offer in task_info.parse_give_offers(text):
+        level = parse_required_level_item(offer.name)
+        if level is not None and (level[0] > GIVE_LEVEL_MAX
+                                  or level[1] > GIVE_LEVEL_MAX):
+            return True
+    return False
+
+
 def _give_text_best(win, text):
     """给与文案取更完整者：原帧文本 vs 追踪区 2x 重识别。
 
-    只在文案缺要素或含天书残卷（卷号列表易丢字）时重识别，其余环零开销；
-    两份都可用时取卷号更多者。
+    只在文案缺要素、含天书残卷（卷号列表易丢字）或等级/属性数值读到
+    不可能的值（「11~14」读成「1114」、「9-12属性」读成「912属性」）时
+    重识别，其余环零开销；两份都可用时取卷号更多/数值可信者（2x 实测
+    能读回分隔符，2026-11-28 实机）。
     """
-    if _give_text_complete(text) and "天书残卷" not in text:
+    suspect = _give_spec_suspect(text)
+    if _give_text_complete(text) and "天书残卷" not in text and not suspect:
         return text
     alt = _give_text_zoom(win)
     if not alt or alt == text:
         return text
     if len(parse_required_volumes(alt)) > len(parse_required_volumes(text)) \
             or (not _give_text_complete(text)
-                and _give_text_complete(alt)):
+                and _give_text_complete(alt)) \
+            or (suspect and _give_text_complete(alt)
+                and not _give_spec_suspect(alt)):
         log(f"{TAG}给与文案 2x 重识别补全：{alt[:60]}", "INFO")
         return alt
     return text
@@ -1400,6 +1974,158 @@ def _log_give_structure(items, text):
         f"[{'、'.join(o.label() for o in offers)}]（{mode}）", "SYS")
 
 
+# ---- 双选一面板：等级类别给与 + 缺物庭院打造（用户 2026-11-28）----
+# 实机「找到一个11~14级装备(30点雅誉)或猕猴桃(4点雅誉)，并将其交给空慈
+# 方丈」：11~14 级装备是类别，无法把全部装备登记成图标模板。给与面板
+# 物品格只列本次可交物品（用户规则：可交的一定在格子里，不必翻背包），
+# 处理改为逐占用格悬停读提示框：装备按「【等级】十一级」行判区间，已登
+# 记物品按提示名，天书按卷号。等级不符/全空时先点 X 关面板再去庭院打造
+# （用户 2026-11-28：「没有物品提交 就去庭院打造」）。仅对可在聚灵台
+# 打造的候选（等级类别装备 / 目录 craftable 物品）触发，其余缺物环保持
+# 原有重试（打造也造不出来）。
+# 同一环（等级区间/物品 + 给与目标）打造成功一次后不再重复（游戏侧
+# 「已经打造过需要的任务品了」兜底，但重复跑庭院白耗时间）；打造失败按
+# CHOICE_CRAFT_RETRY_INTERVAL 冷却重试，连续 3 次升级 ERROR（用户规则）。
+CHOICE_CRAFT_RETRY_INTERVAL = 60.0
+CHOICE_GIVE_ALERT = 3             # 双选一给与连续失败升级 ERROR 的次数
+_CHOICE_CRAFT_STATE = {"key": None, "done": False, "fails": 0,
+                       "last_try": 0.0}
+_CHOICE_GIVE_STATE = {"key": None, "fails": 0, "alerted": False}
+
+
+def _choice_give_log(key, ok, msg, detail=""):
+    """双选一给与结果日志：连续失败 3 次升级一条 ERROR，恢复后重新武装。"""
+    st = _CHOICE_GIVE_STATE
+    if st["key"] != key:
+        st.update(key=key, fails=0, alerted=False)
+    text = f"{msg}{detail}"
+    if ok:
+        if st["fails"] >= CHOICE_GIVE_ALERT:
+            log(f"{TAG}双选一给与恢复正常", "SYS")
+        st.update(fails=0, alerted=False)
+        log(f"{TAG}{text}", "SYS")
+        return
+    st["fails"] += 1
+    if st["fails"] >= CHOICE_GIVE_ALERT:
+        if not st["alerted"]:
+            st["alerted"] = True
+            log(f"{TAG}{text}（连续 {st['fails']} 次失败）", "ERROR")
+    else:
+        log(f"{TAG}{text}", "WARN")
+
+
+def _level_matcher(low, high):
+    """等级类别候选：提示框等级落在 [low, high] 即可交。"""
+    def accept(_name, level):
+        return level is not None and low <= level <= high
+    return accept
+
+
+def _name_matcher(keyword):
+    """按提示框物品名匹配（已登记规范名 / 未登记文案名互含兜底在外面）。"""
+    def accept(name, _level):
+        return bool(name) and keyword in name
+    return accept
+
+
+def _volume_matcher(volumes):
+    """天书残卷按卷号（提示名「天书残卷 第三卷」）匹配。"""
+    def accept(name, _level):
+        return volume_of(name) in volumes
+    return accept
+
+
+def _choice_matchers(offers):
+    """双选一面板候选匹配器（雅誉偏好排序）→ (matchers, all_registered)。
+
+    matchers = [(label, accept(name, level)), ...]：
+    - 等级类别文案（「11~14级装备」）：按提示框【等级】行区间判定——装备
+      类别无法逐件登记图标/名称模板（用户 2026-11-28）；
+    - 天书残卷：按提示名卷号（与图标路径同规则）；
+    - 已登记物品：提示名包含规范名；未登记物品：提示名与文案名互含兜底。
+    all_registered=True 表示全部候选都有图标模板，调用方优先走图标快
+    路径（一帧批量定位，免逐格悬停）。
+    """
+    ordered = task_info.order_give_offers(
+        offers, high_first=settings.load_give_honor_high_first())
+    matchers = []
+    all_registered = bool(ordered)
+    for offer in ordered:
+        level = parse_required_level_item(offer.name)
+        if level is not None:
+            matchers.append((offer.label(), _level_matcher(level[0], level[1])))
+            all_registered = False
+            continue
+        ent = item_catalog.find_by_name(offer.name)
+        if ent is None:
+            matchers.append((offer.label(),
+                             _name_matcher(offer.name)))
+            all_registered = False
+            continue
+        if ent.key == "tianshu":
+            volumes = set(offer.volumes) or parse_required_volumes(offer.name)
+            matchers.append((offer.label(), _volume_matcher(volumes)))
+            continue
+        matchers.append((offer.label(), _name_matcher(ent.name)))
+    return matchers, all_registered
+
+
+def _choice_craft_key(offers, target):
+    """缺物时可庭院打造的候选 → (状态键, 打造名)；无 → (None, "")。
+
+    等级类别装备（「11~14级装备」）与目录 craftable 物品在庭院聚灵台可
+    打造。键用稳定的结构化要素（等级区间/物品 key + 给与目标），不受
+    任务文案 OCR 抖动影响（防同环重复打造）。
+    """
+    for offer in offers or ():
+        level = parse_required_level_item(offer.name)
+        if level is not None and level[2].endswith("装备") \
+                and level[0] <= GIVE_LEVEL_MAX \
+                and level[1] <= GIVE_LEVEL_MAX:
+            return (("level", level[0], level[1], norm_text(target)),
+                    offer.name)
+        ent = item_catalog.find_craftable(offer.name)
+        if ent is not None:
+            return ("item", ent.key, norm_text(target)), offer.name
+    return None, ""
+
+
+def _choice_craft_fallback(win, offers, target):
+    """双选一面板无可交物品 → 关面板 → 庭院打造（用户 2026-11-28）。
+
+    不可打造的候选不触发（返回 False）。返回是否发起了打造流程。
+    """
+    craft_key, craft_name = _choice_craft_key(offers, target)
+    if craft_key is None:
+        return False
+    st = _CHOICE_CRAFT_STATE
+    if st["key"] != craft_key:
+        st.update(key=craft_key, done=False, fails=0, last_try=0.0)
+    if st["done"]:
+        log(f"{TAG}本环已庭院打造过仍无可交物品"
+            f"（{craft_name}），等待任务变化", "INFO")
+        return True
+    now = time.time()
+    if st["fails"] and now - st["last_try"] < CHOICE_CRAFT_RETRY_INTERVAL:
+        return True
+    st["last_try"] = now
+    log(f"{TAG}给与面板没有可交物品，先关面板再去庭院打造「{craft_name}」",
+        "SYS")
+    if not give_flow.close_choice_panel(win, prefix=TAG):
+        st["fails"] += 1
+        log(f"{TAG}关闭给与面板失败，暂不去庭院打造", "WARN")
+        return True
+    ok, info = courtyard_craft.craft_item(win, craft_name, prefix=TAG)
+    if ok:
+        st.update(done=True, fails=0)
+        log(f"{TAG}庭院打造完成：{info}", "SYS")
+        return True
+    st["fails"] += 1
+    level = "ERROR" if st["fails"] >= CHOICE_GIVE_ALERT else "WARN"
+    log(f"{TAG}庭院打造失败（连续 {st['fails']} 次）：{info}", level)
+    return True
+
+
 def _choice_give_tick(win, items, img_np):
     """双选一给与面板（「请从两种物品任选一种给予」）：选物 + 确定。
 
@@ -1408,6 +2134,11 @@ def _choice_give_tick(win, items, img_np):
     settings.load_give_honor_high_first），选中后「待给予物品」框复核，
     再点确定。未点确定不会给出去，点已选中的物品不会取消选择
     （2026-11-27 实机验证），重试安全。
+
+    全部候选已登记图标模板时走图标快路径（一帧批量定位）；含未登记/
+    等级类别候选（「11~14级装备」）时逐占用格悬停读提示框——图标路径
+    无法定位未登记物品，也无法按雅誉偏好比较它们。逐格判定还能识别
+    「格子里没有可交物品」，转庭院打造（见 _choice_craft_fallback）。
     """
     global _LAST_GIVE_TRY
     now = time.time()
@@ -1423,14 +2154,43 @@ def _choice_give_tick(win, items, img_np):
         log(f"{TAG}给与面板 NPC 不匹配：任务目标「{target}」/ 面板「{npc}」，"
             f"暂不给与", "WARN")
         return True
-    candidates = _choice_give_candidates(text)
-    if not candidates:
-        log(f"{TAG}双选一给与面板未解析到可交物品"
-            f"（任务文案：{text[:40]}）", "WARN")
+    key = norm_text(target) or "choice"
+    if _give_spec_suspect(text):
+        # 等级/属性区间读到不可能的值（「11~14」→「1114」、「9-12属性」→
+        # 「912属性」）：按错区间给与会递错，也不要去庭院打造（下一轮
+        # 重识别可能读回分隔符）
+        _choice_give_log(key, False, "双选一给与：任务等级/属性区间读取异常",
+                         f"（{text[:40]}），本轮不给与")
         return True
-    ok, info = give_flow.pick_choice_and_give(win, candidates, prefix=TAG)
-    log(f"{TAG}双选一给与：{'/'.join(name for _icon, name in candidates)}"
-        f" → {info}", "SYS" if ok else "WARN")
+    offers = task_info.parse_give_offers(text)
+    matchers, all_registered = _choice_matchers(offers)
+    if all_registered or not offers:
+        candidates = _choice_give_candidates(text)
+        if not candidates:
+            _choice_give_log(key, False, "双选一给与面板未解析到可交物品",
+                             f"（任务文案：{text[:40]}）")
+            return True
+        ok, info = give_flow.pick_choice_and_give(
+            win, candidates, prefix=TAG)
+        if ok:
+            _choice_give_log(
+                key, True,
+                f"双选一给与：{'/'.join(name for _icon, name in candidates)}"
+                f" → {info}")
+            return True
+        if not offers:
+            _choice_give_log(key, False, "双选一给与", f" → {info}")
+            return True
+        log(f"{TAG}双选一给与图标路径未命中：{info}，改逐格悬停复核", "INFO")
+    status, info = give_flow.pick_choice_by_grid(win, matchers, prefix=TAG)
+    if status == "given":
+        _choice_give_log(key, True, "双选一给与（逐格悬停）", f" → {info}")
+        return True
+    if status not in ("empty", "no_match"):
+        _choice_give_log(key, False, "双选一给与（逐格悬停）", f" → {info}")
+        return True
+    _choice_give_log(key, False, f"双选一给与：{info}")
+    _choice_craft_fallback(win, offers, target)
     return True
 
 
@@ -1441,12 +2201,19 @@ def _extra_dialog_handler(win, items, img_np):
     注入 battle 线程）。给与面板两种形态：旧面板（储物格列 + 给与按钮）
     走图标定位 → 悬停读名 → 给与，多选一文案按出现顺序逐件尝试；新
     「双选一」面板（「请从两种物品任选一种给予」，2026-11-27 实机）走
-    _choice_give_tick 点选物品 → 确定。类别型文案（「找到属性13的炼妖
+    _choice_give_tick 点选物品 → 确定；其中的等级类别候选（「11~14级
+    装备」，无法逐件登记模板）逐占用格悬停读提示框【等级】行判定区间，
+    物品格全空/等级都不符时先关面板再去庭院打造（用户 2026-11-28）。
+    类别型文案（「找到属性13的炼妖
     石」/「找到一个9-12属性的炼妖石」）按目录登记的同类候选逐储物格
-    批量定位，属性以提示框属性行复核后给与；等级类别型（「找到1级或
-    2级宝宝装备」）同链路复核提示框「等级：N级」行。未登记物品走全格
-    悬停兜底（慢路径，不常见）。给与面板不在场时交给答题处理（非对应
-    环零开销）。
+    批量定位，属性以提示框属性行复核后给与；「属性13的云罗帐」这类
+    属性+具体物品名的文案取全部同名条目——接受庭院打造任务道具（名称
+    自带「属性N的」前缀）或抗性行达标的普通同名炼妖石（+13 符合属性13
+    的要求，用户 2026-11-28）；等级类别型（「找到1级或2级宝宝装备」）
+    同链路复核提示框「等级：N级」行。未登记物品走全格
+    悬停兜底（慢路径，不常见）。给与面板不在场时先跟踪千古一题问答
+    会话（对话关闭而追踪文案未变时补点追踪链接，见 _quiz_session_tick），
+    再交给答题处理（非对应环零开销）。
     """
     global _LAST_GIVE_TRY
     if _capture_tick(win, items):
@@ -1457,6 +2224,9 @@ def _extra_dialog_handler(win, items, img_np):
     if give_flow.give_choice_panel_in_items(items):
         return _choice_give_tick(win, items, img_np)
     if not give_flow.give_panel_open(img_np):
+        # 千古一题会话跟踪先于答题处理：只记录/补点，不吞答题帧
+        if _quiz_session_tick(win, items, img_np):
+            return True
         return _quiz_tick(win, items, img_np)
     now = time.time()
     if now - _LAST_GIVE_TRY < GIVE_RETRY_INTERVAL:
@@ -1471,6 +2241,11 @@ def _extra_dialog_handler(win, items, img_np):
         log(f"{TAG}给与面板 NPC 不匹配：任务目标「{target}」/ 面板「{npc}」，"
             f"暂不给与", "WARN")
         return True
+    if _give_spec_suspect(text):
+        # 等级/属性区间丢分隔符（「9-12属性」→「912属性」）：按错区间会
+        # 给错/永远选不中，且会掉进未登记物品全格悬停白跑；本轮重试
+        log(f"{TAG}给与文案数值读取异常（{text[:40]}），本轮不给与", "WARN")
+        return True
     if target and npc:
         log(f"{TAG}给与面板 NPC 核对：任务「{target}」= 面板「{npc}」", "INFO")
     entry = item_catalog.find_by_name(phrase or text)
@@ -1478,6 +2253,7 @@ def _extra_dialog_handler(win, items, img_np):
     attr_range = parse_required_attr_range(text)
     level_range = parse_required_level_item(text)
     level_category = ""
+    named_attr_item = False
     if attr_range:
         attr_lo, attr_hi, attr_category = attr_range
         candidates = item_catalog.find_by_category_range(
@@ -1485,6 +2261,15 @@ def _extra_dialog_handler(win, items, img_np):
     elif attr_category:
         attr_lo = attr_hi = attr_value
         candidates = item_catalog.find_by_category(attr_category, attr_value)
+        if not candidates:
+            # 「属性13的云罗帐」：属性后的词不是类别而是具体物品名。任务
+            # 接受两种形态（用户 2026-11-28 实机确认）：庭院聚灵台打造的
+            # 任务道具（名称自带「属性13的」前缀、图标无角标、提示框无
+            # 抗性行）或普通同名炼妖石抗性行达标（+13 符合属性13 的要求）。
+            # 候选取全部同名条目，给与时按悬停名称/属性行复核
+            # （named_attr_item）
+            candidates = item_catalog.find_all_by_name(attr_category)
+            named_attr_item = bool(candidates)
     elif level_range:
         attr_lo, attr_hi, level_category = level_range
         candidates = item_catalog.find_by_category_range(
@@ -1506,9 +2291,14 @@ def _extra_dialog_handler(win, items, img_np):
             log(f"{TAG}给与面板：等级类别「{level_category}」{req}级 候选 "
                 f"{names} → {info}", "SYS" if ok else "WARN")
         else:
+            # 属性+具体物品名（「属性13的云罗帐」）接受两种形态：庭院打造
+            # 任务道具（名称自带「属性N的」前缀、无抗性行）或普通同名
+            # 炼妖石抗性行达标（+13 符合属性13 的要求，用户 2026-11-28）
             ok, info = give_flow.pick_and_give_attr(
-                win, pairs, attr_lo, attr_hi, prefix=TAG)
-            log(f"{TAG}给与面板：类别「{attr_category}」属性{req} 候选 "
+                win, pairs, attr_lo, attr_hi, prefix=TAG,
+                named_attr_item=named_attr_item)
+            kind = "物品" if named_attr_item else "类别"
+            log(f"{TAG}给与面板：{kind}「{attr_category}」属性{req} 候选 "
                 f"{names} → {info}", "SYS" if ok else "WARN")
         return True
     if not phrase and entry is None:
@@ -1567,6 +2357,11 @@ TASK_ACCEPT_OPTIONS = ("一切就交给我吧", "交给我吧",
                        # 「毛贼！休想逃！(130分以上即可通关)」「找你有其他
                        # 事情」「天下无贼，只是一个梦。」，点第一个进小游戏
                        "拿来让我试试",
+                       "认真擦拭古籍",
+                       # 整理货物（妙趣横生变体，2026-11-28 用户提供玩法）：
+                       # 入口选项「帮忙整理货物(达到5000即可)」→ 货物整理
+                       # 小游戏面板（实现待实机面板标定）
+                       "帮忙整理货物",
                        txwz.ENTRY_OPTION_TEXT)
 
 
@@ -1703,13 +2498,27 @@ def _dig_tick(win, items, img):
 # 重试条件（全部满足）：追踪文本仍含「无贼/遭贼骚扰」+ 上次对局已结束且
 # 间隔 >= TXWZ_RETRY_GAP + 无标准对话框（失败对话已关闭）+ 不在战斗。
 # 连续重试 3 次仍不推进升级一条 ERROR（用户规则：周期失败别每轮 WARN）。
-# 第二种类型（战斗型，2026-11-27 用户规则）：入口对话选项出现时给战斗
-# 线程注入大型爆竹计划（txwz.run_firecracker_battle）；战斗中本函数让位，
-# 战斗结束（watch_in_battle 翻转）后按上述同一重试链路重走追踪链接。
+# 两种类型按入口对话选项文案提前区分（用户 2026-11-28 规则）：
+# - 竞技场型选项带「(130分以上即可通关)」后缀 → 不注入爆竹计划；
+# - 战斗型为裸「毛贼！休想逃！」→ 选项出现时给战斗线程注入大型爆竹计划
+#   （txwz.run_firecracker_battle，必须在作战前注入）。
+# 入口选项是独立证据，不依赖追踪面板文本（面板在 NPC 剧情对话期间可能
+# 瞬断，2026-11-28 23:24 实机无计划开战、战斗线程点自动的教训）。
+# 战斗中本函数让位，战斗结束（watch_in_battle 翻转）后按上述同一重试
+# 链路重走追踪链接。
 TXWZ_RETRY_GAP = 2.0        # 对局结束 → 允许重走的最小间隔（秒，等对话框渲染）
 TXWZ_RETRY_INTERVAL = 4.0   # 重走追踪链接的重试退避（点击未生成对话时）
+# 追踪面板持续不可见多久后才清爆竹计划（秒）。2026-11-28 实机：入口选项
+# 点击后追踪面板可能瞬断（NPC 剧情/战斗过渡），旧逻辑单帧「追踪文本不含
+# 无贼」即清计划，把已注入的计划在开战前清掉，战斗退回常规调度（点自动）。
+# 只有面板持续不可见超过该时长才视为残留清理（防计划跨任务泄漏）。
+TXWZ_PLAN_STALE = 20.0
+# 追踪文本明确显示别的环后需持续多久才判本环结束（秒）：单帧 OCR 可能
+# 只读到标题框「[江湖历练任务]」而丢了「无贼/遭贼骚扰」内容行，瞬断即清
+# 同样会误清开战前的计划。正切环时延迟该时长清计划无副作用。
+TXWZ_RING_GONE_GRACE = 5.0
 _TXWZ_STATE = {"ended_at": 0.0, "retry_at": 0.0, "retries": 0,
-               "battle_seen": False}
+               "battle_seen": False, "entry_kind": None, "seen_at": 0.0}
 
 # 画符关窗重开（用户 2026-11-27 规则）：同一制符窗口画 1 次不通过 →
 # minigames/huafu.play 点窗口右上角 X 关闭（第三项返回待重走）→ 本模块
@@ -1852,12 +2661,20 @@ def _txwz_ring(text):
 
 
 def _txwz_tick(win, items, img_np, img):
-    """天下无贼处理：战斗型注入爆竹计划；竞技场型阻塞对局；失败重试。
+    """天下无贼处理：入口按选项文案分型；战斗型注入爆竹计划；竞技场型阻塞对局。
 
-    两种类型共用追踪文案与入口选项，进战斗后才能区分：入口对话选项
-    「毛贼！休想逃！」出现时先注入大型爆竹战斗计划（若本局是战斗型，
-    战斗线程进场即接管；竞技场型没有战斗，计划不会被使用）。战斗中
-    让位给战斗线程；战斗结束后任务未推进则按原链路重走追踪链接。
+    入口对话即可提前区分（用户 2026-11-28）：选项带「(130分以上即可
+    通关)」后缀=竞技场型（打盗贼，不注入）；裸「毛贼！休想逃！」=战斗型
+    （放爆竹，选项出现时注入大型爆竹战斗计划，战斗线程进场即接管）。
+    战斗中让位给战斗线程；战斗结束后任务未推进则按原链路重走追踪链接。
+
+    2026-11-28 实机教训：入口判定不得依赖追踪面板文本。NPC 剧情对话
+    期间追踪面板可能暂时不在场/OCR 读废（23:24:31 日志：面板文本残缺，
+    旧逻辑整段跳过分型与注入，裸选项被 follow 对话链直接点掉，战斗以
+    无计划开打、常规调度随即点自动按钮）。入口选项「毛贼！休想逃！」
+    仅本环出现，命中即可独立证明本环（txwz.entry_option_present）。
+    同理，追踪面板瞬断不得清掉已注入的爆竹计划（计划注入后紧跟开战），
+    只有面板明确渲染出别的环、或持续不可见超过 TXWZ_PLAN_STALE 才清。
 
     返回 True 仅在本帧真正执行了动作（对局或重走点击）时，其余帧一律
     False 交回 follow 正常链路——前往 NPC 的导航由 follow 点追踪绿字驱动，
@@ -1865,39 +2682,78 @@ def _txwz_tick(win, items, img_np, img):
     """
     text = _task_text_from_items(items)
     dlg_text = "".join(t for t, _r, s in (items or []) if s >= 0.55)
+    ring_active = _txwz_ring(text)
+    entry_visible = txwz.entry_option_present(dlg_text)
     # 战斗型：战斗线程已确认在战斗 → 爆竹计划接管，本模块不做竞技场/重试
     if battle_lib.watch_in_battle():
         _TXWZ_STATE["battle_seen"] = True
+        _TXWZ_STATE["seen_at"] = time.time()
         return False
     if _TXWZ_STATE.get("battle_seen"):
         # 战斗刚结束（胜负未知）：任务追踪未推进 → 走失败重试链路；若任务
-        # 已推进，下面 _txwz_ring 分支会复位状态并清除计划。
+        # 已推进，下面非本环分支会复位状态并清除计划。
         _TXWZ_STATE["battle_seen"] = False
-        if _txwz_ring(text):
+        if ring_active:
             _TXWZ_STATE["ended_at"] = time.time()
             log(f"{TAG}天下无贼战斗结束，任务未推进，准备重走追踪链接", "SYS")
-    if not _txwz_ring(text):
-        plan = battle_lib.battle_plan()
-        if plan and plan.get("kind") == "firecracker":
-            battle_lib.clear_battle_plan()
-            log(f"{TAG}天下无贼环结束，已清除大型爆竹战斗计划", "SYS")
-        _TXWZ_STATE.update(ended_at=0.0, retry_at=0.0, retries=0,
-                           battle_seen=False)
+    if not ring_active and not entry_visible:
+        # 非本环。清计划/复位措辞分三档：
+        # - 面板明确渲染出别的环（文本仍含批次标题「江湖历练任务」）且
+        #   已持续 TXWZ_RING_GONE_GRACE 秒（防单帧 OCR 只读到标题框、
+        #   丢「无贼/遭贼骚扰」内容行的瞬断误判）→ 本环结束，清计划+复位；
+        # - 面板持续不可见超过 TXWZ_PLAN_STALE 秒 → 兜底清计划，防残留；
+        # - 其余（NPC 剧情/战斗过渡的瞬断）不动——计划注入后紧跟开战，
+        #   瞬断即清会让战斗退回常规调度（2026-11-28 23:24 实机教训）。
+        since = time.time() - _TXWZ_STATE.get("seen_at", 0.0)
+        if TASK_TITLE in text and since >= TXWZ_RING_GONE_GRACE:
+            plan = battle_lib.battle_plan()
+            if plan and plan.get("kind") == "firecracker":
+                battle_lib.clear_battle_plan()
+                log(f"{TAG}天下无贼环结束，已清除大型爆竹战斗计划", "SYS")
+            _TXWZ_STATE.update(ended_at=0.0, retry_at=0.0, retries=0,
+                               battle_seen=False, entry_kind=None, seen_at=0.0)
+        elif since >= TXWZ_PLAN_STALE:
+            plan = battle_lib.battle_plan()
+            if plan and plan.get("kind") == "firecracker":
+                battle_lib.clear_battle_plan()
+                log(f"{TAG}天下无贼环追踪持续不可见，已清除大型爆竹战斗计划",
+                    "WARN")
+            _TXWZ_STATE["seen_at"] = time.time()
         return False
-    # 战斗型入口：入口选项在场时注入爆竹计划（两种类型共用选项；竞技场
-    # 型不会触发战斗，计划随即随环结束清除）。必须在作战前注入——战斗
-    # 线程进场确认后立即读计划，进战斗再注入会晚一步。
-    if norm_text(txwz.ENTRY_OPTION_TEXT) in norm_text(dlg_text):
-        plan = battle_lib.battle_plan()
-        if not plan or plan.get("kind") != "firecracker":
-            battle_lib.set_battle_plan(
-                {"kind": "firecracker",
-                 "handler": txwz.run_firecracker_battle})
-            log(f"{TAG}天下无贼：已注入大型爆竹战斗计划（战斗型入口）", "SYS")
+    _TXWZ_STATE["seen_at"] = time.time()
+    # 入口对话提前区分类型（用户 2026-11-28 规则）：竞技场型选项带
+    # 「(130分以上即可通关)」后缀，战斗型是裸「毛贼！休想逃！」。
+    # - 战斗型：必须在作战前注入爆竹计划——战斗线程进场确认后立即读
+    #   计划，进战斗再注入会晚一步；
+    # - 竞技场型：不注入，并清掉上一轮可能残留的爆竹计划。
+    if entry_visible:
+        kind = txwz.classify_entry(dlg_text)
+        if kind != _TXWZ_STATE.get("entry_kind"):
+            _TXWZ_STATE["entry_kind"] = kind
+            log(f"{TAG}天下无贼：入口对话判定为"
+                f"{'竞技场型（打盗贼，选项带130分后缀）' if kind == 'arena' else '战斗型（放爆竹，裸选项）'}",
+                "SYS")
+        if kind == "battle":
+            plan = battle_lib.battle_plan()
+            if not plan or plan.get("kind") != "firecracker":
+                battle_lib.set_battle_plan(
+                    {"kind": "firecracker",
+                     "handler": txwz.run_firecracker_battle})
+                log(f"{TAG}天下无贼：已注入大型爆竹战斗计划（战斗型入口）",
+                    "SYS")
+        else:
+            plan = battle_lib.battle_plan()
+            if plan and plan.get("kind") == "firecracker":
+                battle_lib.clear_battle_plan()
+                log(f"{TAG}天下无贼：竞技场型入口，已清除残留爆竹计划",
+                    "SYS")
+    if not ring_active:
+        # 面板缺席/瞬断：仅凭入口选项注入计划，本轮不做规则面板/重试判定
+        return False
     # 规则面板（拿起大锤…）或竞技场（分数/倒计时）：开始小游戏。
     # 「拿起大锤」是天下无贼独有文案；竞技场判据要求本环 + 顶部计分条。
     if "拿起大锤" in dlg_text \
-            or (_txwz_ring(text) and "倒计时" in dlg_text and "分数" in dlg_text):
+            or ("倒计时" in dlg_text and "分数" in dlg_text):
         ok, info = txwz.play(win, prefix=TAG)
         log(f"{TAG}天下无贼：{info}", "SYS" if ok else "WARN")
         if ok:
@@ -1926,14 +2782,25 @@ def _txwz_tick(win, items, img_np, img):
 
 
 def _wait_handler(win, items, img_np, img):
-    """follow 注入：开锁/天下无贼/画符/拼图小游戏；挖宝环到达后用锄头。"""
+    """follow 注入：小游戏/挖宝/环数刷新；残留任务栏补关。"""
     if img is None:
         return False
+    if _ring_panel_cleanup_tick(win):
+        return True  # 残留面板已处理：本帧 OCR 已过期
     if _txwz_tick(win, items, img_np, img):
         return True
     bgr = game_map.bgr_frame(img)
     # 四锁四色钥匙开锁（妙趣横生变体，2026-11-27 实机）：面板在场即接管
     if _jiesuo_tick(win, bgr, items, img):
+        return True
+    # 擦拭古籍（妙趣横生变体，2026-11-28 实机）：面板在场即接管——
+    # 规则面板「开始」点击、黑点记忆、逐点两下擦净都在小游戏模块闭环。
+    # 锚点未命中时以「开始」按钮兜底入口（规则面板换皮/漂移的保险，
+    # 2026-11-28 锚点含背景行导致入口漏检的教训）。
+    if chenai_mini.is_ready(bgr) or chenai_mini.is_rule_panel(bgr):
+        log(f"{TAG}检测到「擦拭古籍」小游戏面板，开始记忆/擦净灰尘", "SYS")
+        ok, info = chenai_mini.play(win, first_img=img, prefix=TAG)
+        log(f"{TAG}擦拭古籍：{info}", "SYS" if ok else "WARN")
         return True
     # 画符（灵心巧手：蝴蝶妹妹「制符」窗口，2026-11-27 实机）
     if huafu_mini.is_ready(bgr):
@@ -1967,7 +2834,11 @@ def _wait_handler(win, items, img_np, img):
         ok, info = jigsaw.play(win, prefix=TAG)
         log(f"{TAG}拼图处理：{info}", "SYS" if ok else "WARN")
         return True
-    return _dig_tick(win, items, img)
+    if _dig_tick(win, items, img):
+        return True
+    # 运行中限频刷新当前环数（用户 2026-11-28 指定任务栏路径）：
+    # 放在挖宝动作之后，挖宝右键帧优先，不抢动作。
+    return _ring_refresh_tick(win, items, img)
 
 
 def verify_claim_flow(win):

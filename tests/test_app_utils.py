@@ -131,14 +131,17 @@ def test_human_click_silent_mode_delegates(monkeypatch):
     monkeypatch.setattr(app_utils, "_SILENT_CLICK", True)
     calls = []
     monkeypatch.setattr("src.device.silent_click.send_silent_click",
-                        lambda w, x=None, y=None, button="primary":
-                        calls.append((w, x, y, button)))
+                        lambda w, x=None, y=None, button="primary", park=True:
+                        calls.append((w, x, y, button, park)))
     fake_mouse = _FakeMouse()
     monkeypatch.setattr(app_utils, "Mouse", fake_mouse)
     win = _FakeWin()
     app_utils.human_click(win, 100, 200)
     app_utils.human_click(win, 50, 60, button="secondary")
-    assert calls == [(win, 100, 200, "primary"), (win, 50, 60, "secondary")]
+    app_utils.human_click(win, 70, 80, park=False)  # 成串连点不移开光标
+    assert calls == [(win, 100, 200, "primary", True),
+                     (win, 50, 60, "secondary", True),
+                     (win, 70, 80, "primary", False)]
     assert fake_mouse.calls == []  # 物理鼠标零操作
 
 
@@ -168,7 +171,8 @@ def test_precise_click_silent_mode_repeats(monkeypatch):
     monkeypatch.setattr(app_utils, "_SILENT_CLICK", True)
     calls = []
     monkeypatch.setattr("src.device.silent_click.send_silent_click",
-                        lambda w, x=None, y=None, button="primary": calls.append((x, y)))
+                        lambda w, x=None, y=None, button="primary", park=True:
+                        calls.append((x, y)))
     monkeypatch.setattr(app_utils, "Mouse", _FakeMouse())
     app_utils.precise_click(_FakeWin(), 10, 20, times=2, interval=0)
     assert calls == [(10, 20), (10, 20)]
@@ -457,7 +461,8 @@ def test_silent_click_warns_on_delivery_failure(monkeypatch):
     """
     logs = []
     monkeypatch.setattr("src.device.silent_click.send_silent_click",
-                        lambda w, x=None, y=None, button="primary": None)
+                        lambda w, x=None, y=None, button="primary", park=True:
+                        None)
     monkeypatch.setattr(app_utils, "log",
                         lambda msg, level="INFO": logs.append((level, msg)))
     assert app_utils._silent_click(_FakeWin(), 1, 2) is None

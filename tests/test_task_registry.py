@@ -431,3 +431,15 @@ def test_wuhuan_alone_runs_directly_with_cooldown(monkeypatch):
     runs = _runs(monkeypatch, state, ["五环"],
                  lambda mode, calls: f"{mode} 完成")
     assert runs == ["五环"]
+
+
+def test_daily_count_bypassed_for_300ring(monkeypatch):
+    """300环次数=完整链数，旧「段数」进度不得在 run_loop 迁移前提前跳过。
+
+    用户 2026-11-28：旧版按追踪消失计段（当天 1 段），设置 1 次时
+    再次启动被 1/1 直接跳过；新口径由 run_loop 读任务栏环数后判断。
+    """
+    monkeypatch.setattr(registry, "load_task_counts", lambda: {"300环": 1})
+    monkeypatch.setattr(registry.app_utils, "task_progress_done",
+                        lambda win, mode: 1)
+    assert registry._daily_count_reached(object(), "300环") is None

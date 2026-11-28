@@ -25,8 +25,10 @@
 - threshold：模板专用匹配阈值（0=用调用方默认阈值）。模板未裁剪、带
   左上角数量角标的物品（摄妖香/珍兽丹）数量字每次渲染都可能不同，分数
   会掉到默认阈值以下，按用户要求用同款宽松阈值 0.69；误命中由悬停
-  物品名 OCR 复核兜底。按图标文件名取用见 threshold_for_icon（背包
-  find_item_in_bag 与给与面板匹配自动采用）。
+  物品名 OCR 复核兜底。属性角标模板（+9）与无角标原图（属性13 打造款，
+  同忆梦符款）交叉实测约 0.88（云罗帐 0.8），给与默认 0.85 余量偏小。
+  按图标文件名取用见 threshold_for_icon（背包 find_item_in_bag 与给与
+  面板匹配自动采用）。
 """
 from dataclasses import dataclass
 
@@ -51,7 +53,7 @@ class ItemDef:
     aliases: tuple = ()     # 任务文案 OCR 变体（如「天外石」= 天外飞石）
     threshold: float = 0.0  # 模板专用匹配阈值（0=调用方默认；数量角标模板放宽）
     craftable: bool = False  # 可在庭院聚灵台用灵气打造（300环给与环缺物时
-                             # 先去打造；触发判定见 sanbaihuan）
+                             # 先查背包、没有才去打造；枚举见 craftable_items）
 
 
 ITEMS = {
@@ -152,47 +154,66 @@ ITEMS = {
     # 炼妖石是类别，背包里任意一件属性13的炼妖石都可交；模板自带「+13」
     # 角标，命中即属性达标（实机悬停核对：辟邪珠 抗鬼火+13.0%、烈焰砂
     # 抗火+13.0%）。
+    # 炼妖石还有第二种形态（用户 2026-11-28 实机截图）：庭院聚灵台打造
+    # 的任务道具「属性13的<石名>」——图标是无角标原图、名称自带「属性13
+    # 的」前缀、提示框「任务道具」无独立抗性行；与普通款（名称仅石名、
+    # 提示框有抗性行）是两件不同物品，但两种都可交——普通款属性行达标
+    # （+13 符合属性13 的要求，用户当日确认），+8/+9 不符不能递。
+    # 用户规则：其余炼妖石若任务需要属性13的也默认加入庭院打造
+    # （craftable + 阈值 0.8：角标模板匹配无角标原图实测约 0.88，给与
+    # 默认 0.85 余量偏小，误命中由悬停属性行/名称前缀复核兜底）。
     "pixiezhu": ItemDef(
         "pixiezhu", "辟邪珠", "item_pixiezhu.png", BAG,
-        "300环给与-炼妖石（属性13，用户 2026-11-27 提供 48x46）",
-        category="炼妖石", attr_value=13),
+        "300环给与-炼妖石（属性13，用户 2026-11-27 提供 48x46）；"
+        "属性13的辟邪珠（聚灵台打造任务道具）默认庭院打造",
+        category="炼妖石", attr_value=13, craftable=True, threshold=0.8),
     "lieyansha": ItemDef(
         "lieyansha", "烈焰砂", "item_lieyansha.png", BAG,
-        "300环给与-炼妖石（属性13，用户 2026-11-27 提供 47x47）",
-        category="炼妖石", attr_value=13),
+        "300环给与-炼妖石（属性13，用户 2026-11-27 提供 47x47）；"
+        "属性13的烈焰砂（聚灵台打造任务道具）默认庭院打造",
+        category="炼妖石", attr_value=13, craftable=True, threshold=0.8),
     # 300环「找到9-12属性的炼妖石」区间型给与（用户 2026-11-27 提供模板，
     # 实机悬停逐一核对均为炼妖石 +9.0%）。区间 9-12 内任一件都可交；
     # 属性值以图标角标+悬停属性行双重确认（背包里同款 +8 与 +9 图标
     # 模板互相命中，只靠模板/名称会递错属性）。
     "canghaizhu": ItemDef(
         "canghaizhu", "沧海珠", "item_canghaizhu.png", BAG,
-        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x47，抗水+9.0%）",
-        category="炼妖石", attr_value=9),
+        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x47，抗水+9.0%）；"
+        "属性13的沧海珠（聚灵台打造任务道具）默认庭院打造",
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.8),
     "lantianyu": ItemDef(
         "lantianyu", "蓝田玉", "item_lantianyu.png", BAG,
-        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x48，抗雷+9.0%）",
-        category="炼妖石", attr_value=9),
+        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x48，抗雷+9.0%）；"
+        "属性13的蓝田玉（聚灵台打造任务道具）默认庭院打造",
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.8),
     "lingxijiao": ItemDef(
         "lingxijiao", "灵犀角", "item_lingxijiao.png", BAG,
-        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x47，抗混乱+9.0%）",
-        category="炼妖石", attr_value=9),
+        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x47，抗混乱+9.0%）；"
+        "属性13的灵犀角（聚灵台打造任务道具）默认庭院打造",
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.8),
     "xiaohanding": ItemDef(
         "xiaohanding", "霄汉鼎", "item_xiaohanding.png", BAG,
-        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x46，抗风+9.0%）",
-        category="炼妖石", attr_value=9),
+        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x46，抗风+9.0%）；"
+        "属性13的霄汉鼎（聚灵台打造任务道具）默认庭院打造",
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.8),
     "yimengfu9": ItemDef(
         "yimengfu9", "忆梦符", "item_yimengfu9.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x47，抗遗忘+9.0%）",
         category="炼妖石", attr_value=9),
     "yunluozhang": ItemDef(
         "yunluozhang", "云罗帐", "item_yunluozhang.png", BAG,
-        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x48，抗封印+9.0%）",
-        category="炼妖石", attr_value=9),
+        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x48，抗封印+9.0%）；"
+        "2026-11-28 用户：属性13的云罗帐默认也配置庭院打造（craftable）。"
+        "属性13 款是聚灵台打造的无角标原图（同忆梦符款），+9 角标模板与"
+        "原图交叉实测约 0.88，给与默认 0.85 余量偏小 → 阈值 0.8，误命中由"
+        "悬停属性行/名称前缀复核兜底",
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.8),
     "wudipao": ItemDef(
         "wudipao", "武帝袍", "item_wudipao.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供；实机 可乐可口 "
-        "背包帧取 48x48 模板，角标+9）",
-        category="炼妖石", attr_value=9),
+        "背包帧取 48x48 模板，角标+9）；"
+        "属性13的武帝袍（聚灵台打造任务道具）默认庭院打造",
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.8),
     # 300环「找到1级或2级宝宝装备」等级类别型给与（用户 2026-11-27 提供
     # 庄子/粗布衣/木筝三个模板；实机 23:45 悬停提示框复核三件均
     # 「等级：1级」，任务要求 1 级或 2 级，任一候选可交）。attr_value
@@ -217,6 +238,9 @@ ITEMS = {
     "xingmengshi": ItemDef(
         "xingmengshi", "星梦石", "item_xingmengshi.png", BAG,
         "用户 2026-11-27 提供（45x43）"),
+    "shenzhishi": ItemDef(
+        "shenzhishi", "神之石", "item_shenzhishi.png", BAG,
+        "用户 2026-11-28 提供（47x47，无数量角标）"),
     # ---- 背包-任务储物格 ----
     "huanfengfu": ItemDef(
         "huanfengfu", "唤风符", "mingwang_huanfengfu.png", TASK_BOX,
@@ -283,6 +307,23 @@ def storage(key):
     return item(key).storage
 
 
+def _match_entries(entries, text):
+    """在 entries 中按名称/别名子串匹配文本，返回命中最长名称的条目。
+
+    多个命中取命中的名称/别名最长的（更具体），等长取登记顺序在前者。
+    """
+    text = text or ""
+    hits = []
+    for entry in entries:
+        names = [entry.name] + [a for a in entry.aliases if a]
+        matched = [n for n in names if n and n in text]
+        if matched:
+            hits.append((max(len(n) for n in matched), entry))
+    if not hits:
+        return None
+    return max(hits, key=lambda h: h[0])[1]
+
+
 def find_by_name(text):
     """在文本中查找已登记物品名称/别名，返回 ItemDef 或 None。
 
@@ -291,16 +332,21 @@ def find_by_name(text):
     时取命中的名称/别名最长的（更具体）。aliases 覆盖 OCR 变体
     （如「天外飞石」被识别成「天外石」，2026-11-27 实机）。
     """
-    text = text or ""
-    hits = []
-    for entry in ITEMS.values():
-        names = [entry.name] + [a for a in entry.aliases if a]
-        matched = [n for n in names if n and n in text]
-        if matched:
-            hits.append((max(len(n) for n in matched), entry))
-    if not hits:
-        return None
-    return max(hits, key=lambda h: h[0])[1]
+    return _match_entries(ITEMS.values(), text)
+
+
+def find_all_by_name(name):
+    """按游戏内名称取全部登记条目（名称或别名与 name 完全相等的条目）。
+
+    属性类给与「属性13的云罗帐」中「属性N的」后面其实是具体物品名：
+    同名物品可能有多个属性款（图标角标 +8/+9/+13，模板互相弱命中），
+    给与候选取全部同名条目的图标定位，属性由悬停提示框属性行复核。
+    """
+    name = (name or "").strip()
+    if not name:
+        return []
+    return [entry for entry in ITEMS.values()
+            if entry.name == name or name in (entry.aliases or ())]
 
 
 def find_by_category(category, attr_value=None):
@@ -331,3 +377,34 @@ def find_by_category_range(category, low, high):
     low, high = int(low), int(high)
     return [entry for entry in ITEMS.values()
             if entry.category == category and low <= entry.attr_value <= high]
+
+
+# ---- 庭院聚灵台可打造物品（300环给与环缺物时打造） ----
+# 用户 2026-11-27 实机：给与环需要可在聚灵台打造的物品时先去庭院打造。
+# 2026-11-28 用户补充：背包里已有该物品就不需要打造，接到这类任务先查
+# 背包，没有才打造。可打造物品的单一来源是本表的 craftable 标记——
+# craftable_items() 是全部可打造物品的枚举（key 稳定，后续按物品做
+# 自动打造开关时以 key 作为开关键、在 sanbaihuan._is_courtyard_craftable
+# 处叠加开关判定即可）。灵宝类装备都在聚灵台打造，未登记物品按
+# CRAFT_NAME_PREFIX 前缀兜底（无图标模板，只能直接打造、无法背包预检）。
+CRAFT_NAME_PREFIX = "灵宝"
+
+
+def craftable_items():
+    """枚举可在庭院聚灵台打造的已登记物品（ItemDef 列表，登记顺序）。"""
+    return [entry for entry in ITEMS.values() if entry.craftable]
+
+
+def find_craftable(text):
+    """在文本中查找已登记的可打造物品（名称/别名），无则 None。
+
+    只匹配 craftable 条目，避免同名不同款的非可打造物品抢命中。
+    「属性13的忆梦符」等带属性前缀的文案按子串匹配仍能命中「忆梦符」。
+    """
+    return _match_entries([e for e in ITEMS.values() if e.craftable], text)
+
+
+def is_craftable(name):
+    """物品名是否可在庭院聚灵台打造：目录枚举优先，灵宝前缀兜底。"""
+    return find_craftable(name) is not None \
+        or (name or "").startswith(CRAFT_NAME_PREFIX)

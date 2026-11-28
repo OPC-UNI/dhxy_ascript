@@ -163,6 +163,44 @@ def test_wait_handler_restart_resumes_tracking(monkeypatch):
     assert len(tracks) == 1
 
 
+def test_play_activates_only_in_physical_mode(monkeypatch):
+    """静默模式运笔走窗口消息，禁止激活抢前台；物理鼠标模式才激活
+    （用户 2026-11-28 反馈画符每次把窗口拉到前台）。"""
+    frame = Image.fromarray(_blank_frame())
+
+    class _Win:
+        def __init__(self):
+            self.activations = 0
+
+        def capture(self, force_activate=False):
+            assert force_activate is False
+            return frame
+
+        def is_active(self):
+            return False
+
+        def activate(self):
+            self.activations += 1
+            return True
+
+    monkeypatch.setattr(huafu, "_locate", lambda img: (593, 624))
+    monkeypatch.setattr(huafu, "_recipe_strokes",
+                        lambda *a: ([[(600, 300), (620, 320)]], "t", 1.0))
+    monkeypatch.setattr(huafu, "_wait_window_gone", lambda win, t: True)
+    monkeypatch.setattr(huafu.app_utils, "drag_path", lambda *a, **k: None)
+    monkeypatch.setattr(huafu.app_utils, "human_click", lambda *a, **k: None)
+
+    monkeypatch.setattr(huafu.app_utils, "silent_mode_on", lambda: True)
+    win = _Win()
+    assert huafu.play(win)[0]
+    assert win.activations == 0, "静默模式不得激活窗口"
+
+    monkeypatch.setattr(huafu.app_utils, "silent_mode_on", lambda: False)
+    win = _Win()
+    assert huafu.play(win)[0]
+    assert win.activations == 1, "物理鼠标模式必须先激活"
+
+
 def test_locate_falls_back_to_full_frame_outside_band(monkeypatch):
     """窗口被拖到带区外：限频全帧兜底仍能定位（用户可拖动窗口）。"""
     tpl = Image.open(R.img(huafu.ANCHOR_ICON)).convert("RGB")

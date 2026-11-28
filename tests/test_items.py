@@ -23,6 +23,7 @@ def test_item_catalog_entries_valid_and_templates_exist():
         assert key in items.ITEMS
     assert "lingbaozhutianyin" in items.ITEMS  # 用户 2026-11-28 新增（灵宝诸天印）
     assert "sanjipeishihezi" in items.ITEMS    # 用户 2026-11-28 新增（三级配饰盒子）
+    assert "shenzhishi" in items.ITEMS         # 用户 2026-11-28 新增（神之石）
     assert "zhenshoudan" in items.ITEMS        # 用户 2026-11-27 新增（含数量角标）
     # 用户 2026-11-27 新增（300环等级类别给与：1级或2级宝宝装备）
     for key in ("zhuangzi", "cubuyi", "muzheng"):
@@ -65,6 +66,18 @@ def test_find_by_name_accepts_ocr_alias():
     assert items.find_by_name("完全不存在的物品") is None
 
 
+def test_find_all_by_name_returns_every_same_name_entry():
+    """「属性13的云罗帐」按同名取全部条目：同名不同属性各有图标模板。
+
+    现只有云罗帐一条；忆梦符 +13/+9 两个款（给与候选都要参与定位）。
+    """
+    assert [e.key for e in items.find_all_by_name("云罗帐")] == ["yunluozhang"]
+    assert {e.key for e in items.find_all_by_name("忆梦符")} == {
+        "yimengfu", "yimengfu9"}
+    assert items.find_all_by_name("炼妖石") == []   # 类别名不是物品名
+    assert items.find_all_by_name("") == []
+
+
 def test_find_by_category_gathers_any_candidates():
     """「属性13的炼妖石」类别型给与：按类别+属性值收集候选，任一可交。"""
     hits = items.find_by_category("炼妖石", 13)
@@ -82,6 +95,33 @@ def test_find_by_category_range_includes_bounds():
         "pixiezhu", "lieyansha"}
     assert items.find_by_category_range("炼妖石", 10, 12) == []
     assert items.find_by_category_range("", 9, 12) == []
+
+
+def test_craftable_items_enumerated():
+    """庭院可打造物品枚举：与 craftable 标记一致，供后续按物品开关控制。
+
+    用户 2026-11-28：给与环接到可打造物品先查背包、缺物才打造；可打造
+    物品必须有稳定的 key（后续自动打造开关按 key 存取）。
+    """
+    keys = [e.key for e in items.craftable_items()]
+    assert keys == ["yimengfu", "lingbaotianweiyin", "lingbaozhutianyin",
+                    "pixiezhu", "lieyansha", "canghaizhu", "lantianyu",
+                    "lingxijiao", "xiaohanding", "yunluozhang", "wudipao"]
+    assert all(e.icon for e in items.craftable_items())
+    # 名称/别名命中可打造条目；非可打造物品与灵宝前缀分别处理
+    assert items.find_craftable("找到一个灵宝天威印").key == "lingbaotianweiyin"
+    assert items.find_craftable("属性13的忆梦符").key == "yimengfu"
+    # 用户 2026-11-28：属性13的云罗帐默认也配置庭院打造；其余炼妖石同理
+    assert items.find_craftable("属性13的云罗帐").key == "yunluozhang"
+    assert items.find_craftable("属性13的武帝袍").key == "wudipao"
+    assert items.find_craftable("属性13的辟邪珠").key == "pixiezhu"
+    assert items.find_craftable("天外飞石") is None
+    assert items.is_craftable("灵宝天威印")
+    assert items.is_craftable("灵宝某某印")        # 未登记灵宝物品按前缀兜底
+    assert items.is_craftable("属性13的云罗帐")
+    assert items.is_craftable("属性13的沧海珠")
+    assert not items.is_craftable("炼妖石")        # 类别名不是具体物品
+    assert not items.is_craftable("天外飞石")
 
 
 def test_baby_equipment_level_category_candidates():

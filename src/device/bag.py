@@ -281,11 +281,16 @@ def open_task_box(win, prefix=""):
     return False, "背包中未找到任务储物格按钮"
 
 
-def find_item_with_slots(win, icon_name, label, threshold=0.8):
+def find_item_with_slots(win, icon_name, label, threshold=0.8, accept=None):
     """在背包中查找指定物品，未找到时切换储物格再找。
 
     threshold：匹配阈值（默认 0.8；物品目录登记了专用阈值的模板由
-    find_item_in_bag 自动采用，如摄妖香/珍兽丹 0.69）。流程：
+    find_item_in_bag 自动采用，如摄妖香/珍兽丹 0.69）。
+    accept：图标命中后的附加复核回调 (MatchResult) → bool（如悬停提示框
+    属性行复核）；不通过视为未命中，继续在同一格其余命中与后续储物格中
+    找——同类不同属性（+8/+9/+13）图标模板会互相命中（2026-11-27 实机），
+    只凭图标会把属性不符的物品当成已有。平台通用的能力，None 保持原行为。
+    流程：
     1. 直接检测（命中即返回）
     2. 未命中：低阈值诊断匹配度并记日志（区分"没检测到"与"匹配度不足"），
        等待 0.5s 复检一次——背包刚打开时物品图标可能尚未渲染完
@@ -295,9 +300,16 @@ def find_item_with_slots(win, icon_name, label, threshold=0.8):
        的面板（背包或给与面板，见 slot_panel_on_frame）仍在前台
     返回 (MatchResult 或 None, 过程描述)。
     """
-    items = find_item_in_bag(win, icon_name, threshold=threshold)
-    if items:
-        return items[0], "直接检测到"
+    def _pick(items):
+        """返回首个通过附加复核的命中（accept=None 即首个命中）。"""
+        for r in items or ():
+            if accept is None or accept(r):
+                return r
+        return None
+
+    hit = _pick(find_item_in_bag(win, icon_name, threshold=threshold))
+    if hit is not None:
+        return hit, "直接检测到"
 
     # 诊断：低阈值再查，看当前储物格上是否只是匹配度不足（日志可见，便于排查）
     # 并记下最优匹配位置——区分「图标在真实位置但渲染分数低」与
@@ -309,9 +321,9 @@ def find_item_with_slots(win, icon_name, label, threshold=0.8):
     log(f"[背包] {label}直接检测未命中（低阈值最优匹配度 {best:.2f}{loc}），"
         f"等待 0.5s 复检", "INFO")
     time.sleep(0.5)
-    items = find_item_in_bag(win, icon_name, threshold=threshold)
-    if items:
-        return items[0], "复检检测到"
+    hit = _pick(find_item_in_bag(win, icon_name, threshold=threshold))
+    if hit is not None:
+        return hit, "复检检测到"
 
     base = find_box_one_close(win)
     if base is None:
@@ -332,9 +344,9 @@ def find_item_with_slots(win, icon_name, label, threshold=0.8):
             f"（box_one_close 下方 {offset}px）", "INFO")
         human_click(win, base.x, y)
         time.sleep(0.1)  # 等待储物格界面切换
-        items = find_item_in_bag(win, icon_name, threshold=threshold)
-        if items:
-            return items[0], f"切换储物格 {i + 1} 后检测到"
+        hit = _pick(find_item_in_bag(win, icon_name, threshold=threshold))
+        if hit is not None:
+            return hit, f"切换储物格 {i + 1} 后检测到"
     return None, f"切换 {len(SLOT_OFFSETS)} 个储物格后仍未检测到{label}"
 
 

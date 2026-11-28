@@ -1,0 +1,102 @@
+---
+name: huafu-rune-register
+description: 300环画符/庭院制符小游戏的符文配方入库。实机确认「完成」按钮绿框亮起（=画对）后，用成功帧与本次成功运笔点列生成符文掩码模板（res/img/huafu_rune_<id>.png，3 通道），并追加/更新 res/huafu_runes.json 配方（左纸墨迹掩码 IoU 识别 + 固定画法回放）。当用户说「新符文画成功了，存下来」「给这张符文建掩码模板」「加入符文配方库」「这张符文验证完了」时使用。
+---
+
+# 符文配方入库（画符）
+
+把**实机验证成功**的一张符文固化成配方：左纸墨迹掩码（识别用）+
+本次运笔点列（回放用）。之后同一符文再次出现时，`huafu.play()` 先按
+掩码命中配方（同符文逐像素一致，实测 IoU=1.000，换符纸背景也命中），
+直接按已验证画法回放，不再走骨架推断。
+
+## 铁律
+
+- **验证期不要点「完成」**（用户 2026-11-28 规则）：成功信号是「完成」
+  按钮边框由灰变绿（70x38 ROI 绿色像素 0→363，阈值 ≥150）。生产代码
+  才点完成；探针/入库阶段只画不点。
+- 只用项目自身窗口通道（`src.device.game.find_main_window` +
+  `win.capture(force_activate=False)` + 静默拖拽）；严禁 windows-mcp /
+  桌面级键鼠（CLAUDE.md 禁用）。
+- 入库的运笔必须来自**同一窗口状态的成功帧**：窗口拖动/重开会让锚点
+  变化，脚本按帧内锚点换算坐标，跨帧混用会错位。
+
+## 前提
+
+1. 制符窗口在场（「重画」按钮锚点可命中）。
+2. 这张符文已经画对：**完成按钮绿框亮起**。
+3. 手上有成功帧 PNG + 试画脚本保存的 winner JSON：
+   ```json
+   {"candidate": "single", "strokes": [[[x, y], ...], ...]}
+   ```
+   `strokes` 是**左侧模板空间的全帧坐标**（试画脚本绘制时统一
+   `+huafu.RIGHT_PAPER_DX` 移到右纸）。没有 winner JSON（纯手动画的）
+   无法还原笔顺，需回到试画流程重新画一次并记录。
+
+## 步骤
+
+```bash
+cd <仓库根>
+
+# 1) 预演（只校验，不写盘）：确认窗口定位、绿框、笔画解析都正常
+python .claude/skills/huafu-rune-register/scripts/register_rune.py \
+    --frame /tmp/zfN_success_X.png --winner /tmp/zfN_winner.json --dry-run
+
+# 2) 正式入库：写掩码模板 + 配方 JSON + 自检（IoU 必须 ≈1.0）
+python .claude/skills/huafu-rune-register/scripts/register_rune.py \
+    --frame /tmp/zfN_success_X.png --winner /tmp/zfN_winner.json \
+    --note "2026-XX-XX 制符实机：<画法一句话>；完成按钮绿框亮起（未点完成）"
+
+# 3) 相关测试（掩码模板命名/引用/公式库 JSON 扫描）
+python -m pytest tests/test_huafu.py tests/test_res_templates.py -q
+```
+
+脚本做的事：
+- 用 `huafu._locate` 找「重画」锚点 → 裁左侧符纸 → 墨迹掩码；
+- 计算 `id = md5(mask)[:8]`，掩码存 `res/img/huafu_rune_<id>.png`
+  （**必须 3 通道**：灰度 PNG 在 SDK 1.3.29+ 的 IMREAD_UNCHANGED 下崩溃）；
+- winner strokes 减去锚点得到配方坐标（左侧模板空间），抽稀后写入
+  `res/huafu_runes.json`（同 id 覆盖，不同符文各一条、互不影响）；
+- 用写好的库重新匹配该帧，自检必须命中新 id 且 IoU≈1.0；
+- 绿框未亮默认拒绝（`--force` 可绕过，确认画对但截图时机特殊时用）。
+
+## 数据格式（res/huafu_runes.json）
+
+```json
+{
+  "version": 1,
+  "note": "画符符文配方库。mask=左侧符纸 inset 区域墨迹掩码(0/255)，按「重画」锚点裁取同尺寸(135x325)；strokes=相对锚点的左侧模板空间点列，播放时 +RIGHT_PAPER_DX 移到右纸。",
+  "runes": [
+    {"id": "32ba6a4a", "mask": "huafu_rune_32ba6a4a.png",
+     "strokes": [[[...], ...]], "verified": "实机验证说明"}
+  ]
+}
+```
+
+- 掩码尺寸固定 135×325（`PAPER_INSET_X/Y` 内缩后的左纸区域）；
+- 命中判据 `RUNE_MATCH_THRESHOLD=0.85`（同符文 1.000，不同符文实测
+  ≤0.37，区分度足够）；
+- 新增掩码不需要改模板引用测试：`tests/test_res_templates.py` 会扫描
+  `res/*.json` 里的文件名 token。
+
+## 文档同步（用户约定）
+
+- `src/minigames/huafu.py` 模块 docstring 的「实机画法清单」追加该符文
+  一笔（id + 笔数 + 画法要点/踩坑）；
+- `README.md` 功能列表里的配方库数量与描述同步。
+
+## 实测坑位
+
+- **重笔画、轻外形**（用户 2026-11-28，最重要）：判定看**自然笔顺/笔画**，
+  不是把模板外形描出来。不要为了贴合骨架把笔画拧歪——骨架照描会把
+  连笔写成带环的怪形（实机不过）；按自然书写拆分（如实机「天」+「2」
+  字形 = 横、横、撇、捺、一个2，五笔）一次通过。
+- **自交环字形**（如 32ba6a4a）：骨架是「环弧 + 10px 缺口」，普通最长
+  路径只走半圈；配方必须记录「绕环一圈→经缺口回主干」的完整一笔。
+- **闭环字形**（如 1ac0c63f）：环可能是独立一笔且最后画；拆成撇+竖
+  等多笔的组合实机不过。
+- **笔宽由速度决定**（用户 2026-11-28：画快线细、画慢线粗）：配方只
+  存路径不存速度；遇到对笔宽敏感的符文，需要在条目里加速度参数并在
+  `play()` 里读取（当前未实现，先记录需求）。
+- 符文「重画」只清空右纸、不换符文；同一符文可反复重试同一张。
+- 失败回放（如误点打断）不会亮绿框——绿框是可靠的成败信号。

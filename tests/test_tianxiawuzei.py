@@ -172,9 +172,10 @@ def test_txwz_retry_state_machine(monkeypatch):
     assert sanbaihuan._txwz_tick(None, _items(ring), None, object())
     assert retried == [sanbaihuan.TASK_TITLE]
     assert p["retries"] == 1 and p["ended_at"] == 0.0
-    # 5) 任务已推进（环变化）：状态复位且不重试
+    # 5) 任务已推进（环变化，已过追踪瞬断宽限）：状态复位且不重试
     retried.clear()
-    p.update(ended_at=time.time() - 10, retry_at=0.0, retries=2)
+    p.update(ended_at=time.time() - 10, retry_at=0.0, retries=2,
+             seen_at=time.time() - sanbaihuan.TXWZ_RING_GONE_GRACE - 1)
     assert not sanbaihuan._txwz_tick(
         None, _items("见多识广[江湖历练任务]"), None, object())
     assert retried == []
@@ -188,13 +189,37 @@ def test_label_type_and_formation_snap():
     assert txwz.label_type("二步倒") == 2        # OCR 把「两」读成「二」
     assert txwz.label_type("步倒") == 1          # 首字漏检
     assert txwz.label_type("小可爱") is None
-    # 缺 2/3 标签时按三种站形补齐（后排 1 2 1 2 1）
+    # 缺 2/3 标签时按站形补齐（后排 1 2 1 2 1）
     grid = {(r, c): None for r in range(2) for c in range(5)}
     grid[(1, 1)] = 2
     hp, matched = txwz._snap_to_formations(grid)
     assert matched >= 1
     assert hp[(1, 1)] == 2 and hp[(1, 3)] == 2
     assert hp[(0, 1)] == 1
+
+
+def test_snap_eight_monster_formation_plans_three_rounds():
+    """8 怪站形（2026-11-28 用户实机截图）：0 1 1 1 0 / 1 2 1 2 1。
+
+    OCR 漏读 (0,1) 后不得再把 (0,0)/(0,4) 补成幻影怪——旧三种站形
+    只有 10 怪型，把 HP 网格补成 10 怪，计划 4 回合（实机 3 回合可清：
+    (1,2)(1,1)(1,3)）。
+    """
+    grid = {(r, c): None for r in range(2) for c in range(5)}
+    grid.update({(0, 2): 1, (0, 3): 1,
+                 (1, 0): 1, (1, 1): 2, (1, 2): 1, (1, 3): 2, (1, 4): 1})
+    hp, matched = txwz._snap_to_formations(grid)
+    assert matched == 7
+    assert hp[(0, 0)] == 0 and hp[(0, 4)] == 0   # 该格无怪（无标签）
+    assert hp[(0, 1)] == 1 and hp[(0, 2)] == 1 and hp[(0, 3)] == 1
+    assert [hp[(1, c)] for c in range(5)] == [1, 2, 1, 2, 1]
+    seq = txwz.plan_firecracker_placements(hp)
+    assert seq is not None and len(seq) == 3
+    state = dict(hp)
+    for cell in seq:
+        assert state[cell] > 0  # 中心格本回合必须在场
+        _apply(state, cell)
+    assert all(v <= 0 for v in state.values())
 
 
 def _apply(hp, cell):
@@ -333,20 +358,62 @@ def test_find_firecracker_aborts_when_bag_closed(monkeypatch):
     assert clicks == [(base[0], base[1])]  # 只点了第 1 格，未继续盲点
 
 
+def test_txwz_entry_classification():
+    """入口选项文案提前分型（用户 2026-11-28）：
+    带「(130分以上即可通关)」=竞技场打盗贼；裸选项=战斗放爆竹。"""
+    assert txwz.classify_entry("毛贼！休想逃！(130分以上即可通关)") == "arena"
+    assert txwz.classify_entry("毛贼！休想逃！（130 分以上即可通关）") == "arena"
+    # OCR 把 0 读成字母 O：「通关」/「分以上」兜底仍判竞技场
+    assert txwz.classify_entry("毛贼！休想逃！(13O分以上即可通关)") == "arena"
+    assert txwz.classify_entry("毛贼！休想逃！") == "battle"
+    assert txwz.classify_entry("") == "battle"
+
+
+def test_txwz_entry_option_present():
+    """入口选项独立判定：标点/换行/漏字都不影响。"""
+    assert txwz.entry_option_present("毛贼！休想逃！")
+    assert txwz.entry_option_present("毛贼！休想逃！(130分以上即可通关)")
+    assert txwz.entry_option_present("乌鸡国王后：毛贼 休想逃")  # 漏感叹号
+    assert txwz.entry_option_present("毛贼！休想逃")            # 漏末字
+    assert not txwz.entry_option_present("找你有其他事情")
+    assert not txwz.entry_option_present("天下无贼，只是一个梦。")
+    assert not txwz.entry_option_present("")
+
+
+def test_txwz_arena_entry_skips_firecracker_plan(monkeypatch):
+    """竞技场型入口不注入爆竹计划，并清除残留计划。"""
+    from src.device import battle as battle_lib
+    ring = "天下无贼[江湖历练任务]"
+    p = sanbaihuan._TXWZ_STATE
+    p.update(ended_at=0.0, retry_at=0.0, retries=0, battle_seen=False,
+             entry_kind=None)
+    battle_lib.clear_battle_plan()
+    battle_lib.set_battle_plan({"kind": "firecracker",
+                                "handler": lambda w, pl=None: None})
+    monkeypatch.setattr(battle_lib, "watch_in_battle", lambda: False)
+    items = _items(ring, "毛贼！休想逃！(130分以上即可通关)")
+    assert not sanbaihuan._txwz_tick(None, items, None, object())
+    assert battle_lib.battle_plan() is None
+    assert p["entry_kind"] == "arena"
+    battle_lib.clear_battle_plan()
+
+
 def test_txwz_battle_plan_injected_and_battle_end_retry(monkeypatch):
     import time
     from src.device import battle as battle_lib
     ring = "天下无贼[江湖历练任务]"
     p = sanbaihuan._TXWZ_STATE
-    p.update(ended_at=0.0, retry_at=0.0, retries=0, battle_seen=False)
+    p.update(ended_at=0.0, retry_at=0.0, retries=0, battle_seen=False,
+             entry_kind=None)
     battle_lib.clear_battle_plan()
-    # 入口选项出现 → 注入爆竹计划（handler 指向 minigame 处理器）
+    # 裸「毛贼！休想逃！」= 战斗型入口 → 注入爆竹计划
     monkeypatch.setattr(battle_lib, "watch_in_battle", lambda: False)
-    items = _items(ring, "毛贼！休想逃！(130分以上即可通关)")
+    items = _items(ring, "毛贼！休想逃！")
     assert not sanbaihuan._txwz_tick(None, items, None, object())
     plan = battle_lib.battle_plan()
     assert plan and plan["kind"] == "firecracker"
     assert plan["handler"].__name__ == "run_firecracker_battle"
+    assert p["entry_kind"] == "battle"
     # 战斗中：让位给战斗线程，不重试
     monkeypatch.setattr(battle_lib, "watch_in_battle", lambda: True)
     assert not sanbaihuan._txwz_tick(None, _items(ring), None, object())
@@ -355,8 +422,68 @@ def test_txwz_battle_plan_injected_and_battle_end_retry(monkeypatch):
     monkeypatch.setattr(battle_lib, "watch_in_battle", lambda: False)
     assert not sanbaihuan._txwz_tick(None, _items(ring), None, object())
     assert p["ended_at"] > 0 and p["battle_seen"] is False
-    # 环变化（任务推进）→ 清除爆竹计划
+    # 环变化（任务推进，已过追踪瞬断宽限）→ 清除爆竹计划
+    p["seen_at"] = time.time() - sanbaihuan.TXWZ_RING_GONE_GRACE - 1
     assert not sanbaihuan._txwz_tick(
         None, _items("见多识广[江湖历练任务]"), None, object())
+    assert battle_lib.battle_plan() is None
+    battle_lib.clear_battle_plan()
+
+
+def test_txwz_entry_detected_without_tracker_panel(monkeypatch):
+    """入口选项独立注入计划：追踪面板缺席/读废也要注入（2026-11-28 实机）。
+
+    23:24:31 日志：NPC 剧情对话期间追踪面板文本残缺，旧逻辑整段跳过
+    分型与注入，裸选项被 follow 对话链点掉，战斗无计划开打、常规调度
+    点自动按钮。只有对话框 OCR、没有面板文本时也必须注入。
+    """
+    from src.device import battle as battle_lib
+    p = sanbaihuan._TXWZ_STATE
+    p.update(ended_at=0.0, retry_at=0.0, retries=0, battle_seen=False,
+             entry_kind=None, seen_at=0.0)
+    battle_lib.clear_battle_plan()
+    monkeypatch.setattr(battle_lib, "watch_in_battle", lambda: False)
+    items = _items("", "毛贼！休想逃！")   # 追踪面板不在场，仅对话区 OCR
+    assert not sanbaihuan._txwz_tick(None, items, None, object())
+    plan = battle_lib.battle_plan()
+    assert plan and plan["kind"] == "firecracker"
+    assert p["entry_kind"] == "battle"
+    battle_lib.clear_battle_plan()
+
+
+def test_txwz_tracker_flicker_keeps_armed_plan(monkeypatch):
+    """追踪面板瞬断不清已注入的爆竹计划；明确切环/长时间不可见才清。"""
+    import time
+    from src.device import battle as battle_lib
+    p = sanbaihuan._TXWZ_STATE
+    monkeypatch.setattr(battle_lib, "watch_in_battle", lambda: False)
+
+    def _arm(seen_ago=0.0):
+        battle_lib.clear_battle_plan()
+        p.update(ended_at=0.0, retry_at=0.0, retries=0, battle_seen=False,
+                 entry_kind="battle", seen_at=time.time() - seen_ago)
+        battle_lib.set_battle_plan({"kind": "firecracker",
+                                    "handler": lambda w: True})
+
+    items = _items("", "苦行者：少侠请稍等片刻。")
+    # 1) 面板瞬断（剧情对话/战斗过渡）：计划保留、状态不复位
+    _arm()
+    assert not sanbaihuan._txwz_tick(None, items, None, object())
+    assert battle_lib.battle_plan() is not None
+    assert p["entry_kind"] == "battle"
+    # 2) 单帧只读到标题框、内容行丢失（含批次标题但未过宽限）：保留
+    _arm()
+    assert not sanbaihuan._txwz_tick(
+        None, _items("[江湖历练任务]"), None, object())
+    assert battle_lib.battle_plan() is not None
+    # 3) 明确渲染出别的环且持续超过宽限：清计划并复位
+    _arm(seen_ago=sanbaihuan.TXWZ_RING_GONE_GRACE + 1)
+    assert not sanbaihuan._txwz_tick(
+        None, _items("意外之喜[江湖历练任务]"), None, object())
+    assert battle_lib.battle_plan() is None
+    assert p["entry_kind"] is None
+    # 4) 面板持续不可见超过 TXWZ_PLAN_STALE：兜底清计划（防跨任务残留）
+    _arm(seen_ago=sanbaihuan.TXWZ_PLAN_STALE + 1)
+    assert not sanbaihuan._txwz_tick(None, items, None, object())
     assert battle_lib.battle_plan() is None
     battle_lib.clear_battle_plan()

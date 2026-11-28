@@ -24,7 +24,7 @@ import time
 import cv2
 import numpy as np
 
-from ..core.app_utils import human_click, log
+from ..core.app_utils import human_click, log, move_away, silent_mode_on
 from ..device import map as game_map
 
 TAG = "[300环拼图] "
@@ -346,14 +346,33 @@ def _cell_center(xs, ys, idx):
     return ((xs[c] + xs[c + 1]) // 2, (ys[r] + ys[r + 1]) // 2)
 
 
+def _park_cursor(win):
+    """交换结束把光标移开，保证复核截帧里棋盘无光标遮挡。
+
+    静默通道单次点击默认把虚拟光标停到客户区左下中性区，但拼图交换是
+    成串连点，逐击移开会让光标在棋盘与左下角之间来回跳（用户 2026-11-28
+    实测反馈「不需要每次都移动到左下角」）；交换点击改 park=False，光标
+    直接走向下一个交换点，这里统一补一次移开——按块取图做匹配前棋盘必须
+    干净（光标精灵压在块上会拉低匹配分）。
+    """
+    if silent_mode_on():
+        from ..device import silent_click  # 延迟导入防循环（同 app_utils）
+        rect = getattr(win, "rect", None)
+        h = int(getattr(rect, "height", 0) or 0)
+        silent_click.send_silent_move(win, 20, max(20, h - 20))
+        return
+    move_away(win)
+
+
 def _apply_swaps(win, xs, ys, swaps):
     for a, b in swaps:
         ax, ay = _cell_center(xs, ys, a)
         bx, by = _cell_center(xs, ys, b)
-        human_click(win, ax, ay)
+        human_click(win, ax, ay, park=False)
         time.sleep(SWAP_CLICK_GAP)
-        human_click(win, bx, by)
+        human_click(win, bx, by, park=False)
         time.sleep(SWAP_SETTLE)
+    _park_cursor(win)
 
 
 def _capture(win):

@@ -159,6 +159,18 @@ AUTO_ON_THRESHOLD = 0.9             # 自动中判定阈值（2026-11-23 用户�
                                     # 1.000），旧「取消分数须高于自动分数」
                                     # 比较恒不成立，队员配置动作因此从未执行
 
+# ---- 自动面板「取消」绿字链接（掩码匹配，2026-11-28 实机） ----
+# 面板为半透明深底，后景随战斗场景变化：灰模板匹配分数实测 0.687/
+# 0.845/0.883 漂移，0.85 点击门时中时不中——捕捉环 21:04:56 取消自动
+# 0.845 差 0.005 未点击，自动战斗抢走捕捉操作。改按绿字掩码覆盖率
+# 判定（map.match_green_link_np：只看亮绿文字形状，背景不参与）：
+# 实机帧「取消」链接覆盖率 1.000，异体「自动」链接交叉 ≤0.61。
+AUTO_LINK_THRESHOLD = 0.8   # 取消链接覆盖率判定阈值（1.000 vs ≤0.61 余量充分）
+AUTO_LINK_SUSPICIOUS = 0.7  # 弱匹配告警下限（未达判定但疑似面板在场时提示）
+AUTO_PANEL_BAND = (0, 660, 360, 831)  # 自动面板搜索条带（1378x831 布局：
+                                      # 取消 @ (76,780)、自动 @ (153,777)，
+                                      # 上下/右侧均留 ≥50px 余量）
+
 # ---- 战斗 UI 搜索条带（快速匹配用，窗口相对坐标，实测 1378x831 布局） ----
 BANNER_BAND = (0, 40, 400, 240)  # 回合横幅带（第1/第2回合横幅实测 x34-121 y88-116）
 BAR_BAND_HEIGHT = 190            # 操作条按钮带高度（按钮实测 y≈677，取底部 190px）
@@ -661,18 +673,45 @@ def cancel_auto_frame(win, img):
 def _cancel_auto_frame(win, img):
     """帧内取消自动（见 _cancel_auto）。返回是否点击了取消。
 
+    判定分两路（2026-11-28 重构）：
+    1) 绿字掩码匹配自动面板「取消」链接（主路径）：面板半透明，后景
+       随战斗场景变化，灰模板匹配分数实测 0.687~0.883 漂移，固定
+       0.85 点击门时中时不中——2026-11-28 捕捉环 21:04:56 取消自动
+       =0.845 差 0.005 未点击，自动战斗抢走捕捉操作。绿字掩码只看
+       文字形状（背景不参与），实机帧覆盖率 1.000，异体链接
+       （「自动」）交叉 ≤0.61。面板条带优先、全带兜底（面板漂移保险）。
+    2) 灰模板旧路径（异体客户端/非绿字渲染兜底）：取消自动/自动按钮
+       两模板任一 ≥0.9 视为自动中，取消模板 ≥0.85 才点击（弱匹配
+       坐标不盲点：手动场景操作条「自动」按钮同样在场，只凭它的
+       分数给不出取消位置）。
     取消后轮询自动按钮出现代替固定等待（快恢复时立即继续，1.5s 超时
     上限与旧固定等待相同）。自动态分数取两变体（auto/auto2）较高者。
     """
     band = _bar_band(img)
+    link_score, link_pt = game_map.match_green_link_np(
+        img, AUTO_CANCEL_ICON, region=AUTO_PANEL_BAND)
+    if link_score < AUTO_LINK_THRESHOLD:
+        # 条带未命中全带兜底（面板漂移保险）：掩码匹配实测条带 ~1ms、
+        # 全带 ~6ms，本函数按回合/场次调用（非轮询热路径），可接受
+        band_score, band_pt = game_map.match_green_link_np(
+            img, AUTO_CANCEL_ICON, region=band)
+        if band_score > link_score:
+            link_score, link_pt = band_score, band_pt
+    if link_score >= AUTO_LINK_THRESHOLD:
+        human_click(win, link_pt[0], link_pt[1])
+        _park_mouse(win)  # 鼠标移开，避免遮挡操作条
+        log(f"[战斗] 检测到自动战斗（取消链接覆盖率={link_score:.3f}），"
+            "已点击取消自动恢复手动", "SYS")
+        # 等待操作条恢复手动（自动按钮出现即恢复；两变体任一出现）
+        _wait_auto_button(win, AUTO_CANCEL_SETTLE)
+        return True
     cancel_score, cancel_pt = game_map.best_match_np(img, AUTO_CANCEL_ICON, region=band)
     auto_score, _ = game_map.best_match_np(img, AUTO_ICON, region=band)
     auto2_score, _ = game_map.best_match_np(img, AUTO2_ICON, region=band)
     auto_score = max(auto_score, auto2_score)
     # 自动中判定（2026-11-23 用户实机规则）：取消自动/自动按钮两模板
     # 任一 ≥0.9 即视为自动中；实际取消另需取消模板达到可点击阈值，
-    # 未定位到取消按钮时不盲点弱匹配坐标（手动操作场景操作条「自动」
-    # 按钮同样在场，只凭它的分数无法给出取消按钮位置）。
+    # 未定位到取消按钮时不盲点弱匹配坐标。
     if max(cancel_score, auto_score) >= AUTO_ON_THRESHOLD \
             and cancel_score >= BAR_BUTTON_THRESHOLD:
         human_click(win, cancel_pt[0], cancel_pt[1])
@@ -681,10 +720,13 @@ def _cancel_auto_frame(win, img):
         # 等待操作条恢复手动（自动按钮出现即恢复；两变体任一出现）
         _wait_auto_button(win, AUTO_CANCEL_SETTLE)
         return True
-    # 分数可疑（取消自动弱匹配但未达判定）才输出，便于排查模板是否需更新；
-    # 明确的非自动状态（取消自动 <0.5）不打日志
-    if cancel_score >= 0.5:
-        log(f"[战斗] 非自动状态（取消自动={cancel_score:.3f} 自动={auto_score:.3f}），无需取消", "INFO")
+    # 可疑但未达点击阈值才输出（便于排查模板/面板漂移；手动战斗面板
+    # 不在场时覆盖率低，不刷日志）。旧日志「非自动状态」措辞误导：
+    # 操作条「自动」按钮在自动/手动两态都在场，其分数不构成非自动证据。
+    if link_score >= AUTO_LINK_SUSPICIOUS or cancel_score >= 0.5:
+        log(f"[战斗] 未确认自动状态（取消链接覆盖率={link_score:.3f} "
+            f"取消自动={cancel_score:.3f} 自动={auto_score:.3f}），本次未点击",
+            "INFO")
     return False
 
 

@@ -2,6 +2,10 @@
 """庭院聚灵台打造物品流程（300环「急人所急」等需要灵宝物品时）。
 
 用户 2026-11-27 实机流程：
+0. 打造前先查背包（用户 2026-11-28，见 bag_has_item）：背包已有任务
+   所需物品即跳过打造，不白跑庭院、不白耗灵气；查不到/无法判定才打造。
+   属性类任务（「属性13的云罗帐」）同名不同属性图标互命中，按悬停提示框
+   属性行复核（attr_value），属性不符不算已有；
 1. 走到长安 (165,125)，点「管家」NPC 名 → 对话框；
 2. 选「送我回自己的庭院」→ 回到高级庭院；
 3. 打开小地图，走到 (112,47) 聚灵台旁；
@@ -41,11 +45,14 @@ import numpy as np
 
 from ..core import app_utils
 from ..core.app_utils import human_click, log, norm_text
+from ..device import bag
+from ..device import items as item_catalog
 from ..device import map as game_map
 from ..device import map_nav
 from ..device import silent_click
 from ..device import task_tracker
 from . import claim_flow
+from . import give_flow
 
 TAG = "[庭院打造] "
 
@@ -575,6 +582,72 @@ def _click_juling(win):
             log(f"{TAG}聚灵台对话框未出现目标选项，重试点击", "WARN")
         time.sleep(0.6)
     return False, f"未找到聚灵台（最佳匹配 {last_score:.2f}）"
+
+
+# ---- 打造前背包预检（用户 2026-11-28）----
+def _attr_accept(win, name, attr_value, tag):
+    """背包图标命中后的属性复核回调（属性类任务，如属性13的云罗帐）。
+
+    任务接受两种形态（用户 2026-11-28 实机确认真实形态）：
+    - 庭院聚灵台打造的任务道具「属性13的<石名>」：图标无角标、名称自带
+      「属性13的」前缀、提示框无独立抗性行（背包内实测提示名「封装好的
+      属性13的云罗帐」，同样含前缀）；
+    - 普通同名炼妖石：提示框抗性行等于要求值（+13 符合属性13 的要求），
+      名称不含前缀。
+    名称/属性都读不到按未拥有处理——宁可多跑一趟庭院（游戏侧「已经打造
+    过需要的任务品了」兜底，不会重复消耗灵气），也不能把属性不符（+8/+9）
+    的普通款当成已有去给与。
+    """
+    def accept(match):
+        pt = (int(getattr(match, "x", 0)), int(getattr(match, "y", 0)))
+        seen, attr = give_flow.read_tooltip(win, pt, name)
+        give_flow.park_cursor(win)  # 提示框可能遮挡其它格/面板锚点
+        if seen is None:
+            log(f"{tag}背包「{name}」悬停未读到物品名，按未拥有处理", "INFO")
+            return False
+        matched = (attr == attr_value
+                   or (attr is None
+                       and give_flow.attr_in_name(seen, attr_value)))
+        extra = f"，提示框属性 {attr}" if attr is not None else ""
+        log(f"{tag}背包「{seen}」{'符合' if matched else '不符合'}"
+            f"属性{attr_value} 的要求{extra}", "INFO")
+        return matched
+    return accept
+
+
+def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
+    """背包里是否已有该任务物品（按物品目录的可打造条目图标检索）。
+
+    300环给与环接到可打造物品时先查背包：已有则跳过打造，不白跑庭院、
+    不白耗灵气。检索走 bag.find_item_with_slots（含储物格切换）。
+    attr_value：属性类任务（「属性13的云罗帐」）要求的属性值；给出时
+    图标命中后悬停复核——庭院打造任务道具（名称带「属性N的」前缀）或
+    抗性行等于要求值的普通同名炼妖石都算已有；属性不符（+8/+9）不算
+    （见 _attr_accept）。None 时只按图标判定。
+    返回 (found, info)：True=命中；False=未命中；None=无法判定（物品
+    未登记可打造图标模板，如未登记的灵宝物品、或开包失败），调用方
+    按「需要打造」继续。打开背包后无论结果都关闭，防面板残留挡住
+    后续任务链接点击。
+    """
+    tag = prefix or TAG
+    entry = item_catalog.find_craftable(item_name)
+    if entry is None:
+        return None, f"「{item_name}」未登记可打造图标模板，跳过背包检查"
+    ok, info = bag.open_bag(win)
+    if not ok:
+        return None, f"打开背包失败：{info}"
+    accept = _attr_accept(win, entry.name, attr_value, tag) \
+        if attr_value is not None else None
+    try:
+        found, desc = bag.find_item_with_slots(win, entry.icon, entry.name,
+                                               accept=accept)
+    finally:
+        closed, cinfo = bag.close_bag(win)
+        if not closed:
+            log(f"{tag}关闭背包失败：{cinfo}", "WARN")
+    if found is not None:
+        return True, f"背包已有「{entry.name}」（{desc}）"
+    return False, f"背包未找到「{entry.name}」（{desc}）"
 
 
 def craft_item(win, item_name="", prefix=TAG):

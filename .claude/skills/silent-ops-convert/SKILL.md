@@ -357,7 +357,12 @@ with app_utils.silent_clicks():   # 期间全部点击走消息通道，退出�
    上下文位）、Ctrl/裸键 `WM_KEY*`、文本 `WM_CHAR`、按键 lParam 的
    扫描码/前态/转换位都由 `silent_click` 封装，手拼必错。
 3. **消息点击后自动移出光标**（防悬停高亮污染后续绿字判定）——不要删
-   末尾的 `WM_MOUSEMOVE`，也不要再调 `move_away`。
+   末尾的 `WM_MOUSEMOVE`，也不要再调 `move_away`。唯一例外是小游戏
+   成串连点：`human_click(..., park=False)` / `send_silent_click(...,
+   park=False)` 可让该次点击不移开（300环拼图交换，逐击跳左下角无意义，
+   用户 2026-11-28 反馈）；使用后**必须在任何截帧判定前补一次统一移开**
+   （参考 `sanbaihuan_jigsaw._park_cursor`），否则光标精灵压在目标上
+   会拉低模板匹配分。
 4. **静默投递失败要留痕**：`send_silent_*` 返回 `None` 时记 WARN 并让
    调用方重试/跳过，不能当成已执行。
 5. **静默模式不代表键盘可用**：`keyboard_ok(win)` 只表示游戏已在前台；

@@ -315,7 +315,7 @@ def send_silent_wheel(win, x, y, notches=-1):
             "msg_results": tuple(results)}
 
 
-def send_silent_click(win, x=None, y=None, button="primary"):
+def send_silent_click(win, x=None, y=None, button="primary", park=True):
     """向游戏窗口投递一次静默点击（不移动鼠标、不激活窗口）。
 
     x/y 为点击坐标（human_click 同空间：win.rect 左上角为原点，
@@ -324,9 +324,11 @@ def send_silent_click(win, x=None, y=None, button="primary"):
     'secondary' 右键。内部换算为目标窗口客户区坐标后投递，全程持
     全局输入锁与物理鼠标点击互斥；按下/抬起后追加一条 WM_MOUSEMOVE
     把游戏内部光标移到客户区左下角中性区（等效物理模式 move_away，
-    防悬停高亮残留污染后续对话框绿字判定）。返回投递描述 dict
-    （目标句柄/类名/点击点/各消息返回值）供日志打印；窗口或客户区
-    获取失败返回 None。
+    防悬停高亮残留污染后续对话框绿字判定）。park=False 时不投末尾
+    移出消息——小游戏成串连点（300环拼图交换）逐击跳左下角没有意义，
+    由调用方在需要截帧判定前统一补一次移开（用户 2026-11-28 反馈）。
+    返回投递描述 dict（目标句柄/类名/点击点/各消息返回值）供日志
+    打印；窗口或客户区获取失败返回 None。
     """
     msg = _BUTTON_MESSAGES.get(button)
     if msg is None:
@@ -336,7 +338,8 @@ def send_silent_click(win, x=None, y=None, button="primary"):
     if resolved is None:
         return None
     target, cx, cy, sx, sy, cw, ch = resolved
-    results = _post_mouse_click(target, cx, cy, down, up, mk, cw, ch)
+    results = _post_mouse_click(target, cx, cy, down, up, mk, cw, ch,
+                                park=park)
     return {"hwnd": target, "class": win_class(target),
             "button": button,
             "client": (cw, ch),
@@ -433,17 +436,19 @@ def end_silent_hold(info):
     return (r_up, r_away)
 
 
-def _post_mouse_click(target, cx, cy, down, up, mk, client_w, client_h):
+def _post_mouse_click(target, cx, cy, down, up, mk, client_w, client_h,
+                      park=True):
     """向指定句柄投递一次鼠标点击序列（WM_MOUSEMOVE→按下→抬起→移开），
     持全局输入锁与物理鼠标点击互斥。cx/cy 为目标窗口客户区坐标。
 
     点击后虚拟光标移出：消息点击会把游戏内部光标位置留在点击点上，
     悬停高亮随之残留——对话框切换后新选项带悬停变色（黄色），干扰
     绿字判定（用户 2026-11-03 实测）。末尾投一条 WM_MOUSEMOVE 到客户区
-    左下角中性区（与物理模式 move_away 等效目标）。返回四消息返回值。
+    左下角中性区（与物理模式 move_away 等效目标）。park=False 时不投
+    移出（成串连点场景，调用方负责截帧前收尾移开）。返回四消息返回值
+    （未移出时第四项为 0，序列形状保持稳定）。
     """
     lp = (cy << 16) | (cx & 0xFFFF)
-    away_lp = ((client_h - 20) << 16) | 20
     with app_utils._INPUT_LOCK:
         # WM_MOUSEMOVE 先投：部分客户端据此更新内部光标位置，缺它可能
         # 忽略后续按下/抬起
@@ -453,7 +458,11 @@ def _post_mouse_click(target, cx, cy, down, up, mk, client_w, client_h):
         time.sleep(0.05)
         r_up = user32.SendMessageW(target, up, 0, lp)
         time.sleep(0.05)
-        r_away = user32.SendMessageW(target, WM_MOUSEMOVE, 0, away_lp)
+        if park:
+            away_lp = ((client_h - 20) << 16) | 20
+            r_away = user32.SendMessageW(target, WM_MOUSEMOVE, 0, away_lp)
+        else:
+            r_away = 0
     return (r_move, r_down, r_up, r_away)
 
 

@@ -116,6 +116,49 @@ def test_pick_and_give_attr_requires_attr_line(monkeypatch):
     assert "属性均不满足 9-12" in info
 
 
+def test_pick_and_give_attr_named_item_accepts_two_forms(monkeypatch):
+    """「属性13的忆梦符」：任务道具名称前缀或普通同名款 +13 都可交。
+
+    聚灵台打造的任务道具显示名自带「属性N的」前缀、提示框没有独立抗性
+    行（2026-11-27 实机日志「已选择『属性13的忆梦符』」，2026-11-28 用户
+    截图「属性13的云罗帐」「任务道具」）；普通同名炼妖石抗性行 +13 同样
+    符合要求（用户 2026-11-28 确认），+8/+9 不符不能递。
+    """
+    monkeypatch.setattr(
+        give_flow, "iter_slot_candidates",
+        lambda win, icons, prefix="": iter([
+            ("当前储物格", {"item_yimengfu.png": [(600, 320)]}),
+        ]))
+    given = []
+    monkeypatch.setattr(give_flow, "_click_and_give",
+                        lambda win, pt, name, prefix:
+                        given.append(name) or (True, f"已给与「{name}」"))
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+
+    def _run(name_line, attr, named):
+        monkeypatch.setattr(give_flow, "read_tooltip",
+                            lambda win, pt, kw: (name_line, attr))
+        return give_flow.pick_and_give_attr(
+            object(), [("item_yimengfu.png", "忆梦符")], 13, 13,
+            named_attr_item=named)
+
+    # 任务道具（名称自带属性前缀、无抗性行）：递给
+    ok, _info = _run("属性13的忆梦符", None, True)
+    assert ok and given == ["属性13的忆梦符"]
+    # 普通款（名称无前缀，抗性行 +13）：符合属性13 的要求，递给
+    ok2, _info2 = _run("忆梦符", 13, True)
+    assert ok2 and given == ["属性13的忆梦符", "忆梦符"]
+    # 普通款属性不符（+9）：不递
+    ok3, _info3 = _run("忆梦符", 9, True)
+    assert not ok3 and given == ["属性13的忆梦符", "忆梦符"]
+    # 名称前缀属性不符（属性9、属性行未识别）：不递
+    ok4, _info4 = _run("属性9的忆梦符", None, True)
+    assert not ok4 and given == ["属性13的忆梦符", "忆梦符"]
+    # 名称前缀但属性行矛盾（+9）：不递（属性行为准，防误识别）
+    ok5, _info5 = _run("属性13的忆梦符", 9, True)
+    assert not ok5 and given == ["属性13的忆梦符", "忆梦符"]
+
+
 def test_pick_and_give_level_skips_other_and_unknown_levels(monkeypatch):
     """宝宝装备等级给与：只递等级落在 1-2 的；3级/等级未识别一律跳过。"""
     monkeypatch.setattr(
@@ -308,3 +351,145 @@ def test_npc_names_match_tolerates_one_char_ocr_error():
     assert give_flow.npc_names_match("阿旺", "阿王") is False     # 短名严格
     assert give_flow.npc_names_match("", "彩翼仙子") is True      # 无可比对
     assert give_flow.npc_names_match("彩翼仙子", "") is True
+
+
+# ---- 双选一面板逐格悬停（等级类别「11~14级装备」，用户 2026-11-28） ----
+
+def _blank_frame():
+    import numpy as np
+    from PIL import Image
+    arr = np.zeros((831, 1378, 3), dtype=np.uint8)
+    for x, y in give_flow.choice_cell_points():
+        arr[y - 22:y + 22, x - 22:x + 22] = give_flow.GIVE_CHOICE_CELL_BG
+    return arr, Image
+
+
+def test_cn_number_and_choice_tooltip_level():
+    """提示框等级：中文「【等级】十一级」（高级装备）与阿拉伯「等级：1级」
+    （宝宝装备）都支持；「等级需求 100级或3转」不得误读。"""
+    assert give_flow.cn_number("十一") == 11
+    assert give_flow.cn_number("十四") == 14
+    assert give_flow.cn_number("十六") == 16
+    assert give_flow.cn_number("二十") == 20
+    assert give_flow.cn_number("一百六十") == 160
+    assert give_flow.cn_number("") is None
+    assert give_flow.parse_tooltip_level("【等级】十一级") == 11
+    assert give_flow.parse_tooltip_level("【等级】十四级") == 14
+    assert give_flow.parse_tooltip_level("等级：1级") == 1
+    assert give_flow.parse_tooltip_level("等级需求 100级或3转") is None
+    assert give_flow.parse_tooltip_level("来自修罗界的战爪，威力无穷。") is None
+
+
+def test_choice_occupied_cells_detects_items():
+    """物品格占用判定：空格纯底色 → 空；有图标 → 只报该格。"""
+    arr, Image = _blank_frame()
+    img = Image.fromarray(arr)
+    assert give_flow.choice_occupied_cells(img) == []
+    pts = give_flow.choice_cell_points()
+    x, y = pts[3]
+    arr[y - 22:y + 22, x - 22:x + 22] = (200, 60, 30)
+    assert give_flow.choice_occupied_cells(Image.fromarray(arr)) == [(x, y)]
+
+
+def _patch_grid_pick(monkeypatch, occupied, reads, status_open):
+    import numpy as np
+    from PIL import Image
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return Image.fromarray(np.zeros((831, 1378, 3), np.uint8))
+
+    clicks = []
+    monkeypatch.setattr(give_flow, "park_cursor", lambda win: None)
+    monkeypatch.setattr(give_flow, "give_choice_panel_open",
+                        lambda img: status_open["open"])
+    monkeypatch.setattr(give_flow, "choice_occupied_cells",
+                        lambda img: list(occupied))
+    monkeypatch.setattr(give_flow, "read_choice_cell",
+                        lambda win, pt, prefix="": reads[pt])
+    monkeypatch.setattr(give_flow, "cell_selected", lambda img, pt: True)
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    monkeypatch.setattr(give_flow.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(give_flow.game_map, "match_frame_np",
+                        lambda *a, **k: (700, 470))
+
+    def _click(win, x, y):
+        clicks.append((x, y))
+        status_open["open"] = False  # 点确定后面板关闭
+
+    monkeypatch.setattr(give_flow, "human_click", _click)
+    return _Win(), clicks
+
+
+def test_pick_choice_by_grid_picks_level_in_range(monkeypatch):
+    """逐格悬停：11 级装备满足 11~14 区间 → 选中并点确定。"""
+    cells = [(600, 320), (651, 320)]
+    reads = {cells[0]: ("天魔爪", 11, ["天魔爪", "【等级】十一级"]),
+             cells[1]: ("玄铁令", 16, ["玄铁令", "【等级】十六级"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state)
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("11~14级装备(30雅誉)", lambda n, lv: lv is not None
+               and 11 <= lv <= 14)])
+    assert status == "given" and "天魔爪" in info
+    assert clicks == [(600, 320), (700, 470)]
+
+
+def test_pick_choice_by_grid_empty_and_no_match(monkeypatch):
+    """全空格 → empty（不点）；等级不符 → no_match（绝不递出）。"""
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, [], {}, state)
+    status, _info = give_flow.pick_choice_by_grid(win, [])
+    assert status == "empty" and clicks == []
+
+    cells = [(600, 320)]
+    reads = {cells[0]: ("天魔爪", 16, ["天魔爪", "【等级】十六级"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state)
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("11~14级装备(30雅誉)", lambda n, lv: lv is not None
+               and 11 <= lv <= 14)])
+    assert status == "no_match" and "天魔爪" in info and clicks == []
+
+
+def test_close_choice_panel_clicks_x(monkeypatch):
+    """关闭双选一面板：点右上角 X（Esc 无效），面板标题消失判成功。"""
+    import numpy as np
+    from PIL import Image
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return Image.fromarray(np.zeros((831, 1378, 3), np.uint8))
+
+    state = {"open": True}
+    clicks = []
+    monkeypatch.setattr(give_flow, "give_choice_panel_open",
+                        lambda img: state["open"])
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    monkeypatch.setattr(give_flow.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(give_flow.game_map, "best_match_np",
+                        lambda *a, **k: (0.99, (866, 251)))
+
+    def _click(win, x, y):
+        clicks.append((x, y))
+        state["open"] = False
+
+    monkeypatch.setattr(give_flow, "human_click", _click)
+    assert give_flow.close_choice_panel(_Win()) is True
+    assert clicks == [(866, 251)]
+    # 面板已不在场：直接成功、不再点
+    state["open"] = False
+    assert give_flow.close_choice_panel(_Win()) is True
+    assert clicks == [(866, 251)]
+
+
+def test_pick_choice_by_grid_read_failed_never_crafts(monkeypatch):
+    """格里有物品但提示框一次都读不到 → read_failed（不得据此去庭院打造）。"""
+    cells = [(600, 320)]
+    reads = {cells[0]: (None, None, [])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state)
+    status, _info = give_flow.pick_choice_by_grid(
+        win, [("11~14级装备(30雅誉)",
+               lambda n, lv: n is not None or lv is not None)])
+    assert status == "read_failed" and clicks == []

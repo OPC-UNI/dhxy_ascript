@@ -1743,6 +1743,7 @@
                 <!-- 300环设置手风琴：给与物品雅誉偏好 -->
                 <div class="task-accordion">
                     <div class="group-title">300环设置</div>
+                    <div class="group-hint">次数 = 完整 300 环链数：设置 1 即把当前这条 300 环跑完；进度显示任务栏「目前环数」（任务栏 → 日常活动 → 江湖历练任务 → 历练征程）。</div>
                     <label class="switch-row">
                         <input type="checkbox" id="give-honor-high-first">
                         <span class="switch-track"></span>
@@ -3112,8 +3113,12 @@
                     if (t && t.count > 0 && t.done >= t.count) { state = 'done'; stateIcon = '✓'; cls = 'done'; }
                     else if (mode === cur) { state = 'active'; stateIcon = '▶'; cls = 'active'; }
                 }
+                // 300环：显示任务栏读到的当前环数（如 168/300），不套
+                // 次数上限（次数=完整链数）；其它任务保持 done/次数。
                 const text = mode === BATTLE_ONLY ? '持续运行'
-                    : (cnt > 0 ? `${Math.min(done, cnt)}/${cnt}` : `${done} 轮`);
+                    : (t && t.detail ? t.detail
+                        : (cnt > 0 ? `${Math.min(done, cnt)}/${cnt}`
+                                   : `${done} 轮`));
                 const stateTitle = runSel ? (state === 'done' ? '已完成' : (state === 'active' ? '执行中' : '待执行')) : '';
                 return '<div class="queue-row ' + cls + '" title="' + stateTitle + '">' +
                     '<span class="queue-state">' + stateIcon + '</span>' +
@@ -3126,7 +3131,13 @@
         let total = 0, done = 0;
         sel.forEach(m => {
             const t = per[m];
-            if (t && t.count > 0) { total += t.count; done += t.done; }
+            // 300环 per_task 的 done/count 是环数展示口径，队列合计要
+            // 用 chain_done/chain_count（完整链数），否则会按 300 合计。
+            const cc = (t && t.chain_count !== undefined) ? t.chain_count
+                                                          : (t ? t.count : 0);
+            const cd = (t && t.chain_done !== undefined) ? t.chain_done
+                                                         : (t ? t.done : 0);
+            if (cc > 0) { total += cc; done += cd; }
         });
         queueSummary.innerText = total > 0
             ? `今日合计 ${Math.min(done, total)}/${total}`

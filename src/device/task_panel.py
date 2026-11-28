@@ -61,6 +61,19 @@ TASK_PANEL_LIST_RIGHT_PAD = 14
 # 开关面板 / 展开分组 / 选中任务后的轮询参数
 TASK_PANEL_POLL_INTERVAL = 0.4
 TASK_PANEL_TOGGLE_TIMEOUT = 4.0
+# 关闭确认：连续 N 帧标题条都不在场才判关闭（PrintWindow 偶发黑帧/重绘帧
+# 上 locate_panel 恒 None，单帧判定会把「还开着」误判成「已关闭」——
+# 2026-11-28 实机：检查进度后任务栏未关，点追踪链接时模态对话框盖在
+# 面板上；用户要求「先关闭再寻路」）
+TASK_PANEL_CLOSE_CONFIRM_POLLS = 2
+# 黑帧/空帧重试（间隔 0.15s，3 次约 0.3s）
+TASK_PANEL_FRAME_RETRIES = 3
+TASK_PANEL_FRAME_RETRY_INTERVAL = 0.15
+# 帧有效性阈值：三通道均 <16 像素占比 >0.92 判黑帧（实机正常游戏帧世界
+# 背景纯黑也只占 0.56-0.59、全黑帧 ≈1.0）；亮像素占比 <0.5% 判空帧
+# （正常帧 ≥0.24）
+TASK_PANEL_BLACK_RATIO = 0.92
+TASK_PANEL_BRIGHT_MIN = 0.005
 TASK_PANEL_EXPAND_TIMEOUT = 2.5
 TASK_PANEL_DETAIL_TIMEOUT = 2.0
 # 同一视觉行的纵向合并容差（行距约 19px，同行碎片中心差 <2px）
@@ -129,6 +142,36 @@ def _capture_bgr(win):
     return img, _bgr(img)
 
 
+def _frame_valid(bgr):
+    """帧是否画出了画面（PrintWindow 偶发黑帧/空帧判定）。
+
+    黑帧/空帧上 locate_panel 恒 None：若单帧采信，「面板还开着」会被
+    误判成「任务栏未打开」（关闭流程直接返回成功，面板残留盖住后续
+    追踪点击，2026-11-28 用户实机）。阈值见 TASK_PANEL_BLACK_RATIO /
+    TASK_PANEL_BRIGHT_MIN（实机正常帧 0.56-0.59 / 亮区 0.24+）。
+    """
+    if bgr is None or not getattr(bgr, "ndim", 0) or bgr.ndim != 3 \
+            or bgr.shape[2] != 3:
+        return False
+    black = float((bgr < 16).all(axis=2).mean())
+    bright = float((bgr.sum(axis=2) > 180).mean())
+    return black <= TASK_PANEL_BLACK_RATIO and bright >= TASK_PANEL_BRIGHT_MIN
+
+
+def _capture_valid_bgr(win):
+    """截一帧并校验画面有效（黑帧/空帧重试）；多次仍无效返回 (None, None)。
+
+    返回 None 表示「无法确认面板状态」——调用方须按未知处理，不得据此
+    断言面板已开/已关。
+    """
+    for _ in range(TASK_PANEL_FRAME_RETRIES):
+        img, bgr = _capture_bgr(win)
+        if _frame_valid(bgr):
+            return img, bgr
+        time.sleep(TASK_PANEL_FRAME_RETRY_INTERVAL)
+    return None, None
+
+
 def _rect_from_center(center, size):
     w, h = size
     cx, cy = int(center[0]), int(center[1])
@@ -190,6 +233,20 @@ def is_task_panel_open(win):
     return bgr is not None and locate_panel(bgr) is not None
 
 
+def ensure_task_panel_closed(win, prefix=TAG):
+    """确保任务栏已关闭（跟踪/寻路前调用）：残留则关闭并确认。
+
+    返回 (是否已确认关闭, 描述)。截图持续无效（黑帧）时按未确认处理——
+    调用方不得据此认为面板已关（用户 2026-11-28：先关闭再寻路）。
+    """
+    _img, bgr = _capture_valid_bgr(win)
+    if bgr is None:
+        return False, "窗口截图持续无效（黑帧/空帧），无法确认任务栏状态"
+    if locate_panel(bgr) is None:
+        return True, "任务栏未打开"
+    return close_task_panel(win, prefix)
+
+
 def _press_toggle_hotkey(win):
     """Alt+Q 任务栏开关（toggle）：静默模式走消息投递，否则前台热键。"""
     from ..core import app_utils
@@ -213,22 +270,28 @@ def _press_toggle_hotkey(win):
         return False, f"Alt+Q 发送异常: {e}"
 
 
-def open_task_panel(win, prefix=TAG):
+def open_task_panel(win, prefix=TAG, abort_check=None):
     """确保任务栏已打开：已打开直接返回；否则 Alt+Q 打开并轮询标题条。
 
     Alt+Q 是开关：首次投递后若检测超时（可能实际已打开但慢渲染），第二次
     投递会先关闭再打开，流程自愈（同背包 Alt+E 重试语义）。返回 (是否成功, 描述)。
+    abort_check：每个等待轮次调用；True=立即放弃返回失败，调用方负责
+    关闭可能已投递打开的面板（300环环数刷新战斗中止损，2026-11-28）。
     """
     _img, bgr = _capture_bgr(win)
     if bgr is not None and locate_panel(bgr) is not None:
         return True, "任务栏已打开"
     for attempt in (1, 2):
+        if abort_check is not None and abort_check():
+            return False, "等待任务栏打开时放弃"
         sent, desc = _press_toggle_hotkey(win)
         if not sent:
             return False, desc
         log(f"{prefix}{desc}，等待任务栏打开...", "SYS")
         deadline = time.time() + TASK_PANEL_TOGGLE_TIMEOUT
         while time.time() < deadline:
+            if abort_check is not None and abort_check():
+                return False, "等待任务栏打开时放弃"
             _img, bgr = _capture_bgr(win)
             if bgr is not None and locate_panel(bgr) is not None:
                 return True, f"第{attempt}次 Alt+Q 打开成功"
@@ -245,19 +308,43 @@ def _match_close_button(bgr):
     return score, pt
 
 
+def _wait_panel_gone(win, timeout):
+    """轮询等双标题条消失：须连续 TASK_PANEL_CLOSE_CONFIRM_POLLS 帧确认。
+
+    黑帧/空帧不参与判定（既不算「还在」也不算「已关」）；连续帧确认防
+    PrintWindow 重绘瞬态空帧把「还开着」误判成「已关闭」。返回是否确认
+    关闭。
+    """
+    deadline = time.time() + timeout
+    gone = 0
+    while time.time() < deadline:
+        _img, bgr = _capture_valid_bgr(win)
+        if bgr is not None:
+            if locate_panel(bgr) is None:
+                gone += 1
+                if gone >= TASK_PANEL_CLOSE_CONFIRM_POLLS:
+                    return True
+            else:
+                gone = 0
+        time.sleep(TASK_PANEL_POLL_INTERVAL)
+    return False
+
+
 def close_task_panel(win, prefix=TAG):
     """关闭任务栏：优先点击右上角关闭按钮，失败回退 Alt+Q 开关。
 
-    点击后轮询双标题条消失（关闭动画很快）；按钮模板缺失时（面板不在常规
-    位置/被遮挡）回退 Alt+Q。返回 (是否成功, 描述)。
+    点击后轮询双标题条消失（连续两帧确认，黑帧不计）；按钮模板缺失时
+    （面板不在常规位置/被遮挡）回退 Alt+Q。返回 (是否成功, 描述)——
+    截图持续无效（黑帧）时返回失败而不是「任务栏未打开」，调用方按
+    残留交给补关链路（用户 2026-11-28：先关闭再寻路）。
     """
-    _img, bgr = _capture_bgr(win)
+    _img, bgr = _capture_valid_bgr(win)
     if bgr is None:
-        return False, "窗口截图失败"
+        return False, "窗口截图持续无效（黑帧/空帧），无法确认任务栏状态"
     if locate_panel(bgr) is None:
         return True, "任务栏未打开"
     for attempt in (1, 2):
-        _img, bgr = _capture_bgr(win)
+        _img, bgr = _capture_valid_bgr(win)
         if bgr is None:
             continue
         if locate_panel(bgr) is None:
@@ -268,23 +355,15 @@ def close_task_panel(win, prefix=TAG):
             break
         score, pt = close
         human_click(win, pt[0], pt[1])
-        deadline = time.time() + TASK_PANEL_TOGGLE_TIMEOUT
-        while time.time() < deadline:
-            _img, bgr = _capture_bgr(win)
-            if bgr is not None and locate_panel(bgr) is None:
-                return True, f"第{attempt}次点击关闭按钮成功（匹配度 {score:.2f}）"
-            time.sleep(TASK_PANEL_POLL_INTERVAL)
+        if _wait_panel_gone(win, TASK_PANEL_TOGGLE_TIMEOUT):
+            return True, f"第{attempt}次点击关闭按钮成功（匹配度 {score:.2f}）"
         log(f"{prefix}第{attempt}次点击关闭按钮后任务栏仍打开，重试...", "WARN")
     sent, desc = _press_toggle_hotkey(win)
     if not sent:
         return False, desc
     log(f"{prefix}关闭按钮未生效，{desc}，等待任务栏关闭...", "WARN")
-    deadline = time.time() + TASK_PANEL_TOGGLE_TIMEOUT
-    while time.time() < deadline:
-        _img, bgr = _capture_bgr(win)
-        if bgr is not None and locate_panel(bgr) is None:
-            return True, "Alt+Q 关闭成功"
-        time.sleep(TASK_PANEL_POLL_INTERVAL)
+    if _wait_panel_gone(win, TASK_PANEL_TOGGLE_TIMEOUT):
+        return True, "Alt+Q 关闭成功"
     return False, "点击关闭按钮与 Alt+Q 后任务栏仍未关闭"
 
 
@@ -556,6 +635,10 @@ def select_row(win, row, prefix=TAG):
 
     row 为 _visual_rows 结构；点击点取主文本框中心（不含行首展开图标、
     不含右侧追踪标记）。返回 (是否点击, 描述)。
+
+    分组行（带 [n] 计数）的点击同时是展开/折叠开关：已展开时「选中」
+    会把分组折叠（2026-11-28 实机 22:05:52→54）。调用方若只需要选中
+    分组本身、不想改变展开态，应先自行判定展开态或改点子任务行。
     """
     rect = (row or {}).get("rect")
     if not rect:
@@ -608,14 +691,17 @@ def scroll_list(win, lines, prefix=TAG):
 
 def scan_list_for(win, keyword, *, tab=None, anchors=(), prefix=TAG,
                   scroll=True, require_group=False,
-                  max_scrolls=TASK_PANEL_MAX_SCROLLS):
+                  max_scrolls=TASK_PANEL_MAX_SCROLLS, abort_check=None):
     """在任务列表中查找 keyword 行（可切标签、双向滚动全列表）。
 
     返回 (命中行或 None, 描述)。命中行沿用 _visual_rows 结构
     （text/items/rect/cy）。滚动方向：先向上到顶，再向下扫到底；
     每个位置读取一次列表并检查。列表滚动后内容不变即判定到达边界。
     scroll=False 时只看当前可见区。
+    abort_check：每个滚动轮次调用，True=立即放弃（战斗中止损）。
     """
+    if abort_check is not None and abort_check():
+        return None, "任务列表扫描中止"
     img, bgr = _capture_bgr(win)
     if img is None:
         return None, "窗口截图失败"
@@ -637,6 +723,8 @@ def scan_list_for(win, keyword, *, tab=None, anchors=(), prefix=TAG,
     # 向上扫到顶（human_scroll 正数向上）
     last = _rows_text(rows)
     for i in range(max_scrolls):
+        if abort_check is not None and abort_check():
+            return None, "任务列表扫描中止"
         ok, _info = scroll_list(win, TASK_PANEL_SCROLL_LINES, prefix)
         if not ok:
             return None, _info
@@ -653,6 +741,8 @@ def scan_list_for(win, keyword, *, tab=None, anchors=(), prefix=TAG,
     # 向下扫到底
     last = _rows_text(rows or [])
     for i in range(max_scrolls):
+        if abort_check is not None and abort_check():
+            return None, "任务列表扫描中止"
         ok, _info = scroll_list(win, -TASK_PANEL_SCROLL_LINES, prefix)
         if not ok:
             return None, _info
@@ -669,17 +759,21 @@ def scan_list_for(win, keyword, *, tab=None, anchors=(), prefix=TAG,
     return None, f"全列表扫描后未找到「{keyword}」"
 
 
-def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG):
+def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG,
+                          abort_check=None):
     """确保任务列表中的目标分组处于展开状态。
 
     判定顺序：读到子任务行 → 已展开；否则看分组图标（展开/折叠模板比
     分数）；折叠则点击图标并轮询子任务行出现。图标状态未知时按折叠处理
     点击一次；若实际是展开态会被收起，下一轮状态变为折叠后再点开（有限
     3 次，流程自愈，不会无限连点）。
+    abort_check：每个等待轮次调用，True=立即放弃（战斗中止损）。
     返回 (是否成功, 描述, 分组行或 None)。
     """
     last_info = "未知"
     for attempt in range(3):
+        if abort_check is not None and abort_check():
+            return False, "展开分组等待时放弃", None
         rows, bgr, _img, panel = _read_list(win)
         if rows is None:
             if panel is None and bgr is None:
@@ -718,6 +812,8 @@ def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG):
             f" ({click_pt[0]},{click_pt[1]})", "SYS")
         deadline = time.time() + TASK_PANEL_EXPAND_TIMEOUT
         while time.time() < deadline:
+            if abort_check is not None and abort_check():
+                return False, "展开分组等待时放弃", None
             time.sleep(TASK_PANEL_POLL_INTERVAL)
             rows2, bgr2, _img2, panel2 = _read_list(win)
             if rows2 is None or bgr2 is None or panel2 is None:
