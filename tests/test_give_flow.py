@@ -226,6 +226,140 @@ def test_pick_and_give_reports_hover_name_miss_separately(monkeypatch):
     assert "三级配饰盒子" in info
 
 
+def test_read_tooltip_full_accepts_regex_keyword(monkeypatch):
+    """类名别名用正则取提示行：「五叶属性卡」不中，「稀有五行属性卡！」命中。"""
+    import re
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return "frame"
+
+    monkeypatch.setattr(give_flow, "_hover", lambda win, x, y: True)
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    monkeypatch.setattr(give_flow.game_map, "ocr_region",
+                        lambda img, band: ([
+                            ("五叶属性卡", (0, 0, 10, 10), 1.0),
+                            ("稀有五行属性卡！", (0, 0, 10, 10), 1.0),
+                            ("气血：+10%", (0, 0, 10, 10), 1.0),
+                        ], None))
+    pattern = re.compile(r"稀有.{0,10}?(?:变身卡|属性卡)")
+    name, _attr, _level = give_flow.read_tooltip_full(
+        _Win(), (600, 400), pattern, band=(0, 0, 100, 100))
+    assert name == "稀有五行属性卡！"
+
+
+def test_pick_and_give_any_scans_storage_slots(monkeypatch):
+    """当前储物格没有目标 → 切格后继续全格悬停（未登记物品可能在任意格）。"""
+    monkeypatch.setattr(give_flow, "park_cursor", lambda win: None)
+    monkeypatch.setattr(give_flow, "_grid_skip_state",
+                        lambda win, use_catalog, keyword=None: ((850, 300), [], ()))
+    monkeypatch.setattr(give_flow.bag, "is_slot_panel_open", lambda win: True)
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    state = {"slot": 0}
+    clicks = []
+
+    def _click(win, x, y):
+        state["slot"] += 1
+        clicks.append((x, y))
+
+    monkeypatch.setattr(give_flow, "human_click", _click)
+
+    def _hover(win, pt, keyword, band=None):
+        # 第 2 个储物格（切格一次后）的某格才出现目标提示行
+        if state["slot"] == 1 and pt == (648, 410):
+            return "稀有五行属性卡！"
+        return None
+
+    monkeypatch.setattr(give_flow, "hover_item_name", _hover)
+    monkeypatch.setattr(give_flow, "_click_and_give",
+                        lambda win, pt, name, prefix:
+                        (True, f"已给与「{name}」"))
+    ok, info = give_flow.pick_and_give_any(
+        object(), accept=lambda n: "稀有" in n, keyword="稀有", prefix="[300环] ")
+    assert ok and "稀有五行属性卡" in info
+    assert clicks == [(850, 300 + give_flow.GIVE_SLOT_OFFSETS[0])]
+
+
+def test_empty_grid_points_detects_only_blank_cells():
+    """空格判定只看格子底色：有物品的格不会被判空，纯底色格才跳过。"""
+    import numpy as np
+
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    empty_cell = (648, 410)
+    for pt in give_flow._grid_points():
+        x, y = pt
+        img[y - 16:y + 16, x - 16:x + 16] = give_flow.GIVE_CELL_BG
+    # 一个有物品的格：画一块亮色
+    x, y = empty_cell
+    img[y - 10:y + 10, x - 10:x + 10] = (200, 200, 200)
+    empties = give_flow._empty_grid_points(img)
+    assert empty_cell not in empties
+    assert len(empties) == len(give_flow._grid_points()) - 1
+
+
+def test_scan_grid_hover_skips_registered_and_empty_cells(monkeypatch):
+    """模板命中（已登记非目标）与空格都不悬停；目标格照常悬停。"""
+    hovered = []
+    monkeypatch.setattr(give_flow, "hover_item_name",
+                        lambda win, pt, kw, band=None:
+                        hovered.append(pt) or ("目标物品" if pt == (648, 410)
+                                               else None))
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    monkeypatch.setattr(give_flow, "_click_and_give",
+                        lambda win, pt, name, prefix:
+                        (True, f"已给与「{name}」"))
+    cover = [(603, 320)]
+    empty = ((783, 455),)
+    ok, _info = give_flow._scan_grid_hover(
+        object(), accept=lambda n: n == "目标物品", keyword="目标物品",
+        tried=[], skip_pts=cover, empty_pts=empty)
+    assert ok
+    assert (603, 320) not in hovered       # 已登记物品：明确不是目标
+    assert (783, 455) not in hovered       # 空格
+    assert hovered[-1] == (648, 410)
+
+
+def test_catalog_cover_points_keeps_related_names(monkeypatch):
+    """目标名与已登记物品名同族（玄铁令/玄铁晶石）时不参与排除。"""
+    from src.device import items as catalog
+
+    def _entry(name):
+        return next(e for e in catalog.ITEMS.values() if e.name == name)
+
+    hits = {_entry("玄铁晶石").icon: [(0.95, 100, 100)],
+            _entry("海蓝石").icon: [(0.95, 200, 200)]}
+
+    monkeypatch.setattr(give_flow.game_map, "match_frame_all",
+                        lambda bgr, icon, threshold=0.8, region=None:
+                        hits.get(icon, []))
+    pts = give_flow._catalog_cover_points("frame", keyword="玄铁令")
+    assert (200, 200) in pts          # 名称不相关：可跳过悬停
+    assert (100, 100) not in pts      # 名称同族：保留悬停（可能是目标）
+
+
+def test_pick_and_give_any_alias_keeps_registered_cells(monkeypatch):
+    """正则别名（超级变身卡）不做已登记图标排除：同类卡也可能可交。"""
+    import re
+
+    calls = []
+    monkeypatch.setattr(give_flow, "park_cursor", lambda win: None)
+    monkeypatch.setattr(give_flow, "_grid_skip_state",
+                        lambda win, use_catalog, keyword=None:
+                        (calls.append(use_catalog) or (850, 300),
+                         [], ()))
+    monkeypatch.setattr(give_flow.bag, "is_slot_panel_open", lambda win: False)
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    hovered = []
+    monkeypatch.setattr(give_flow, "hover_item_name",
+                        lambda win, pt, kw, band=None:
+                        hovered.append(pt) or None)
+    give_flow.pick_and_give_any(
+        object(), accept=lambda n: False,
+        keyword=re.compile("稀有.*(?:变身卡|属性卡)"))
+    assert calls == [False]                # 别名场景不计算目录排除
+    assert (558, 320) in hovered           # 已登记物品的格子仍要悬停
+
+
 # ---- 储物格切换（给与面板一次只显示一个储物格） ----
 
 class _BoxBase:

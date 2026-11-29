@@ -66,6 +66,25 @@ def test_find_by_name_accepts_ocr_alias():
     assert items.find_by_name("完全不存在的物品") is None
 
 
+def test_task_alias_super_transform_card_matches_rare_cards():
+    """「超级变身卡」是类名：悬停提示「稀有xx变身卡/属性卡」都可交。
+
+    2026-11-29 用户口径：任务文案没有叫「超级变身卡」的具体物品，提示框
+    标题是「五叶属性卡」、描述行是「稀有五行属性卡！」。正则须匹配描述行，
+    标题行本身（不含「稀有」）不匹配；别名走类名正则而不是 find_by_name。
+    """
+    assert items.find_by_name("超级变身卡") is None
+    pattern = items.alias_hover_pattern("超级变身卡")
+    assert pattern is not None
+    assert pattern.search("稀有五行属性卡！")
+    assert pattern.search("稀有·变身卡")
+    assert not pattern.search("五叶属性卡")      # 标题行没有「稀有」
+    assert not pattern.search("超级变身卡")       # 任务原文不是悬停提示
+    assert items.alias_patterns("找一个超级变身卡") is not None
+    assert items.alias_patterns("猕猴桃") is None
+    assert items.alias_hover_pattern("猕猴桃") is None
+
+
 def test_find_all_by_name_returns_every_same_name_entry():
     """「属性13的云罗帐」按同名取全部条目：同名不同属性各有图标模板。
 

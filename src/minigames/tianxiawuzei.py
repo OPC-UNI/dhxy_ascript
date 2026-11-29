@@ -538,6 +538,15 @@ BEAST_WAIT_TIMEOUT = 8.0      # 人物操作后等召唤兽栏
 BEAST_CHAR_GRACE = 3.0        # 人物栏持续超过该时长 → 爆竹未生效
 AUTO_CANCEL_RECHECK = 0.6     # 等人物栏期间取消自动战斗的检查节奏（秒；本帧
                               # 复用判定，自动面板晚出现/重开都能及时取消）
+AUTO_CANCEL_RECHECK_AFTER_CLICK = 2.0  # 取消点击后的复查间隔：真面板
+                              # 点击「取消」后必消失（2026-11-29 用户确认：
+                              # 任何时候点了都会消失）；点击后仍反复命中只能
+                              # 说明点击没落到链接上/命中的不是面板链接——
+                              # 0.6s 连点会让该问题整场刷屏并连点战场
+                              # （2026-11-29 天下无贼实机 55 连点）
+AUTO_CANCEL_MAX_CLICKS = 4    # 单场战斗取消点击上限（防误判持续点战场）
+CANCEL_DIAG_INTERVAL = 60.0   # 取消自动反复命中的诊断帧保存限频（秒）
+_cancel_diag_last = 0.0       # 最近一次取消诊断帧保存时间
 BATTLE_TOTAL_TIMEOUT = 600.0  # 整场兜底（正常 3~5 回合）
 MAX_USES = 10                 # 开战赠送 10 个爆竹
 
@@ -931,17 +940,48 @@ def defend_beast(win):
     return True
 
 
-def _wait_phase(win, want, timeout, allow_end=True):
+def _dump_cancel_diag(img):
+    """取消自动反复命中时保存现场帧（限频 CANCEL_DIAG_INTERVAL）。
+
+    2026-11-29 实机：绿字「取消」覆盖率恒 0.943、连点 55 次不消失。
+    用户确认真面板点「取消」必消失（任何时刻），因此反复命中要么点击
+    没落到链接上、要么命中的不是面板链接（如含「取消」二字的绿色系统
+    聊天）——日志无法区分，首点后仍命中即存一帧到工程 logs/ 供定位。
+    保存失败只记日志，不影响战斗流程。
+    """
+    global _cancel_diag_last
+    now = time.time()
+    if now - _cancel_diag_last < CANCEL_DIAG_INTERVAL:
+        return
+    _cancel_diag_last = now
+    try:
+        d = app_utils._LOG_DIR
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / f"diag_autocancel_{time.strftime('%m%d-%H%M%S')}.png"
+        img.save(str(p))
+        log(f"[天下无贼] 取消自动反复命中，现场帧已保存: {p}", "WARN")
+    except Exception as e:
+        log(f"[天下无贼] 取消自动诊断帧保存失败: {e}", "WARN")
+
+
+def _wait_phase(win, want, timeout, allow_end=True, cancel_state=None):
     """等待右侧竖栏进入指定阶段。
 
     返回 want / 'ended' / 'timeout'；want='beast' 时若人物栏持续
     BEAST_CHAR_GRACE 秒仍在（爆竹未生效），提前返回 'char'。
     allow_end=False 用于开场「请等待」：此时战斗模板可能尚未出现，
     不能把「不在战斗」当成结束。
-    want='char' 期间每 AUTO_CANCEL_RECHECK 秒顺手取消自动战斗（用户
-    2026-11-27 规则）：上一场常规战斗挂上的自动会跨场持续，抢在投爆竹
-    前提交人物行动；取消后当前回合手动条随即出现，等待逻辑天然对齐。
-    自动面板晚于人物栏出现时也会在后续轮询被取消，不依赖开场时机。
+    want='char' 期间顺手取消自动战斗（用户 2026-11-27 规则）：上一场
+    常规战斗挂上的自动会跨场持续，抢在投爆竹前提交人物行动；取消后
+    当前回合手动条随即出现，等待逻辑天然对齐。自动面板晚于人物栏出现
+    时也会在后续轮询被取消，不依赖开场时机。
+    cancel_state（run_firecracker_battle 按场创建）：取消点击后的复查
+    间隔拉长到 AUTO_CANCEL_RECHECK_AFTER_CLICK、整场最多点击
+    AUTO_CANCEL_MAX_CLICKS 次。2026-11-29 实机：绿字「取消」覆盖率恒
+    0.943、连点 55 次仍未消失，在 0.6s 节奏下整场刷屏——真面板点
+    「取消」必消失（用户确认任何时刻都是这样），反复命中只能说明点击
+    没落到链接上/命中的不是面板链接，限流不影响正常取消。None 时保持
+    旧固定节奏（旧调用方/测试）。
     """
     deadline = time.time() + timeout
     char_since = 0.0
@@ -955,9 +995,30 @@ def _wait_phase(win, want, timeout, allow_end=True):
             time.sleep(0.12)
             continue
         bgr = game_map.bgr_frame(img)
-        if want == "char" and time.time() - last_auto_check >= AUTO_CANCEL_RECHECK:
-            last_auto_check = time.time()
-            battle_lib.cancel_auto_frame(win, bgr)  # 自动中才点击，自带日志
+        if want == "char":
+            if cancel_state is None:
+                due = time.time() - last_auto_check >= AUTO_CANCEL_RECHECK
+            else:
+                due = (time.time() >= cancel_state["next_check"]
+                       and cancel_state["clicks"] < AUTO_CANCEL_MAX_CLICKS)
+            if due:
+                last_auto_check = time.time()
+                if cancel_state is not None:
+                    cancel_state["next_check"] = time.time() + AUTO_CANCEL_RECHECK
+                if battle_lib.cancel_auto_frame(win, bgr):  # 自动中才点击，自带日志
+                    if cancel_state is not None:
+                        cancel_state["clicks"] += 1
+                        cancel_state["next_check"] = (
+                            time.time() + AUTO_CANCEL_RECHECK_AFTER_CLICK)
+                        if cancel_state["clicks"] == 2:
+                            # 首点后仍命中（真实面板已消失）→ 存现场帧
+                            _dump_cancel_diag(img)
+                        if (cancel_state["clicks"] >= AUTO_CANCEL_MAX_CLICKS
+                                and not cancel_state["warned"]):
+                            cancel_state["warned"] = True
+                            log(f"[天下无贼] 战斗型：取消自动已点击 "
+                                f"{AUTO_CANCEL_MAX_CLICKS} 次仍反复命中，"
+                                "本场停止重试（疑似绿字误判）", "WARN")
         phase = _bar_phase(bgr)
         if phase == want:
             if want == "char":
@@ -1023,10 +1084,16 @@ def run_firecracker_battle(win):
     hp = None
     uses = 0
     seen_char = False
-    battle_lib.cancel_auto(win)  # 尽早取消（自动中才点击）
+    # 取消自动重试预算（按场重置）：点击后拉长复查间隔并设上限，见
+    # _wait_phase 注释（2026-11-29 绿字误判整场连点 55 次教训）
+    cancel_state = {"clicks": 0, "next_check": 0.0, "warned": False}
+    if battle_lib.cancel_auto(win):  # 尽早取消（自动中才点击）
+        # 开场这次点击计入本场预算（误判时总额 4 次，不再无限重试）
+        cancel_state["clicks"] = 1
+        cancel_state["next_check"] = time.time() + AUTO_CANCEL_RECHECK_AFTER_CLICK
     while time.time() - started < BATTLE_TOTAL_TIMEOUT:
         phase = _wait_phase(win, "char", TURN_WAIT_TIMEOUT,
-                            allow_end=seen_char)
+                            allow_end=seen_char, cancel_state=cancel_state)
         if phase == "ended":
             log("[天下无贼] 战斗型：战斗已结束", "SYS")
             return True

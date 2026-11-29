@@ -1168,6 +1168,38 @@ def test_shadu_npc_point_left_edge_world_label():
     assert mingwang._shadu_npc_point(items) == (365, 582)
 
 
+def test_shadu_npc_bands_overlap_at_736_boundary():
+    """世界区两段 OCR 条带必须横向重叠（防 736 边界裁字）。
+
+    2026-11-29 蟠桃园[33,171] 实机连续 4 次把「沙都修罗」读成
+    「沙都」+「修罗」：名字压在 736 边界，第一段只截到前半截。
+    条带不变量：每段宽 ≤736（区域引擎不降采样小字名字）、两段在
+    736 边界横向重叠 ≥60px（4 字名字宽约 56px，任一位移至少一段
+    完整可见）、右段覆盖整窗宽。
+    """
+    left, right = mingwang.SHADU_NPC_BANDS
+    assert left[2] - left[0] <= 736 and right[2] - right[0] <= 736
+    assert left[2] == 736 and right[0] < 736
+    assert left[2] - right[0] >= 60
+    assert right[2] >= 1378
+
+
+def test_shadu_npc_point_full_name_beats_split_frags():
+    """边界碎框不得抢先：精确完整名优先，2+2 碎框不拼不成名。
+
+    重叠条带下压边界的名字会同时出现碎框与完整框（碎框「沙都修」
+    对 4 字名的模糊比 0.857 ≥ 0.85 阈值）；精确优先保证点击点取
+    完整框中心。只剩「沙都」+「修罗」两碎框时（条带仍失配）返回
+    None，不按半截名字的框点击。
+    """
+    items = [("沙都修", [700, 300, 736, 320], 0.95),      # 第一段碎框
+             ("沙都修罗", [700, 300, 776, 320], 1.0)]     # 第二段完整框
+    assert mingwang._shadu_npc_point(items) == (738, 260)
+    assert mingwang._shadu_npc_point(
+        [("沙都", [700, 300, 735, 320], 1.0),
+         ("修罗", [736, 300, 776, 320], 1.0)]) is None
+
+
 def test_shadu_scan_npc_prefers_template(monkeypatch):
     """先查 NPC 本体模板：命中直接返回模板中心，不再 OCR 文案。"""
     tpl = cv2.imread(R.img(mingwang.SHADU_NPC_ICON), cv2.IMREAD_COLOR)

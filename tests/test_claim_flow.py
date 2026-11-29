@@ -503,7 +503,8 @@ def test_open_claim_map_coord_nav_uses_start_navigation(
         monkeypatch, coord_nav_enabled):
     """坐标化开关开启且给出 map_coord：走 map_nav 坐标点击（不开旧地图）。
 
-    trusted（2026-11-25）：固定领取点有标定直点，免悬停校验。
+    trusted（2026-11-25）：固定领取点有标定免采样瞄准直接点（点击前
+    单次悬停校验见 map_nav trusted 用例）。
     """
     calls = _patch_open_env(monkeypatch)
     from src.device import map_nav

@@ -288,12 +288,28 @@ def _tooltip_level(items):
     return None
 
 
+def _line_matches(text, keyword):
+    """提示框行是否含关键词；keyword 可为 str 或已编译正则。
+
+    类名别名（「超级变身卡」→ 提示框描述行「稀有五行属性卡！」，用户
+    2026-11-29 口径）需要正则匹配：物品标题行「五叶属性卡」不含「稀有」，
+    单靠子串永远读不到名称（实机全格悬停 53s 报「读到 无」）。
+    """
+    if keyword is None:
+        return False
+    text = text or ""
+    if hasattr(keyword, "search"):
+        return keyword.search(text) is not None
+    return keyword in text
+
+
 def read_tooltip_full(win, pt, keyword, band=None):
     """悬停候选格 → OCR 提示框 → (名称行, 属性值或 None, 等级或 None)。
 
-    名称行取包含 keyword 的最短行（标题行最短，描述行很长）；属性值与
-    等级参考行分别供炼妖石属性给与/宝宝装备等级给与复核。band=None 时
-    按候选格动态取带（提示框随物品位置移动/翻转）。
+    名称行取匹配 keyword 的最短行（标题行最短，描述行很长）；keyword 可为
+    字符串或已编译正则（任务类名别名，见 _line_matches）。属性值与等级
+    参考行分别供炼妖石属性给与/宝宝装备等级给与复核。band=None 时按候选
+    格动态取带（提示框随物品位置移动/翻转）。
     """
     if not _hover(win, pt[0], pt[1]):
         return None, None, None
@@ -305,7 +321,7 @@ def read_tooltip_full(win, pt, keyword, band=None):
         band = tooltip_band(pt, img.size)
     items, _ = game_map.ocr_region(img, band)
     cands = [t for t, r, s in items
-             if s >= 0.55 and keyword in (t or "")]
+             if s >= 0.55 and _line_matches(t, keyword)]
     name = min(cands, key=len) if cands else None
     return name, _tooltip_attr(items), _tooltip_level(items)
 
@@ -351,6 +367,85 @@ def _grid_points():
     return [(x, y) for y in GIVE_GRID_Y for x in GIVE_GRID_X]
 
 
+# ---- 全格悬停前的模板排除（2026-11-29 用户要求）----
+# 未登记物品给与时逐格悬停读提示名很慢（实机 24 格约 53s），提示框搜索带
+# 还会把左侧任务追踪文字扫进来造成误读（2026-11-29 实机把追踪文案当成
+# 物品名点了空给与）。物品目录（含 item_bag 自动录入的背包物品）先对当前
+# 储物格做一次批量图标匹配，命中分数明确（≥0.9）的格子直接跳过：未知目标
+# 物品场景下，这些格子里的物品已经认出且明确不是目标（用户口径「需要 A
+# 就不要去看 B」）。
+# 任务类名别名（keyword 为正则，「超级变身卡」）**不做**图标排除：已登记的
+# 同类卡也可能可交（用户 2026-11-29「五叶变身卡」的提示名「稀有五行属性卡」
+# 也可以当「超级变身卡」提交），跳过会漏交；空格子仍可安全跳过。
+CATALOG_EXCLUDE_THRESHOLD = 0.9
+CATALOG_CELL_TOLERANCE = 12   # 图标命中中心与格中心的最大偏差（像素）
+# 空格子跳过：只跳确定是纯底色的格子（给与面板格底色与背包/双选一面板
+# 同款 (32,28,0)，采样 ±16px 不碰 45px 格距的格子边框）。颜色不符时
+# 不会有格子被判成空，等于不跳，安全兜底。
+GIVE_CELL_BG = (32, 28, 0)
+GIVE_CELL_HALF = 16
+GIVE_CELL_BG_DEV = 25
+GIVE_CELL_EMPTY_RATIO = 0.97
+
+
+def _names_related(a, b):
+    """两个物品名是否同族/相似（互含，或共享 ≥2 字片段）。
+
+    给与目标名与已登记物品名相似时（「玄铁令」vs「玄铁晶石」、OCR 变体），
+    不能仅凭图标把它当成「明确不是目标」跳过——宁可多悬停一格。
+    """
+    a, b = a or "", b or ""
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    return any(a[i:i + 2] in b for i in range(len(a) - 1))
+
+
+def _catalog_cover_points(bgr, keyword=None):
+    """物品目录全部图标在当前帧的命中点（给与面板全格悬停排除用）。
+
+    keyword（任务文案里的目标物品名）提供时，名称与之相似（见
+    _names_related）的已登记条目不参与排除——同名族物品可能正是目标。
+    """
+    pts = []
+    for entry in item_catalog.ITEMS.values():
+        if keyword and _names_related(keyword, entry.name):
+            continue
+        for _s, x, y in game_map.match_frame_all(
+                bgr, entry.icon, threshold=CATALOG_EXCLUDE_THRESHOLD,
+                region=GIVE_PANEL_BAND):
+            pts.append((int(x), int(y)))
+    return pts
+
+
+def _empty_grid_points(img):
+    """给与面板 6x4 格里确定为空格子的格中心（快速跳过悬停）。
+
+    只把「偏离格子底色像素 ≤3%」的格子判为空；底色不一致（换皮/遮挡）
+    时不会有格子被判空，调用方照常悬停，安全。
+    """
+    arr = np.asarray(img)[:, :, :3].astype(np.int16)
+    h, w = arr.shape[:2]
+    bg = np.array(GIVE_CELL_BG, dtype=np.int16)
+    out = []
+    for pt in _grid_points():
+        l, t = max(0, pt[0] - GIVE_CELL_HALF), max(0, pt[1] - GIVE_CELL_HALF)
+        r, b = min(w, pt[0] + GIVE_CELL_HALF), min(h, pt[1] + GIVE_CELL_HALF)
+        cell = arr[t:b, l:r]
+        if cell.size == 0:
+            continue
+        dev = np.abs(cell - bg).sum(axis=2) > GIVE_CELL_BG_DEV
+        if float(dev.mean()) <= 1.0 - GIVE_CELL_EMPTY_RATIO:
+            out.append(pt)
+    return out
+
+
+def _near_grid_point(pt, pts, tol=CATALOG_CELL_TOLERANCE):
+    """格中心 pt 是否落在任一已识别图标命中点附近（模板尺寸余量内）。"""
+    return any(abs(pt[0] - x) <= tol and abs(pt[1] - y) <= tol for x, y in pts)
+
+
 def _click_and_give(win, pt, name, prefix=""):
     """选中候选格并点给与按钮，返回 (ok, 描述)。"""
     human_click(win, pt[0], pt[1])
@@ -363,10 +458,19 @@ def _click_and_give(win, pt, name, prefix=""):
     return True, f"已给与「{name}」"
 
 
-def pick_and_give_any(win, accept, keyword, prefix=""):
-    """未知图标物品：逐格悬停读名称，命中条件后选物+给与（慢路径）。"""
-    tried = []
+def _scan_grid_hover(win, accept, keyword, tried, prefix="",
+                     skip_pts=(), empty_pts=()):
+    """扫当前储物格的 6x4 物品格：逐个悬停读名，命中即选中并给与。
+
+    skip_pts：已登记物品的图标命中点，附近格子跳过悬停（明确不是目标）；
+    empty_pts：确定空格的格中心，直接跳过。返回 (_click_and_give 的结果,
+    描述)；未命中返回 (None, "")。
+    """
+    skipped = 0
     for pt in _grid_points():
+        if pt in empty_pts or (skip_pts and _near_grid_point(pt, skip_pts)):
+            skipped += 1
+            continue
         name = hover_item_name(win, pt, keyword)
         time.sleep(CANDIDATE_GAP)
         if not name:
@@ -374,7 +478,65 @@ def pick_and_give_any(win, accept, keyword, prefix=""):
         tried.append(name)
         if accept(name):
             return _click_and_give(win, pt, name, prefix)
-    return False, f"全格悬停未找到匹配物品（读到 {tried or '无'}）"
+    if skipped:
+        log(f"{prefix}全格悬停跳过 {skipped} 格（空格/已登记非目标物品）", "INFO")
+    return None, ""
+
+
+def _grid_skip_state(win, use_catalog, keyword=None):
+    """截一帧（光标已归位）→ (储物格按钮坐标, 目录命中点, 空格点)。"""
+    img = win.capture(force_activate=False)
+    bgr = game_map.bgr_frame(img) if img is not None else None
+    if bgr is None:
+        return None, [], ()
+    base = game_map.match_frame_np(bgr, bag.BOX_ONE_CLOSE_ICON)
+    cover = _catalog_cover_points(bgr, keyword) if use_catalog else []
+    empty = tuple(_empty_grid_points(img))
+    return base, cover, empty
+
+
+def pick_and_give_any(win, accept, keyword, prefix=""):
+    """未知图标物品：逐格悬停读名称，命中条件后选物+给与（慢路径）。
+
+    keyword 可为字符串或已编译正则（任务类名别名「超级变身卡」→ 悬停
+    提示「稀有xx变身卡」/「稀有xx属性卡」，2026-11-29 用户口径）。
+    给与面板一次只显示一个储物格：当前格找不到时沿用 iter_slot_candidates
+    的储物格切换（切格前光标归位清提示框、切格前面板前台复检，绝不盲点），
+    所有格都扫完仍无命中才报失败（未登记物品可能放在任意储物格）。
+    每格先做模板排除：空格子、以及命中物品目录图标（≥0.9）的格子跳过
+    悬停（keyword 为字符串的未登记物品场景才排除已登记物品，正则别名
+    场景可能正是已登记的同类卡，不能排除）。
+    """
+    tried = []
+    scanned = 1
+    use_catalog = not hasattr(keyword, "search")
+    park_cursor(win)  # 清掉上一次悬停残留的提示框
+    # 储物格按钮坐标/模板排除必须在任何悬停之前从干净帧取
+    base, cover, empty = _grid_skip_state(
+        win, use_catalog, keyword if use_catalog else None)
+    res, info = _scan_grid_hover(win, accept, keyword, tried, prefix,
+                                 skip_pts=cover, empty_pts=empty)
+    if res is not None:
+        return res, info
+    if base is None:
+        return False, (f"全格悬停未找到匹配物品（扫 {scanned} 个储物格，"
+                       f"读到 {tried or '无'}）")
+    for _i, offset in enumerate(GIVE_SLOT_OFFSETS):
+        park_cursor(win)
+        if not bag.is_slot_panel_open(win):
+            log(f"{prefix}给与面板不在前台，中止储物格切换", "WARN")
+            break
+        human_click(win, base[0], base[1] + offset)
+        time.sleep(SLOT_SWITCH_WAIT)
+        scanned += 1
+        _base, cover, empty = _grid_skip_state(
+            win, use_catalog, keyword if use_catalog else None)
+        res, info = _scan_grid_hover(win, accept, keyword, tried, prefix,
+                                     skip_pts=cover, empty_pts=empty)
+        if res is not None:
+            return res, info
+    return False, (f"全格悬停未找到匹配物品（扫 {scanned} 个储物格，"
+                   f"读到 {tried or '无'}）")
 
 
 def pick_and_give(win, icon, accept, keyword, prefix=""):
@@ -830,6 +992,18 @@ def read_choice_cell(win, pt, prefix=""):
     return name, level, [t for t, _r, _s in lines]
 
 
+def _matcher_hit(accept, name, level, lines):
+    """调用选物匹配器：新契约 accept(name, level, lines)，兼容两参旧写法。
+
+    类名别名（「超级变身卡」）需要提示框全部行——标题行「五叶属性卡」
+    不含「稀有」，只给名称行永远匹配不到（2026-11-29 用户口径）。
+    """
+    try:
+        return bool(accept(name, level, lines))
+    except TypeError:
+        return bool(accept(name, level))
+
+
 def cell_selected(img, pt):
     """点击后物品格是否出现选中红框（只数格子外圈，防红色图标误判）。"""
     if img is None:
@@ -854,8 +1028,10 @@ def cell_selected(img, pt):
 def pick_choice_by_grid(win, matchers, prefix=""):
     """双选一面板：逐占用格悬停读提示框 → 按 matcher 顺序选物 → 点确定。
 
-    matchers 为 [(label, accept(name, level)), ...]，调用方按雅誉偏好排序；
-    accept 返回 True 表示该格物品满足该候选。返回 (status, 描述)：
+    matchers 为 [(label, accept(name, level, lines)), ...]，调用方按雅誉
+    偏好排序；lines 为提示框全部 OCR 行（类名别名需要，如「超级变身卡」
+    的提示框描述行「稀有五行属性卡！」），两参旧写法仍兼容。accept 返回
+    True 表示该格物品满足该候选。返回 (status, 描述)：
     - "given"：已选物并点确定、面板已关闭；
     - "empty"：物品格全部为空（两帧复核）——没有可交物品；
     - "no_match"：格子有物品但都不满足候选（读到名称/等级供排查）；
@@ -881,20 +1057,20 @@ def pick_choice_by_grid(win, matchers, prefix=""):
         return "empty", "物品格全部为空（两帧复核，没有可交物品）"
     reads = []
     for pt in occupied:
-        name, level, _lines = read_choice_cell(win, pt, prefix=prefix)
+        name, level, lines = read_choice_cell(win, pt, prefix=prefix)
         if name is None and level is None:
             # 有物品的格必然有提示框：读不到按瞬时失败重试一次
-            name, level, _lines = read_choice_cell(win, pt, prefix=prefix)
-        reads.append((pt, name, level))
+            name, level, lines = read_choice_cell(win, pt, prefix=prefix)
+        reads.append((pt, name, level, lines))
         lv = f"【等级】{level}级" if level is not None else ""
         log(f"{prefix}给与面板格 {pt}：{name or '(未读到提示框)'}{lv}", "INFO")
         time.sleep(CANDIDATE_GAP)
     park_cursor(win)  # 提示框可能盖住确定按钮
     chosen = None
     for label, accept in matchers or []:
-        for pt, name, level in reads:
+        for pt, name, level, lines in reads:
             try:
-                hit = bool(accept(name, level))
+                hit = _matcher_hit(accept, name, level, lines)
             except Exception:  # noqa: BLE001 —— 单个 matcher 异常不中断选物
                 hit = False
             if hit:
@@ -904,11 +1080,11 @@ def pick_choice_by_grid(win, matchers, prefix=""):
             break
     if chosen is None:
         if not any(n is not None or lv is not None
-                   for _p, n, lv in reads):
+                   for _p, n, lv, _lines in reads):
             return "read_failed", "物品格有物品但悬停未读到提示框"
         got = "、".join(
             f"{n or '?'}" + (f"({lv}级)" if lv is not None else "")
-            for _p, n, lv in reads)
+            for _p, n, lv, _lines in reads)
         return "no_match", f"物品格没有可交物品（读到 {got or '无'}）"
     pt, name, label = chosen
     human_click(win, pt[0], pt[1])

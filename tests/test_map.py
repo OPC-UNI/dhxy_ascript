@@ -141,6 +141,27 @@ def test_match_green_link_np_cross_template_and_region():
     assert score2 < 0.8
 
 
+def test_green_link_click_point_centroid_falls_back_to_pt():
+    """绿字点击点精修：质心落在模板绿字面内；无绿像素回退原匹配点。
+
+    2026-11-29 天下无贼实机：0.943 级非完美匹配时模板框中心可能偏出
+    可点击文字区（0.943 连点 55 次未取消），点击点改取帧内绿字质心。
+    """
+    tpl = _tpl("auto_cancel.png")
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    frame[100:100 + tpl.shape[0], 20:20 + tpl.shape[1]] = tpl
+    score, pt = game_map.match_green_link_np(frame, "auto_cancel.png")
+    assert score >= 0.95
+    x, y = game_map.green_link_click_point_np(frame, "auto_cancel.png", pt)
+    # 模板绿字 bbox 相对模板 x47..70 / y3..15（实测）
+    assert 20 + 47 <= x <= 20 + 70
+    assert 100 + 3 <= y <= 100 + 15
+    # 全黑帧无绿像素 → 原样回退，不越界
+    zero = np.zeros_like(frame)
+    assert game_map.green_link_click_point_np(
+        zero, "auto_cancel.png", pt) == pt
+
+
 def test_best_match_multi_np_two_templates():
     """同帧多模板取分（一次灰度转换）：命中模板返回中心，未命中低分。"""
     tpl = _tpl("fashu.png")

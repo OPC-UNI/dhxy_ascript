@@ -589,8 +589,9 @@ def _run_wuyi_chain(win, hover_before_click=False, report_condition=False,
             # 坐标化寻路（2026-11-21 默认开）：按巫医坐标开图标定点击，
             # 等同原固定像素点位；关闭开关回滚下方固定像素逻辑。
             # trusted（2026-11-25 用户指定）：巫医是固定 NPC 坐标、到达
-            # 判据宽松（坐标 ±5 或 NPC 模板可见），有标定直点免悬停校验；
-            # 无标定/越界立即回退下方固定像素点击（悬停不可用时不跳过巫医）
+            # 判据宽松（坐标 ±5 或 NPC 模板可见），有标定免采样瞄准直接
+            # 点（点击前单次悬停校验防面板几何漂移，封顶 ~1.05s）；无标定/
+            # 越界/采样失败回退下方固定像素点击（悬停不可用时不跳过巫医）
             ok, info, _pt = map_nav.start_navigation(
                 win, LINGSHOUCUN, WUYI_SPOT[0], WUYI_SPOT[1],
                 log_fn=lambda m: log(f"[修罗][巫医][坐标] {m}", "INFO"),

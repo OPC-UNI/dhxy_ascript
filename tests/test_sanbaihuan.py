@@ -440,6 +440,48 @@ def test_choice_give_panel_hands_candidates_to_picker(monkeypatch):
         ("sanbaihuan_give_tianshu.png", "天书残卷")]
 
 
+def test_super_transform_card_alias_full_grid_hover(monkeypatch):
+    """「超级变身卡」按类名正则做全格悬停，不能按原文关键词读空。
+
+    2026-11-29 实机：追踪「找到一个超级变身卡(5点雅誉)，并将其交给殷夫人」
+    → 给与面板全格悬停 53s 报「读到 无」。旧逻辑用「超级变身卡」原文做
+    提示行子串，而提示框实际是「五叶属性卡」+「稀有五行属性卡！」，永远
+    读不到名称；类名别名改用正则做悬停关键词与 accept。
+    """
+    text = ("急人所急江湖历练任务快去找到一个超级变身卡(5点雅誉)，"
+            "并将其交给殷夫人")
+    ocr_items = [(text, (10, 260, 300, 280), 0.99)]
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    monkeypatch.setattr(sb.give_flow, "give_choice_panel_in_items",
+                        lambda items: False)
+    monkeypatch.setattr(sb.give_flow, "give_panel_open", lambda img: True)
+    monkeypatch.setattr(sb.give_flow, "read_give_npc", lambda win: "殷夫人")
+    calls = {}
+
+    def _any(win, accept, keyword, prefix):
+        calls["keyword"] = keyword
+        calls["rare"] = accept("稀有五行属性卡！")
+        calls["title"] = accept("五叶属性卡")
+        return True, "已给与「稀有五行属性卡！」"
+
+    monkeypatch.setattr(sb.give_flow, "pick_and_give_any", _any)
+    assert sb._extra_dialog_handler(object(), ocr_items, object()) is True
+    assert hasattr(calls["keyword"], "search")   # 正则关键词，不是原文
+    assert calls["rare"] is True and calls["title"] is False
+    attempts, _vols = sb._give_plan(text, "超级变身卡", None)
+    assert attempts[0][0] == "alias" and attempts[0][1] == "超级变身卡"
+
+
+def test_choice_alias_matcher_uses_all_tooltip_lines():
+    """双选一面板类名匹配看提示框全部行：标题行「五叶属性卡」不含「稀有」。"""
+    pattern = sb.item_catalog.alias_hover_pattern("超级变身卡")
+    matcher = sb._alias_matcher(pattern)
+    lines = ["五叶属性卡", "稀有五行属性卡！", "气血：+10%"]
+    assert matcher("五叶属性卡", None, lines) is True
+    assert matcher("五叶属性卡", None, ["五叶属性卡"]) is False
+    assert matcher("稀有五行属性卡！", None) is True  # 无行时退回名称行
+
+
 def test_unregistered_phrase_still_uses_full_grid_hover(monkeypatch):
     """未登记物品（目录无图标）仍走全格悬停兜底。"""
     text = ("急人所急江湖历练任务快去找到一个玄铁令(5点雅誉)，"

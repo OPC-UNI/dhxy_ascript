@@ -240,7 +240,8 @@ def test_wuyi_chain_coord_nav_uses_map_coord(
         wuyi_chain, monkeypatch, coord_nav_enabled):
     """坐标化开关开启：巫医走位改走 map_nav 坐标点击，到达判据不变。
 
-    trusted（2026-11-25 用户指定）：固定巫医坐标有标定直点，免悬停校验。
+    trusted（2026-11-25 用户指定）：固定巫医坐标有标定免采样瞄准直接点
+    （点击前单次悬停校验见 map_nav trusted 用例）。
     """
     from src.device import map_nav
     started = {}

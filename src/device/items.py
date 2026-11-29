@@ -30,7 +30,10 @@
   按图标文件名取用见 threshold_for_icon（背包 find_item_in_bag 与给与
   面板匹配自动采用）。
 """
+import re
 from dataclasses import dataclass
+
+from .item_bag import BAG_ITEMS
 
 BAG = "bag"              # 普通背包（各储物格，bag.find_item_with_slots）
 TASK_BOX = "task_box"    # 背包-任务储物格（bag.open_task_box + find）
@@ -269,6 +272,17 @@ ITEMS = {
 }
 
 
+# 背包物品自动录入（2026-11-29 用户要求，长相思背包 1-4 页遍历，装备不录）：
+# 与手写条目同一张表——find_by_name / 给与图标路径 / 全格悬停前的模板排除
+# 直接可用（用户：未登记物品给与不要逐格 hover，已录入且明确不是目标的
+# 模板直接排除）。模板保留数量/角标（48x48 格截图），数量变化时同款实测
+# 分数 0.77-0.99，给与候选路径有悬停读名复核兜底，阈值放宽到 0.72
+# （同摄妖香/珍兽丹的思路，防数量变化后图标漏检）。
+for _bag_key, _bag_name, _bag_icon, _bag_note in BAG_ITEMS:
+    ITEMS[_bag_key] = ItemDef(_bag_key, _bag_name, _bag_icon, BAG, _bag_note,
+                              threshold=0.72)
+
+
 def item(key):
     """按 key 取物品登记；未知 key 抛 KeyError（调用方尽早暴露笔误）。"""
     try:
@@ -333,6 +347,45 @@ def find_by_name(text):
     （如「天外飞石」被识别成「天外石」，2026-11-27 实机）。
     """
     return _match_entries(ITEMS.values(), text)
+
+
+# ---- 任务文案类名别名 → 游戏悬停提示匹配规则 ----
+# 任务文案里的物品名不总是具体物品：2026-11-29 实机给与环文案
+# 「快去找到一个超级变身卡(5点雅誉)，并将其交给殷夫人」，背包里没有叫
+# 「超级变身卡」的物品；用户口径「超级变身卡 hover 提醒是 稀有xx变身卡、
+# 稀有xx属性卡，都可以」（实机提示框标题「五叶属性卡」+ 描述行「稀有
+# 五行属性卡！」）。这类名字是**类名**：没有固定名称与图标模板，给与时
+# 按提示框任意一行命中任一 pattern 即接受，只能走给与面板全格悬停
+# （pick_and_give_any）或逐格悬停（pick_choice_by_grid）。
+TASK_ALIAS_PATTERNS = {
+    "超级变身卡": (re.compile(r"稀有.{0,10}?(?:变身卡|属性卡)"),),
+}
+
+
+def alias_patterns(name):
+    """任务文案名 → 悬停提示匹配正则元组（类名别名；无则 None）。
+
+    name 含别名键即命中（任务文案可能带「一个」等前后缀）。
+    """
+    text = name or ""
+    for alias, patterns in TASK_ALIAS_PATTERNS.items():
+        if alias and alias in text:
+            return patterns
+    return None
+
+
+def alias_hover_pattern(name):
+    """任务文案名 → 单条悬停提示匹配正则（供悬停关键词与 accept 共用）。
+
+    多个 pattern 合并为一条正则；无别名返回 None。匹配时按 re.search
+    逐行使用（提示框名称行/描述行分开 OCR）。
+    """
+    patterns = alias_patterns(name)
+    if patterns is None:
+        return None
+    if len(patterns) == 1:
+        return patterns[0]
+    return re.compile("|".join(f"(?:{p.pattern})" for p in patterns))
 
 
 def find_all_by_name(name):

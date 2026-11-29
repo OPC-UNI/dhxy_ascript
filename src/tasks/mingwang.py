@@ -811,7 +811,15 @@ SHADU_WORLD_BAND = (0, 100, 1400, 760)
 # OCR 条带按 736 宽切两段（区域引擎 Det limit 'max'/736：宽 ≤736 的
 # 裁剪不缩放，14px 高 NPC 名按原尺寸检出；实测 1200 宽整条被压到
 # 736（0.61x）后小字 NPC 名直接漏检，736 宽分段 1.00 检出）。
-SHADU_NPC_BANDS = ((0, 100, 736, 760), (736, 100, 1400, 760))
+# **两段横向重叠 76px（第二段从 660 起）**：名字正好压在 736 边界时
+# 第一段只截到前半截——2026-11-29 蟠桃园[33,171] 实机连续 4 次把
+# 「沙都修罗」读成「沙都」+「修罗」两个碎框、站在 NPC 旁仍判「均未
+# 找到」（精确/模糊匹配都拼不上）；离线实测真实游戏名字标签中心
+# x=720~760 时旧条带拆出「玉泽」+「光辉」等碎框、重叠条带第二段
+# 完整检出。同客栈 AWANG_NAME_BANDS / world_target.NAME_BANDS 的边界
+# 修复（星魂归位 2026-11-19 左缘裁字教训）。重叠段重复识别由
+# _shadu_npc_point 的精确优先吸收（碎框不匹配完整名）。
+SHADU_NPC_BANDS = ((0, 100, 736, 760), (660, 100, 1378, 760))
 SHADU_OCR_MIN_SCORE = 0.55             # OCR 行置信度下限（同各任务模块）
 SHADU_WAYPOINTS = (                    # (小地图点击点, 目标地图坐标)
     ((739, 588), (126, 32)),
@@ -2110,24 +2118,36 @@ def _shadu_npc_point(items, panel_rect=None):
     排除把世界区目标连带切掉，路点 3 站在原地认不出 NPC。
     点击点取文案框中心正上方 SHADU_NPC_CLICK_OFFSET 像素（游戏 NPC
     名字渲染在角色下方，名字上方即角色本体，用户标定）。
+
+    **精确优先、模糊兜底**：两段 OCR 条带重叠 76px 后，压边界的名字
+    会同时出现碎框（如「沙都」/「修罗」）和完整框——碎框的 3 字模糊
+    命中（「沙都修」vs 4 字名 0.857 达 0.85 阈值）不得抢先，先扫一遍
+    精确包含，全部未命中才用第一个模糊命中。
     """
     if panel_rect is None:
         panel_rect = task_tracker.TRACK_REGION
+    exact = None
+    fuzzy = None
     for txt, rect, score in items:
         if score < SHADU_OCR_MIN_SCORE:
             continue
         if _rects_intersect(rect, panel_rect):
             continue
+        if int(rect[1]) - SHADU_NPC_CLICK_OFFSET <= 0:
+            continue
         text = norm_text(txt)
-        if not any(name in text for name in SHADU_NPC_TEXTS) \
-                and not _fuzzy_contains(text, SHADU_NPC_TEXT, threshold=0.85):
-            continue
-        x = (rect[0] + rect[2]) // 2
-        y = rect[1] - SHADU_NPC_CLICK_OFFSET
-        if y <= 0:
-            continue
-        return int(x), int(y)
-    return None
+        if any(name in text for name in SHADU_NPC_TEXTS):
+            exact = rect
+            break
+        if fuzzy is None and _fuzzy_contains(text, SHADU_NPC_TEXT,
+                                             threshold=0.85):
+            fuzzy = rect
+    rect = exact if exact is not None else fuzzy
+    if rect is None:
+        return None
+    x = (rect[0] + rect[2]) // 2
+    y = rect[1] - SHADU_NPC_CLICK_OFFSET
+    return int(x), int(y)
 
 
 def _shadu_near(pos, target):

@@ -698,10 +698,16 @@ def _cancel_auto_frame(win, img):
         if band_score > link_score:
             link_score, link_pt = band_score, band_pt
     if link_score >= AUTO_LINK_THRESHOLD:
-        human_click(win, link_pt[0], link_pt[1])
+        # 点击点取帧内绿字质心：模板框 106x24、绿字只占 x47..70，非完美
+        # 匹配（覆盖率 0.943 级）时框中心可能偏出可点击文字区。真面板点
+        # 「取消」必消失（用户确认任何时刻），2026-11-29 天下无贼实机
+        # 0.943 连点 55 次未消失 → 点击没落到链接上，故须按实际字形取点
+        px, py = game_map.green_link_click_point_np(
+            img, AUTO_CANCEL_ICON, link_pt)
+        human_click(win, px, py)
         _park_mouse(win)  # 鼠标移开，避免遮挡操作条
-        log(f"[战斗] 检测到自动战斗（取消链接覆盖率={link_score:.3f}），"
-            "已点击取消自动恢复手动", "SYS")
+        log(f"[战斗] 检测到自动战斗（取消链接覆盖率={link_score:.3f} "
+            f"@({px},{py})），已点击取消自动恢复手动", "SYS")
         # 等待操作条恢复手动（自动按钮出现即恢复；两变体任一出现）
         _wait_auto_button(win, AUTO_CANCEL_SETTLE)
         return True

@@ -4429,8 +4429,10 @@ def start_navigation(win, target, x, y, log_fn=None, on_map_open=None,
     失败/中断路径清理残留地图与寻路面板。
     on_map_open：目标地图打开后、点击前回调（领取流程读小地图「任务」
     筛选状态等）。回调异常只记日志、不影响寻路。
-    trusted：有标定直接点（免悬停校验/采样），固定领取点专用；无标定
-    立即失败由调用方回退固定像素点（见 _start_impl）。
+    trusted：有标定就免采样瞄准直接点，但点击前做**一次**悬停校验防
+    标定过期（2026-11-28 小地图面板可拖动/缩放的教训；读回超差回退完整
+    采样，浮层不可用免校验直点），固定领取点专用；无标定/采样失败由
+    调用方回退固定像素点（见 _start_impl）。
     keep_putong：True 时保留小地图「普通」筛选勾选（不清除）——300环
     领取需要点小地图 NPC 名绿字，调用方在 on_map_open 里勾选、点击后
     自行取消（用户 2026-11-26 规则，普通勾选有 NPC 名吃点击的风险）。
@@ -4479,12 +4481,13 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
     pos_hint：调用方已知的当前位置（read_map_position 同形元组）——只
     用于路线判断（预走路/同图/层内），传入后免一次截帧+位置 OCR；
     坐标不参与决策（位移基线在点击后另读）。
-    trusted：有会话/内置标定就直接点（免悬停校验/采样），固定领取点等
+    trusted：有会话/内置标定就免采样瞄准直接点，但点击前做一次悬停
+    校验（读回超差回退完整采样，浮层不可用免校验直点），固定领取点等
     坐标容差大的目标专用；无标定/越界立即失败，由调用方回退固定像素点
     （见 claim_flow.open_claim_map）。
     ctx：base/layer/point/t_start/t_map/t_bar/t_click/open_dt/prewalk_dt/
-    layer_entry/xunlu_entry（大雁塔跨层走寻路面板：面板被目的地地图窗口
-    遮住，需等点击起点、位移启动后先关地图再补关面板）。
+    layer_entry/xunlu_entry/click_phase（大雁塔跨层走寻路面板：面板被
+    目的地地图窗口遮住，需等点击起点、位移启动后先关地图再补关面板）。
     """
     t_start = time.time()
 
@@ -4658,12 +4661,15 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
         return False, err, None
     assert point is not None  # 类型收窄：ok=True 时 point 非 None
     t_click = time.time()
+    # trusted 直点没有采样/瞄准修正，这段耗时就是单次悬停校验+点击：
+    # 标签区分开，日志不再让人误读成每次领取都在「瞄准」
+    click_phase = "悬停校验+直点" if trusted else "标定+瞄准点击"
     emit(f"点击地图点 {point} 开始寻路"
-         f"（标定+瞄准点击 {t_click - t_bar:.1f}s）")
+         f"（{click_phase} {t_click - t_bar:.1f}s）")
     return True, "", {
         "base": base, "layer": layer, "point": point,
         "t_start": t_start, "t_map": t_map, "t_bar": t_bar,
-        "t_click": t_click, "open_dt": open_dt,
+        "t_click": t_click, "open_dt": open_dt, "click_phase": click_phase,
         "prewalk_dt": prewalk_dt, "layer_entry": layer_entry,
         "xunlu_entry": xunlu_entry,
     }
@@ -4697,6 +4703,7 @@ def _navigate_impl(win, target, x, y, emit, verbose=False, allow_restart=False,
     prewalk_dt = ctx["prewalk_dt"]
     layer_entry = ctx["layer_entry"]
     xunlu_entry = ctx.get("xunlu_entry", False)
+    click_phase = ctx.get("click_phase", "标定+瞄准点击")
 
     before = _read_pos(win)
     if not _wait_movement(win, before):
@@ -4737,7 +4744,7 @@ def _navigate_impl(win, target, x, y, emit, verbose=False, allow_restart=False,
     if layer_entry > 0:
         parts.append(f"进层等待 {layer_entry:.1f}s")
     parts += [f"搜索条定位 {t_bar - t_map:.1f}s",
-              f"标定+瞄准点击 {t_click - t_bar:.1f}s",
+              f"{click_phase} {t_click - t_bar:.1f}s",
               f"行走到达 {t_end - t_click:.1f}s",
               f"总计 {t_end - t_start:.1f}s"]
     timing = "、".join(parts)

@@ -52,6 +52,11 @@
   「认真擦拭古籍」→ 规则面板「开始」→ 记住飘过的灰尘黑点（约 3 秒），
   消失后每个坐标点两下（第一下浮现、第二下擦净），多批循环到倒计时
   结束；面板在场即接管（模板锚点判定），见 `_wait_handler`。
+- 卜卦盘三才归位（妙趣横生变体，2026-11-29 实机）：minigames/
+  sanbaihuan_bugua —— 凌紫萱对话框「拿来让我试试。」→ 卜卦盘面板，
+  开局字形随机、目标唯一（天上/人左下/地右下/太极居中）；点齿轮=
+  周围 4 格顺时针转一位，反向 BFS 全局策略表求最短点击序列；面板
+  关闭即完成（实机推进下一环「安抚灵兽」）。
 """
 import random
 import re
@@ -83,6 +88,7 @@ from ..device.dialog_common import (_click_green_option_once,
                                     WalkGuard)
 from ..minigames import huafu as huafu_mini
 from ..minigames import memory_dots as chenai_mini
+from ..minigames import sanbaihuan_bugua as bugua_mini
 from ..minigames import sanbaihuan_jiesuo as jiesuo_mini
 from ..minigames import sanbaihuan_jigsaw as jigsaw
 from ..minigames import tianxiawuzei as txwz
@@ -1803,8 +1809,10 @@ def _give_plan(text, phrase, entry):
     一或二(3点雅誉)」：任务接受任一件，按设置排序——高雅誉值优先先试
     千年魂石(40)，低雅誉值优先先试天书残卷(3)。返回 (attempts,
     tianshu_vols)：attempts=[(kind, name, entry)]，kind="registered"/
-    "unknown"（未登记物品的 name 作全格悬停 keyword）；tianshu_vols 为
-    文案里全部天书卷号（旧面板按卷号 accept）。
+    "alias"/"unknown"（alias=任务文案类名别名，如「超级变身卡」→ 悬停
+    提示「稀有xx变身卡」/「稀有xx属性卡」，按 item_catalog.TASK_ALIAS_
+    PATTERNS 的提示框正则匹配；unknown=未登记物品，name 作全格悬停
+    keyword）；tianshu_vols 为文案里全部天书卷号（旧面板按卷号 accept）。
     """
     offers = task_info.parse_give_offers(text)
     if offers:
@@ -1814,7 +1822,9 @@ def _give_plan(text, phrase, entry):
         for offer in ordered:
             ent = item_catalog.find_by_name(offer.name)
             if ent is None:
-                attempts.append(("unknown", offer.name, None))
+                kind = ("alias" if item_catalog.alias_patterns(offer.name)
+                        else "unknown")
+                attempts.append((kind, offer.name, None))
                 continue
             if ent.key == "tianshu":
                 vols |= set(offer.volumes)
@@ -1828,8 +1838,13 @@ def _give_plan(text, phrase, entry):
         # 已登记物品用目录规范名做给与面板关键词（任务文案可能是 OCR
         # 变体/别名，如「天外石」→ 天外飞石；用原文会匹配不上悬停名）
         name = entry.name if entry is not None else phrase
-        attempts.append(("registered" if entry is not None else "unknown",
-                         name, entry))
+        if entry is not None:
+            kind = "registered"
+        elif item_catalog.alias_patterns(name):
+            kind = "alias"
+        else:
+            kind = "unknown"
+        attempts.append((kind, name, entry))
     for reg in _registered_entries_in_text(text):
         if entry is not None and reg.key == entry.key:
             continue
@@ -2016,32 +2031,49 @@ def _choice_give_log(key, ok, msg, detail=""):
 
 def _level_matcher(low, high):
     """等级类别候选：提示框等级落在 [low, high] 即可交。"""
-    def accept(_name, level):
+    def accept(_name, level, _lines=None):
         return level is not None and low <= level <= high
     return accept
 
 
 def _name_matcher(keyword):
     """按提示框物品名匹配（已登记规范名 / 未登记文案名互含兜底在外面）。"""
-    def accept(name, _level):
+    def accept(name, _level, _lines=None):
         return bool(name) and keyword in name
     return accept
 
 
 def _volume_matcher(volumes):
     """天书残卷按卷号（提示名「天书残卷 第三卷」）匹配。"""
-    def accept(name, _level):
+    def accept(name, _level, _lines=None):
         return volume_of(name) in volumes
+    return accept
+
+
+def _alias_matcher(pattern):
+    """任务文案类名别名（「超级变身卡」）：提示框任意一行命中正则即可交。
+
+    实际物品是「稀有xx变身卡」/「稀有xx属性卡」（2026-11-29 用户口径）；
+    提示框标题行是「五叶属性卡」、描述行才是「稀有五行属性卡！」，只给
+    名称行匹配不到「稀有」，必须看全部提示框行（lines），无行时退回名称行。
+    """
+    def accept(name, _level, lines=None):
+        texts = [t for t in (lines or ()) if t]
+        if not texts and name:
+            texts = [name]
+        return any(pattern.search(t) for t in texts)
     return accept
 
 
 def _choice_matchers(offers):
     """双选一面板候选匹配器（雅誉偏好排序）→ (matchers, all_registered)。
 
-    matchers = [(label, accept(name, level)), ...]：
+    matchers = [(label, accept(name, level, lines)), ...]：
     - 等级类别文案（「11~14级装备」）：按提示框【等级】行区间判定——装备
       类别无法逐件登记图标/名称模板（用户 2026-11-28）；
     - 天书残卷：按提示名卷号（与图标路径同规则）；
+    - 任务类名别名（「超级变身卡」）：提示框任意行命中正则（「稀有xx
+      变身卡」/「稀有xx属性卡」，2026-11-29 用户口径）；
     - 已登记物品：提示名包含规范名；未登记物品：提示名与文案名互含兜底。
     all_registered=True 表示全部候选都有图标模板，调用方优先走图标快
     路径（一帧批量定位，免逐格悬停）。
@@ -2058,8 +2090,11 @@ def _choice_matchers(offers):
             continue
         ent = item_catalog.find_by_name(offer.name)
         if ent is None:
-            matchers.append((offer.label(),
-                             _name_matcher(offer.name)))
+            alias = item_catalog.alias_hover_pattern(offer.name)
+            if alias is not None:
+                matchers.append((offer.label(), _alias_matcher(alias)))
+            else:
+                matchers.append((offer.label(), _name_matcher(offer.name)))
             all_registered = False
             continue
         if ent.key == "tianshu":
@@ -2327,11 +2362,18 @@ def _extra_dialog_handler(win, items, img_np):
             detail = f"目录物品「{name}」（{ent.icon}）"
             ok, info = give_flow.pick_and_give(
                 win, ent.icon, accept=accept, keyword=name, prefix=TAG)
-        else:
+        elif kind == "unknown":
             accept = lambda n, kw=name: kw in (n or "") or (n or "") in kw
             detail = f"未登记物品「{name}」（全格悬停兜底）"
             ok, info = give_flow.pick_and_give_any(
                 win, accept=accept, keyword=name, prefix=TAG)
+        else:  # alias：任务文案类名别名（「超级变身卡」），按提示框正则
+            pattern = item_catalog.alias_hover_pattern(name)
+            accept = lambda n, p=pattern: p.search(n or "") is not None
+            detail = (f"任务类名「{name}」（悬停提示匹配 "
+                      f"{pattern.pattern}，全格悬停兜底）")
+            ok, info = give_flow.pick_and_give_any(
+                win, accept=accept, keyword=pattern, prefix=TAG)
         log(f"{TAG}给与面板：{detail} → {info}", "SYS" if ok else "WARN")
         if ok:
             return True
@@ -2355,7 +2397,9 @@ TASK_ACCEPT_OPTIONS = ("一切就交给我吧", "交给我吧",
                        "解开这奇锁",
                        # 天下无贼（2026-11-27 实机）：乌鸡国王后对话三选项
                        # 「毛贼！休想逃！(130分以上即可通关)」「找你有其他
-                       # 事情」「天下无贼，只是一个梦。」，点第一个进小游戏
+                       # 事情」「天下无贼，只是一个梦。」，点第一个进小游戏；
+                       # 卜卦盘环（妙趣横生，2026-11-29 实机）凌紫萱对话
+                       # 选项「拿来让我试试。」同款文案，共用本条目
                        "拿来让我试试",
                        "认真擦拭古籍",
                        # 整理货物（妙趣横生变体，2026-11-28 用户提供玩法）：
@@ -2792,6 +2836,14 @@ def _wait_handler(win, items, img_np, img):
     bgr = game_map.bgr_frame(img)
     # 四锁四色钥匙开锁（妙趣横生变体，2026-11-27 实机）：面板在场即接管
     if _jiesuo_tick(win, bgr, items, img):
+        return True
+    # 卜卦盘三才归位（妙趣横生变体，2026-11-29 实机）：面板在场即接管——
+    # 读盘面字形位置 → BFS 最短齿轮序列 → 逐击转动；面板关闭即完成，
+    # 求解入口/节奏全部收敛在小游戏模块（minigames/sanbaihuan_bugua.py）
+    if bugua_mini.is_ready(bgr):
+        log(f"{TAG}检测到「卜卦盘」小游戏面板，开始三才归位求解", "SYS")
+        ok, info = bugua_mini.play(win, first_img=img, prefix=TAG)
+        log(f"{TAG}卜卦盘：{info}", "SYS" if ok else "WARN")
         return True
     # 擦拭古籍（妙趣横生变体，2026-11-28 实机）：面板在场即接管——
     # 规则面板「开始」点击、黑点记忆、逐点两下擦净都在小游戏模块闭环。

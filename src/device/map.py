@@ -789,6 +789,36 @@ def match_green_link_np(img_np, icon, region=None):
         (ox + max_loc[0] + tw // 2, oy + max_loc[1] + th // 2)
 
 
+def green_link_click_point_np(img_np, icon, pt):
+    """绿字链接点击点精修：取帧内绿字实际像素质心（无绿像素回退原 pt）。
+
+    match_green_link_np 返回的是**模板框中心**：auto_cancel.png 模板为
+    106x24，绿字只占 x47..70/y3..15，框中心离文字左缘仅 6px。非完美
+    匹配（面板缩放/半透明渲染，实机覆盖率 0.943）时框中心可能落在文字
+    可点区边缘之外——2026-11-29 天下无贼实机：0.943 反复命中并点击 55 次
+    仍未取消（真实面板点「取消」必消失，用户确认任何时刻都是这样）。
+    以模板掩码 ∩ 帧亮绿像素的质心作为点击点：完美匹配时落在绿字中心
+    （实测真实面板质心 ≈(81,777)，原框中心 (76,780) 同样可点），偏移
+    匹配时跟随实际绿字。
+    """
+    tpl_mask = _green_link_mask(icon)
+    if tpl_mask is None or img_np is None:
+        return pt
+    th, tw = tpl_mask.shape
+    x0 = int(pt[0]) - tw // 2
+    y0 = int(pt[1]) - th // 2
+    x0 = max(0, min(x0, img_np.shape[1] - tw))
+    y0 = max(0, min(y0, img_np.shape[0] - th))
+    win = img_np[y0:y0 + th, x0:x0 + tw]
+    if win.shape[:2] != (th, tw):
+        return pt
+    hit = _bright_green_mask(win).astype(np.float32) * tpl_mask
+    if hit.sum() <= 0:
+        return pt
+    ys, xs = np.nonzero(hit)
+    return (int(round(x0 + xs.mean())), int(round(y0 + ys.mean())))
+
+
 def find_templates(win, icon, threshold=0.8):
     """在游戏窗口内查找模板的全部匹配，返回 [(x, y), ...] 窗口相对坐标列表。
 

@@ -298,6 +298,34 @@ def test_wait_phase_cancels_auto_during_char_wait(monkeypatch):
     assert calls == []
 
 
+def test_wait_phase_cancel_clicks_capped_with_diag(monkeypatch):
+    """取消点击反复命中（点击无效/绿字误判）时限次 + 只告警一次 + 存现场帧。
+
+    2026-11-29 实机：绿字「取消」覆盖率恒 0.943、连点 55 次不消失，
+    整场刷屏并持续点战场。cancel_state 传入后：首点后复查间隔拉长、
+    整场最多 AUTO_CANCEL_MAX_CLICKS 次，第二次点击（首点无效）存诊断帧。
+    """
+    from src.device import battle as battle_lib
+    frame = _rand_frame(20261130)
+    calls, diag, logs = [], [], []
+    monkeypatch.setattr(txwz, "AUTO_CANCEL_RECHECK_AFTER_CLICK", 0.01)
+    monkeypatch.setattr(txwz, "AUTO_CANCEL_MAX_CLICKS", 3)
+    monkeypatch.setattr(battle_lib, "battle_ended", lambda win: False)
+    monkeypatch.setattr(battle_lib, "cancel_auto_frame",
+                        lambda win, img: calls.append(1) or True)
+    monkeypatch.setattr(txwz, "_bar_phase", lambda bgr: None)
+    monkeypatch.setattr(txwz, "turn_red_pixels", lambda bgr: 0)
+    monkeypatch.setattr(txwz, "_dump_cancel_diag", lambda img: diag.append(1))
+    monkeypatch.setattr(txwz, "log",
+                        lambda msg, level="INFO": logs.append((level, msg)))
+    state = {"clicks": 0, "next_check": 0.0, "warned": False}
+    assert txwz._wait_phase(_FakeWin([frame]), "char", timeout=0.8,
+                            cancel_state=state) == "timeout"
+    assert len(calls) == 3            # 单场点击上限
+    assert len(diag) == 1             # 首点后仍命中 → 诊断帧一次
+    assert [lv for lv, _ in logs].count("WARN") == 1
+
+
 def _bag_frames(with_item_slot=None, count=4, bag_on=True):
     """预置 count 个「背包面板」帧；指定 slot 的帧里有大型爆竹。"""
     from src.device import bag as bag_lib
