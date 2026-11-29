@@ -412,6 +412,12 @@ def _catalog_cover_points(bgr, keyword=None):
     for entry in item_catalog.ITEMS.values():
         if keyword and _names_related(keyword, entry.name):
             continue
+        # 宝宝装备同族图标高度相似（木筝 vs 宝螺筝 0.933，2026-11-29 实机）：
+        # 模板命中不能当作「明确不是目标」的跳过证据——未知物品路径下同族
+        # 的另一件宝宝装备可能正是目标；等级给与走 pick_and_give_level 的
+        # 候选图标链路，不依赖这里排除。宁可多悬停几格。
+        if entry.category == "宝宝装备":
+            continue
         for _s, x, y in game_map.match_frame_all(
                 bgr, entry.icon, threshold=CATALOG_EXCLUDE_THRESHOLD,
                 region=GIVE_PANEL_BAND):

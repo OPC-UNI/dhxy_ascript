@@ -318,9 +318,19 @@ def test_give_panel_level_candidates_any(monkeypatch):
     monkeypatch.setattr(sb.give_flow, "pick_and_give_level", _pick)
     assert sb._extra_dialog_handler(object(), items, object()) is True
     assert calls["range"] == (1, 2)
-    assert calls["pairs"] == [("item_zhuangzi.png", "庄子"),
-                              ("item_cubuyi.png", "粗布衣"),
-                              ("item_muzheng.png", "木筝")]
+    # 2026-11-29 追加可乐可口背包采集的 7 件 1 级宝宝装备（用户口径：
+    # 孩子的装备，等级给与环需要），候选按登记顺序逐个尝试。
+    assert calls["pairs"] == [
+        ("item_zhuangzi.png", "庄子"),
+        ("item_cubuyi.png", "粗布衣"),
+        ("item_muzheng.png", "木筝"),
+        ("item_bumao.png", "布帽"),
+        ("item_fangjin.png", "方巾"),
+        ("item_yinzan.png", "银簪"),
+        ("item_caoxie.png", "草鞋"),
+        ("item_lingmaoshan.png", "翎毛扇"),
+        ("item_baiyushan.png", "白羽扇"),
+        ("item_baoluozheng.png", "宝螺筝")]
 
 
 # ---- 给与类（多选一：千年魂石或天书残卷一或二，2026-11-27 实机）----

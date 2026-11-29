@@ -327,7 +327,9 @@ def test_catalog_cover_points_keeps_related_names(monkeypatch):
         return next(e for e in catalog.ITEMS.values() if e.name == name)
 
     hits = {_entry("玄铁晶石").icon: [(0.95, 100, 100)],
-            _entry("海蓝石").icon: [(0.95, 200, 200)]}
+            _entry("海蓝石").icon: [(0.95, 200, 200)],
+            # 宝宝装备同族图标高度相似（木筝/宝螺筝 0.933）：不作排除证据
+            _entry("木筝").icon: [(0.99, 300, 300)]}
 
     monkeypatch.setattr(give_flow.game_map, "match_frame_all",
                         lambda bgr, icon, threshold=0.8, region=None:
@@ -335,6 +337,7 @@ def test_catalog_cover_points_keeps_related_names(monkeypatch):
     pts = give_flow._catalog_cover_points("frame", keyword="玄铁令")
     assert (200, 200) in pts          # 名称不相关：可跳过悬停
     assert (100, 100) not in pts      # 名称同族：保留悬停（可能是目标）
+    assert (300, 300) not in pts      # 宝宝装备：同族图标不参与排除
 
 
 def test_pick_and_give_any_alias_keeps_registered_cells(monkeypatch):

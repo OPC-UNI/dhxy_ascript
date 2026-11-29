@@ -235,6 +235,44 @@ ITEMS = {
         "muzheng", "木筝", "item_muzheng.png", BAG,
         "300环给与-宝宝装备（1级，用户 2026-11-27 提供 48x47）",
         category="宝宝装备", attr_value=1),
+    # 2026-11-29 可乐可口「当前格」实机采集的 1 级召唤兽（孩子）装备追加
+    # 候选：用户口径「这几个都是宝宝装备，也就是孩子装备，理论上需要录入，
+    # 找到1级或2级宝宝装备的任务中需要」。悬停提示框实读均
+    # 「性别要求：男/女/无」「等级：1级」；模板为 48x48 背包格截图（含格子
+    # 底色，给与面板同款底色），给与默认阈值 0.85 余量偏小 → 阈值 0.8，
+    # 误命中由悬停名称 + 「等级：N级」行复核兜底（同 pick_and_give_level）。
+    "bumao": ItemDef(
+        "bumao", "布帽", "item_bumao.png", BAG,
+        "300环给与-宝宝装备（1级，2026-11-29 可乐可口背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
+    "fangjin": ItemDef(
+        "fangjin", "方巾", "item_fangjin.png", BAG,
+        "300环给与-宝宝装备（1级，2026-11-29 可乐可口背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
+    "yinzan": ItemDef(
+        "yinzan", "银簪", "item_yinzan.png", BAG,
+        "300环给与-宝宝装备（1级，2026-11-29 可乐可口背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
+    "caoxie": ItemDef(
+        "caoxie", "草鞋", "item_caoxie.png", BAG,
+        "300环给与-宝宝装备（1级，2026-11-29 可乐可口背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
+    "lingmaoshan": ItemDef(
+        "lingmaoshan", "翎毛扇", "item_lingmaoshan.png", BAG,
+        "300环给与-宝宝装备（1级，2026-11-29 可乐可口背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
+    "baiyushan": ItemDef(
+        "baiyushan", "白羽扇", "item_baiyushan.png", BAG,
+        "300环给与-宝宝装备（1级，2026-11-29 可乐可口背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
+    # 乐器类宝宝装备提示框没有「性别要求」行（只有「宝宝的乐器…」+
+    # 「等级：1级」）；与木筝图标高度相似（实测 0.933），曾把本格误判为
+    # 已登记木筝跳过采集（2026-11-29 用户发现漏采）。采集工具的跳过证据
+    # 已排除 category="宝宝装备" 条目，见 skill 脚本 _cover_cells。
+    "baoluozheng": ItemDef(
+        "baoluozheng", "宝螺筝", "item_baoluozheng.png", BAG,
+        "300环给与-宝宝装备（1级，2026-11-29 可乐可口背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
     "zhuweiling": ItemDef(
         "zhuweiling", "助威令", "zhongzu_zhuweiling.png", BAG,
         "种族比武返程长安"),
