@@ -1387,6 +1387,51 @@ def test_chain_end_outcome():
     assert sb.chain_end_outcome(None) == "complete"
 
 
+# ---- 每周限制（用户 2026-11-29：每周领取一次 / 暂停续跑≤15次）----
+
+def test_week_key_and_pause_count_parse():
+    """自然周按周一~周日切分；任务详情「本周免费暂停次数 X/15」解析。"""
+    import datetime as dt
+    sunday = dt.datetime(2026, 11, 29, 23, 59).timestamp()
+    monday = dt.datetime(2026, 11, 30, 0, 1).timestamp()
+    assert sb.week_key(sunday) != sb.week_key(monday)
+    assert sb.week_key(sunday) == sb.week_key(
+        dt.datetime(2026, 11, 23, 0, 1).timestamp())
+    assert sb.parse_pause_count(
+        "任务状态：目前环数：1/300本周免费暂停次数：1/15") == (1, 15)
+    assert sb.parse_pause_count("本周免费暂停次数: 15/15") == (15, 15)
+    assert sb.parse_pause_count("任务状态：目前环数：1/300") is None
+
+
+def test_weekly_limit_reason_gates(monkeypatch):
+    """领取限一周一次；暂停续跑达上限即停，跨周旧读数失效。"""
+    monkeypatch.setattr(sb, "claimed_this_week", lambda w, week=None: True)
+    assert sb.weekly_limit_reason(object(), "none")
+    monkeypatch.setattr(sb, "claimed_this_week", lambda w, week=None: False)
+    assert sb.weekly_limit_reason(object(), "none") is None
+    # 无暂停读数（详情未读到该行）不误拦
+    assert sb.weekly_limit_reason(object(), "paused") is None
+    monkeypatch.setitem(sb._RING_STATE, "pause_used", 15)
+    monkeypatch.setitem(sb._RING_STATE, "pause_limit", 15)
+    monkeypatch.setitem(sb._RING_STATE, "pause_week", sb.week_key())
+    assert sb.weekly_limit_reason(object(), "paused")
+    monkeypatch.setitem(sb._RING_STATE, "pause_used", 14)
+    assert sb.weekly_limit_reason(object(), "paused") is None
+    # 跨周：旧周号的 15/15 不再生效，等任务栏重新读取
+    monkeypatch.setitem(sb._RING_STATE, "pause_used", 15)
+    monkeypatch.setitem(sb._RING_STATE, "pause_week", "2000-W01")
+    assert sb.weekly_limit_reason(object(), "paused") is None
+
+
+def test_claim_week_persisted_per_role_week():
+    """领取周记录按角色持久化：同一周命中，换周自动失效（跨重启）。"""
+    win = object()
+    assert sb.claimed_this_week(win, week="2026-W48") is False
+    sb.mark_claimed_this_week(win, week="2026-W48")
+    assert sb.claimed_this_week(win, week="2026-W48") is True
+    assert sb.claimed_this_week(win, week="2026-W49") is False
+
+
 # ---- 环数刷新止损（用户 2026-11-28：寻路不刷新 + 战斗中立即放弃） ----
 
 def _ring_state(monkeypatch):
@@ -1525,6 +1570,49 @@ def test_run_loop_paused_claims_then_tracks_strict(monkeypatch):
     assert claim_calls == ["paused"]
     assert follow_calls[0]["panel_absent_gone"] is True
     assert follow_calls[0]["timeout"] == sb.FOLLOW_TIMEOUT
+
+
+def test_run_loop_claim_marks_week_once(monkeypatch):
+    """领取成功即记录自然周；之后（同周）不再走去萧举人领取。"""
+    follow_calls, claim_calls = [], []
+    _prep_run_loop(monkeypatch,
+                   ("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成"),
+                   follow_calls, claim_calls)
+    marked = []
+    monkeypatch.setattr(sb, "mark_claimed_this_week",
+                        lambda w, week=None: marked.append(week))
+    with pytest.raises(_StopLoop):
+        sb.run_loop(object())
+    assert claim_calls == ["none"]
+    assert marked == [None]
+
+    # 同周再次启动：任务栏 none + 本周已领取 → 直接结束，不领取不跟踪
+    follow_calls2, claim_calls2 = [], []
+    _prep_run_loop(monkeypatch,
+                   ("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成"),
+                   follow_calls2, claim_calls2)
+    monkeypatch.setattr(sb, "claimed_this_week", lambda w, week=None: True)
+    ret = sb.run_loop(object())
+    assert "本周已领取过300环" in ret
+    assert claim_calls2 == [] and follow_calls2 == []
+
+
+def test_run_loop_skips_continue_when_pause_quota_exhausted(monkeypatch):
+    """任务栏「免费暂停次数 15/15」：不走去萧举人续跑，本周结束。"""
+    follow_calls, claim_calls = [], []
+
+    def _probe(w, p=sb.TAG):
+        sb._RING_STATE.update(pause_used=15, pause_limit=15,
+                              pause_week=sb.week_key())
+        return ("paused", 256, 300, "任务栏状态读取完成")
+
+    _prep_run_loop(monkeypatch,
+                   ("paused", 256, 300, "任务栏状态读取完成"),
+                   follow_calls, claim_calls)
+    monkeypatch.setattr(sb, "probe_chain", _probe)
+    ret = sb.run_loop(object())
+    assert "本周免费暂停次数已用完" in ret
+    assert claim_calls == [] and follow_calls == []
 
 
 # ---- 双选一面板：等级类别给与 + 缺物庭院打造（用户 2026-11-28）----

@@ -16,9 +16,15 @@
    按配置执行人物/召唤兽操作（第 1 回合），操作完成后立即点击自动
    （一轮就结束的战斗也挂上自动）；战斗结束时仍未挂上的，下一场
    进场补点一次自动
-2. 第 6/11/16... 场（每 5 场）：进入战斗后点击一次自动按钮——自动战斗
-   跨场持续，例行确认；已处于自动战斗时（按钮为取消自动）跳过不点
-3. 其余场次：不操作，交由游戏自动战斗
+2. 其余场次：进场探测自动面板——「取消」/「自动」两个绿字链接任一
+   在场 = 自动战斗中，两个都没命中 = 未在自动战斗（面板可被拖动到
+   任意位置，全帧定位带形状校验）。未在自动战斗时按战斗设置重新
+   执行人物/召唤兽操作并点自动（与第 1 场同流程；点击自动会把自动
+   战斗剩余回合数刷新回上限——游戏自动约 25 回合，耗尽后自动结束
+   转手动，2026-11-29 实机 12→24）。已在自动战斗时不点击、不操作，
+   交由游戏自动方案执行（方案由第 1 场手动操作写入，面板「首回合/
+   后续回合」可见）
+3. 组号队员：每 5 场同步一次（队员 pass 需逐个切 Tab，频率不提高）
 4. 每场战斗结束后检查血蓝条回满（战斗中不检查）
 5. 巫医对话框：文案含 WUYI_DIALOG_TEXTS 中任一（修罗「我是超级巫医…」、
    五倍「召唤兽和坐骑都是上天赐给我们的好朋友…」）时点击绿色选项
@@ -132,8 +138,15 @@ SKILL_CONFIRM_DELAY = 0.5   # 点击技能后等待面板收起
 AUTO_CANCEL_SETTLE = 1.5    # 点击取消自动后等待自动按钮出现的超时上限（快恢复即继续）
 
 # ---- 场次调度（进入战斗 = 一场战斗开始，回合变化不算） ----
-AUTO_REASSERT_EVERY = 5      # 每 5 场战斗进入战斗后点击一次自动按钮（第 1 场操作完成后点击）
-AUTO_ASSERT_TIMEOUT = 35     # 例行确认自动时等待自动按钮出现的超时（覆盖一整回合操作条）
+AUTO_REASSERT_EVERY = 5      # 组号队员自动同步节奏（每 5 场）：队员 pass 要逐个
+                             # 切 Tab，频率不宜过高；队长侧不看此节奏（每场进场
+                             # 探测自动面板，未自动才重做操作，见
+                             # _subsequent_battle_entry）
+AUTO_STATE_PROBE_TIMEOUT = 3.0     # 进场自动面板探测窗口（秒，最多 3 轮未命中）
+AUTO_STATE_PROBE_MISS_POLLS = 3    # 连续多少轮两个绿字链接都没命中 → 未在自动战斗
+                                   # （面板短暂闪烁不误判；未自动时手动操作条会等
+                                   # 30s 倒计时，1.5s 内确认仍能赶上第 1 回合）
+AUTO_ASSERT_TIMEOUT = 35     # 自动状态未判定时兜底点自动，等待自动按钮出现的超时（覆盖一整回合操作条）
 BATTLE_CONFIRM_POLLS = 2     # 战斗进入的连续轮询确认次数（防开场抖动）
 BATTLE_END_CONFIRM_POLLS = 4  # 战斗结束的连续轮询确认次数（0.5s×4=2s 窗口，
                               # 与原先 1s×2 相同，防回合间隙误判结束）
@@ -167,9 +180,12 @@ AUTO_ON_THRESHOLD = 0.9             # 自动中判定阈值（2026-11-23 用户�
 # 实机帧「取消」链接覆盖率 1.000，异体「自动」链接交叉 ≤0.61。
 AUTO_LINK_THRESHOLD = 0.8   # 取消链接覆盖率判定阈值（1.000 vs ≤0.61 余量充分）
 AUTO_LINK_SUSPICIOUS = 0.7  # 弱匹配告警下限（未达判定但疑似面板在场时提示）
-AUTO_PANEL_BAND = (0, 660, 360, 831)  # 自动面板搜索条带（1378x831 布局：
+AUTO_PANEL_BAND = (0, 660, 360, 831)  # 自动面板首选搜索条带（1378x831 布局：
                                       # 取消 @ (76,780)、自动 @ (153,777)，
-                                      # 上下/右侧均留 ≥50px 余量）
+                                      # 上下/右侧均留 ≥50px 余量）。面板可被
+                                      # 拖动到任意位置（2026-11-29 用户提示）：
+                                      # 本带只作首选，_cancel_auto_frame 依次
+                                      # 兜底底部操作条带与全帧
 
 # ---- 战斗 UI 搜索条带（快速匹配用，窗口相对坐标，实测 1378x831 布局） ----
 BANNER_BAND = (0, 40, 400, 240)  # 回合横幅带（第1/第2回合横幅实测 x34-121 y88-116）
@@ -679,7 +695,8 @@ def _cancel_auto_frame(win, img):
        0.85 点击门时中时不中——2026-11-28 捕捉环 21:04:56 取消自动
        =0.845 差 0.005 未点击，自动战斗抢走捕捉操作。绿字掩码只看
        文字形状（背景不参与），实机帧覆盖率 1.000，异体链接
-       （「自动」）交叉 ≤0.61。面板条带优先、全带兜底（面板漂移保险）。
+       （「自动」）交叉 ≤0.61。面板条带优先、底部条带/全帧兜底
+       （面板可被拖动到任意位置，2026-11-29 用户提示）。
     2) 灰模板旧路径（异体客户端/非绿字渲染兜底）：取消自动/自动按钮
        两模板任一 ≥0.9 视为自动中，取消模板 ≥0.85 才点击（弱匹配
        坐标不盲点：手动场景操作条「自动」按钮同样在场，只凭它的
@@ -690,13 +707,19 @@ def _cancel_auto_frame(win, img):
     band = _bar_band(img)
     link_score, link_pt = game_map.match_green_link_np(
         img, AUTO_CANCEL_ICON, region=AUTO_PANEL_BAND)
-    if link_score < AUTO_LINK_THRESHOLD:
-        # 条带未命中全带兜底（面板漂移保险）：掩码匹配实测条带 ~1ms、
-        # 全带 ~6ms，本函数按回合/场次调用（非轮询热路径），可接受
-        band_score, band_pt = game_map.match_green_link_np(
-            img, AUTO_CANCEL_ICON, region=band)
-        if band_score > link_score:
-            link_score, link_pt = band_score, band_pt
+    for region in (band, None):
+        # 面板可被拖动到任意位置（2026-11-29 用户提示）：条带未命中先
+        # 搜底部操作条带，再全帧兜底，固定条带不作为唯一来源。全帧必须
+        # 用形状校验版匹配——纯覆盖率对实心绿色区域（右上血条）同样给
+        # 1.0，实机已见 0.992 误命中（2026-11-29）。掩码匹配实测条带
+        # ~1.7ms、全帧 ~25ms；本函数按回合/场次调用（非轮询热路径）
+        if link_score >= AUTO_LINK_THRESHOLD:
+            break
+        matcher = (game_map.match_green_link_np if region is not None
+                   else game_map.match_green_link_shaped_np)
+        sub_score, sub_pt = matcher(img, AUTO_CANCEL_ICON, region=region)
+        if sub_score > link_score:
+            link_score, link_pt = sub_score, sub_pt
     if link_score >= AUTO_LINK_THRESHOLD:
         # 点击点取帧内绿字质心：模板框 106x24、绿字只占 x47..70，非完美
         # 匹配（覆盖率 0.943 级）时框中心可能偏出可点击文字区。真面板点
@@ -1010,9 +1033,9 @@ def handle_battle(win):
     不可用（旧布局/渲染差异）时保持原「按流程顺序」行为。
     返回 "auto_ok"（本场已挂上自动）或 "no_auto"（战斗结束时仍未挂上，
     供 watch_loop 在下一场战斗进场时补点一次自动）。
-    后续场次由 watch_loop 按场次调度（每 5 场例行点击一次自动，
-    其余场次交由游戏自动战斗），不再进入本函数；战斗结束的确认、
-    血蓝条检查与巫医对话框处理也统一在 watch_loop 中完成。
+    后续场次由 watch_loop 按场次调度（进场探测自动面板，未在自动战斗
+    时重做同样流程，见 _subsequent_battle_entry），不再进入本函数；
+    战斗结束的确认、血蓝条检查与巫医对话框处理也统一在 watch_loop 中完成。
     """
     actions = tab_group.leader_battle_actions()  # 队长解析：账号组号设置优先，
                                                  # 无则通用战斗设置（单号模式恒通用）
@@ -1193,15 +1216,18 @@ def _member_battle_alive(win):
 
 
 def _click_auto_once(win):
-    """进入战斗后点击一次自动按钮（每 5 场例行确认，自动战斗跨场持续）。
+    """点击一次自动按钮（自动状态未判定时的进场兜底）。
 
+    游戏自动战斗按回合数计上限（自动面板「自动还剩余 N 回合」，约
+    25 回合），耗尽后自动结束、战斗转手动；点击自动按钮会把剩余
+    回合数刷回上限（2026-11-29 实机 12→24），因此重做战斗操作后
+    点一次自动即可恢复整场自动战斗。
     已处于自动战斗时操作条显示「取消自动」而非「自动」，自动按钮
-    不会出现，轮询超时即跳过、不打扰；自动被关掉（如次数耗尽）时
-    点一次重新开启。操作条可能正处回合间隙，最多等待一整回合的
-    操作条周期；战斗结束（连续两轮确认）提前返回。单帧判定。
+    不会出现，轮询超时即跳过、不打扰。操作条可能正处回合间隙，最多
+    等待一整回合的操作条周期；战斗结束（连续两轮确认）提前返回。单帧判定。
     高性能模式：按钮位置固定（识别成功后记缓存），每轮询只在缓存
-    位置小 ROI 双模板比分数判定按钮态——「取消自动」直接视为例行
-    确认完成（原逻辑此情形空等 35s 超时），「自动」点击缓存坐标；
+    位置小 ROI 双模板比分数判定按钮态——「取消自动」直接视为确认完成
+    （原逻辑此情形空等 35s 超时），「自动」点击缓存坐标；
     连续未命中时每 6 次做一次全带复查（缓存漂移自愈：带区命中则
     清缓存重学并点击）。返回是否已确认/点击自动（组号模式据此触发
     队员自动 pass——已挂自动同样返回 True，队员 pass 顺势复确认）。
@@ -1224,12 +1250,13 @@ def _click_auto_once(win):
         if pos is not None:
             state = _auto_state_at(img, pos)
             if state == "cancel":
-                log("[战斗] 已处于自动战斗（取消自动按钮可见），例行确认完成（高性能缓存）", "INFO")
+                log("[战斗] 已处于自动战斗（取消自动按钮可见），无需点击（高性能缓存）", "INFO")
                 return True
             if state == "auto":
                 human_click(win, pos[0], pos[1])
                 _park_mouse(win)  # 鼠标移开，避免遮挡操作条
-                log(f"[战斗] 已点击自动按钮（每 5 场例行确认，高性能缓存 @ ({pos[0]},{pos[1]})）", "SYS")
+                log(f"[战斗] 已点击自动按钮（兜底恢复自动战斗，"
+                    f"高性能缓存 @ ({pos[0]},{pos[1]})）", "SYS")
                 return True
             cache_misses += 1
             if cache_misses >= AUTO_CACHE_MISS_CLEAR:
@@ -1243,7 +1270,8 @@ def _click_auto_once(win):
                     human_click(win, pt[0], pt[1])
                     _park_mouse(win)  # 鼠标移开，避免遮挡操作条
                     fixed_pos_set(AUTO_POS_CACHE_KEY, win, pt[0], pt[1])
-                    log("[战斗] 已点击自动按钮（每 5 场例行确认，缓存漂移已自愈）", "SYS")
+                    log("[战斗] 已点击自动按钮（兜底恢复自动战斗，"
+                        "缓存漂移已自愈）", "SYS")
                     return True
         else:
             pt = _match_auto_band(img)
@@ -1251,7 +1279,7 @@ def _click_auto_once(win):
                 human_click(win, pt[0], pt[1])
                 _park_mouse(win)  # 鼠标移开，避免遮挡操作条
                 fixed_pos_set(AUTO_POS_CACHE_KEY, win, pt[0], pt[1])  # 识别成功记缓存
-                log("[战斗] 已点击自动按钮（每 5 场例行确认）", "SYS")
+                log("[战斗] 已点击自动按钮（兜底恢复自动战斗）", "SYS")
                 return True
         time.sleep(BAR_POLL_INTERVAL)
     log("[战斗] 未识别到自动按钮（可能已处于自动战斗），本场不点击", "INFO")
@@ -1620,11 +1648,13 @@ def _handle_hezi(win, bgr=None):
 def _member_auto_pass_hook(win, wait_auto, act_configured=False):
     """组号模式：队长点完自动后遍历队员 Tab（仅激活时执行）。
 
-    队员与队长同场战斗，队长的自动触发时机即队员的触发时机
-    （首场 wait_auto=5s 等操作条、每 5 场例行 wait_auto=1s 多半已挂
-    自动跳过）。act_configured=True（首场/补挂自动场）：确认在队伍
-    中的队员按账号配置执行战斗动作（仅此一场）；每 5 场例行不执行
-    （自动跨场持续）。任何异常只记日志，不影响战斗监控主循环。
+    队员与队长同场战斗，但 pass 要逐个切 Tab，只能按节奏触发：首场
+    wait_auto=5s 等操作条；每 5 场例行 wait_auto=1s 多半已挂自动跳过
+    （队员同步保持每 5 场一次，不随队长侧提高）。
+    act_configured=True（首场/重做操作成功的场次）：确认在队伍中的队员
+    按账号配置执行战斗动作（仅此一场）；每 5 场例行不执行（动作设置
+    一次后由游戏自动方案重复执行）。任何异常只记日志，不影响战斗
+    监控主循环。
     """
     try:
         if tab_group.active():
@@ -1632,6 +1662,101 @@ def _member_auto_pass_hook(win, wait_auto, act_configured=False):
                                        act_configured=act_configured)
     except Exception as e:
         log(f"[战斗] 组号队员自动 pass 异常: {e}", "WARN")
+
+
+def _auto_panel_visible(img):
+    """单帧判定自动面板是否在场（「取消」/「自动」两个绿字链接任一命中）。
+
+    面板可被拖动到任意位置（2026-11-29 用户提示）：先搜面板首选条带，
+    未命中再全帧；全帧用形状校验版匹配——纯覆盖率会把右上绿色血条
+    当成「取消」（实机覆盖率 0.992），形状校验后拒掉（真链接 0.000、
+    血条 0.099）。img 为 BGR 帧。
+    """
+    for icon in (AUTO_CANCEL_ICON, AUTO_RESUME_ICON):
+        score, _pt = game_map.match_green_link_shaped_np(
+            img, icon, region=AUTO_PANEL_BAND)
+        if score >= AUTO_LINK_THRESHOLD:
+            return True
+        score, _pt = game_map.match_green_link_shaped_np(img, icon)
+        if score >= AUTO_LINK_THRESHOLD:
+            return True
+    return False
+
+
+def _probe_auto_active(win):
+    """进场探测是否处于自动战斗（看自动面板两个绿字链接，位置无关）。
+
+    返回 True（任一链接在场 = 自动中）/ False（连续
+    AUTO_STATE_PROBE_MISS_POLLS 轮询都没命中 = 未在自动战斗）/ None
+    （战斗结束/截图失败未判定，走旧兜底）。
+    面板短暂闪烁（战斗过渡帧实测覆盖率会落到 0.2）由连续未命中计数
+    过滤，不会把自动中误判成未自动。
+    """
+    deadline = time.time() + AUTO_STATE_PROBE_TIMEOUT
+    misses = 0
+    out_polls = 0
+    while time.time() < deadline:
+        img = win.capture(force_activate=False,
+                          format=WindowCaptureFormat.OPENCV)
+        if img is None:
+            time.sleep(BAR_POLL_INTERVAL)
+            continue
+        if is_in_battle_frame(img):
+            out_polls = 0
+        else:
+            out_polls += 1
+            if out_polls >= BATTLE_CONFIRM_POLLS:
+                return None
+        if _auto_panel_visible(img):
+            return True
+        misses += 1
+        if misses >= AUTO_STATE_PROBE_MISS_POLLS:
+            return False
+        time.sleep(BAR_POLL_INTERVAL)
+    return None
+
+
+def _subsequent_battle_entry(win, battle_no, pending_auto):
+    """后续场次（非第 1 场、无专属计划）进场调度，返回新的 pending_auto。
+
+    进场先探测自动面板（「取消」/「自动」两个绿字链接任一在场 = 自动中，
+    两个都没命中 = 未在自动战斗；面板可拖动，位置无关）：
+    - 已在自动战斗：不点自动、不重做操作（2026-11-29 用户规则：不必
+      每场点自动；自动方案由第 1 场手动操作写入，按回合重复执行）。
+      每 5 场同步一次组号队员；首场未挂上自动的顺带补一次队员配置动作。
+    - 未在自动战斗：按战斗设置重新执行人物/召唤兽操作并点自动（与第
+      1 场同流程；handle_battle 内点自动会把剩余回合数刷新回上限——
+      游戏自动约 25 回合，耗尽后自动结束转手动）。成功后组号队员补
+      执行一次配置动作（与队长对称）。
+    - 未判定（战斗结束/截图失败）：走旧兜底——每 5 场/首场补挂时点
+      一次自动，不重做操作。
+    """
+    state = _probe_auto_active(win)
+    if state is False:
+        log("[战斗] 未处于自动战斗，按战斗设置重新执行人物/召唤兽操作", "SYS")
+        result = handle_battle(win)
+        if result == "auto_ok":
+            _member_auto_pass_hook(win, wait_auto=True, act_configured=True)
+            return False
+        log("[战斗] 重新操作后仍未挂上自动，下一场继续检测", "WARN")
+        return True
+    _click_famen(win)  # 法门：每场第 1 回合点一次（未自动时由 handle_battle 内处理）
+    if state is True:
+        if battle_no % AUTO_REASSERT_EVERY == 1:
+            _member_auto_pass_hook(win, wait_auto=False)
+        elif pending_auto:
+            # 首场队员配置动作被跳过（队长自动未点成）：本场自动已确认，
+            # 补执行一次队员配置动作
+            _member_auto_pass_hook(win, wait_auto=True, act_configured=True)
+        return False
+    # 状态未判定：旧兜底（每 5 场例行/首场补挂时点一次自动）
+    if battle_no % AUTO_REASSERT_EVERY == 1:
+        if _click_auto_once(win):
+            _member_auto_pass_hook(win, wait_auto=False)
+    elif pending_auto:
+        if _click_auto_once(win):
+            _member_auto_pass_hook(win, wait_auto=True, act_configured=True)
+    return False
 
 
 def _end_poll_advance(in_battle, battle_frame, pos_readable, battle_elapsed,
@@ -1667,8 +1792,8 @@ def watch_loop(win):
     场次规则（不在战斗 → 进入战斗 → 战斗结束算一场战斗，回合变化不算；
     进入与结束均连续两次轮询确认，防战斗开场抖动与回合间隙误判）：
     - 第 1 场：handle_battle 按配置操作，操作完成后点击自动
-    - 第 6/11/16... 场（每 5 场）：进入战斗后点击一次自动按钮
-    - 其余场次：不操作，交由游戏自动战斗（自动战斗跨场持续生效）
+    - 其余场次：进场探测自动面板，未在自动战斗时按战斗设置重做操作
+      并点自动（见 _subsequent_battle_entry）
     每场战斗结束后检查血蓝条回满，并立即检查巫医对话框；
     非战斗时周期性检查巫医对话框（召唤兽受伤弹出的医治对话框）。
     组号模式：队长点完自动后遍历队员 Tab 点自动（_member_auto_pass_hook）；
@@ -1767,20 +1892,10 @@ def watch_loop(win):
                                 _member_auto_pass_hook(win, wait_auto=True,
                                                        act_configured=True)
                         else:
-                            # 自动使用法门：每场战斗第 1 回合点一次
-                            # （首场由 handle_battle 内处理）
-                            _click_famen(win)
-                            if battle_no % AUTO_REASSERT_EVERY == 1:
-                                if _click_auto_once(win):  # 每 5 场：点一次自动
-                                    _member_auto_pass_hook(win, wait_auto=False)
-                            elif pending_auto:
-                                if _click_auto_once(win):  # 首场未挂上自动：本场进场补点
-                                    # 首场队员配置动作被跳过（队长自动未点成）：
-                                    # 本场补执行一次后挂自动
-                                    _member_auto_pass_hook(win, wait_auto=True,
-                                                           act_configured=True)
-                                pending_auto = False
-                        # 其余场次：不操作，等待游戏自动战斗结束
+                            # 后续场次：探测自动面板，未在自动战斗时
+                            # 按战斗设置重做人物/召唤兽操作并点自动
+                            pending_auto = _subsequent_battle_entry(
+                                win, battle_no, pending_auto)
             else:
                 in_polls = 0
                 pos_hold = False  # 坐标路径结束后首帧非战斗画面：允许重新进入判定

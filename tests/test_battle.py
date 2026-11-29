@@ -753,6 +753,98 @@ def test_perform_member_actions_battle_end_rearms_after_cancel(monkeypatch):
     assert ("click_auto",) in calls
 
 
+# ---- 后续场次进场调度：自动面板探测，未自动才重做操作（2026-11-29） ----
+
+def _entry_env(monkeypatch, state=True, battle_ok=True, auto_ok=True):
+    calls = []
+
+    def _probe(win):
+        calls.append(("probe", state))
+        return state
+
+    monkeypatch.setattr(battle, "_probe_auto_active", _probe)
+    monkeypatch.setattr(battle, "_click_famen",
+                        lambda win: calls.append("famen"))
+    monkeypatch.setattr(
+        battle, "handle_battle",
+        lambda win: (calls.append("handle"),
+                     "auto_ok" if battle_ok else "no_auto")[1])
+    monkeypatch.setattr(
+        battle, "_click_auto_once",
+        lambda win: (calls.append("auto"), auto_ok)[1])
+    monkeypatch.setattr(
+        battle, "_member_auto_pass_hook",
+        lambda win, wait_auto, act_configured=False:
+        calls.append(("member", wait_auto, act_configured)))
+    return calls
+
+
+def test_subsequent_entry_auto_on_does_not_repeat_actions(monkeypatch):
+    """已在自动战斗：不点自动、不重做操作（只付一次面板探测成本）；
+    组号队员仍按每 5 场同步一次。"""
+    calls = _entry_env(monkeypatch, state=True)
+    for battle_no in (2, 3, 4, 5):
+        calls.clear()
+        assert battle._subsequent_battle_entry(
+            object(), battle_no, False) is False
+        assert ("probe", True) in calls
+        assert "handle" not in calls and "auto" not in calls
+    calls.clear()
+    battle._subsequent_battle_entry(object(), 6, False)
+    assert ("member", False, False) in calls
+
+
+def test_subsequent_entry_no_auto_redoes_battle_actions(monkeypatch):
+    """取消/自动两个面板模板都没命中：按战斗设置重做操作并点自动。
+
+    重做走 handle_battle（法门与点自动都在其内），成功后组号队员补
+    执行一次配置动作；不再额外单点自动或重复点法门。
+    """
+    calls = _entry_env(monkeypatch, state=False)
+    assert battle._subsequent_battle_entry(object(), 3, False) is False
+    assert "handle" in calls
+    assert "auto" not in calls and "famen" not in calls
+    assert ("member", True, True) in calls
+
+
+def test_subsequent_entry_no_auto_failure_keeps_pending(monkeypatch):
+    """重做后仍未挂上自动：返回 pending=True，下一场继续检测。"""
+    calls = _entry_env(monkeypatch, state=False, battle_ok=False)
+    assert battle._subsequent_battle_entry(object(), 3, False) is True
+    assert not any(isinstance(c, tuple) and c[0] == "member" for c in calls)
+
+
+def test_subsequent_entry_state_unknown_falls_back_to_auto_click(monkeypatch):
+    """探测未判定（战斗结束/截图失败）：旧兜底，每 5 场点一次自动。"""
+    calls = _entry_env(monkeypatch, state=None)
+    battle._subsequent_battle_entry(object(), 6, False)
+    assert "auto" in calls
+    assert ("member", False, False) in calls
+
+
+def test_auto_panel_visible_and_probe(monkeypatch):
+    """自动面板判定：取消/自动任一绿字链接在场即自动中，两个都没有则
+    不在；连续 3 轮未命中才判未在自动战斗（面板短暂闪烁不误判）。"""
+    import time as time_mod
+    monkeypatch.setattr(time_mod, "sleep", lambda s: None)
+    monkeypatch.setattr(battle, "is_in_battle_frame", lambda img: True)
+    l, t, r, b = battle.AUTO_PANEL_BAND
+    center = ((l + r) // 2, (t + b) // 2)
+    panel_frame = _paste_center(make_bgr_frame(),
+                                _tpl(battle.AUTO_CANCEL_ICON), center)
+    assert battle._auto_panel_visible(panel_frame) is True
+
+    class _ProbeWin:
+        def __init__(self, frame):
+            self._frame = frame
+
+        def capture(self, *a, **k):
+            return self._frame
+
+    assert battle._probe_auto_active(_ProbeWin(panel_frame)) is True
+    assert battle._probe_auto_active(_ProbeWin(make_bgr_frame())) is False
+
+
 def test_handle_hezi_battle_only_switch_gate(monkeypatch):
     """仅战斗模式：身份恒为未知，完全由「自动抢盒子」开关决定——
     关闭（默认）直接返回不匹配，打开才进入盒子识别。"""

@@ -724,6 +724,12 @@ def match_frame_multi(img_np, icons, threshold=0.8, regions=None):
 GREEN_LINK_MIN_G = 150       # 亮绿文字 G 下限（链接文字/下划线为亮绿）
 GREEN_LINK_DOMINANCE = 30    # G 须高出 R/B 的差值
 GREEN_LINK_MIN_PX = 20       # 模板亮绿像素少于此值不做掩码匹配（退化为噪声）
+GREEN_LINK_MAX_OUTSIDE = 0.05  # 形状校验：模板绿字块之外的亮绿占比上限
+                               # （真面板链接实测 0.000，实心绿色血条 0.099；
+                               #  覆盖率匹配对实心绿色区域同样给 1.0，全帧
+                               #  定位必须加此校验，2026-11-29 实测）
+GREEN_LINK_MAX_CANDIDATES = 8  # 形状校验最多枚举的覆盖率候选数（抑制实心
+                               # 绿色区域后继续找下一候选）
 _GREEN_LINK_CACHE = {}       # icon -> (mtime_ns, 绿掩码 float32 或 None)
 
 
@@ -787,6 +793,54 @@ def match_green_link_np(img_np, icon, region=None):
     _, max_val, _, max_loc = cv2.minMaxLoc(res)
     return float(max_val / tpl_mask.sum()), \
         (ox + max_loc[0] + tw // 2, oy + max_loc[1] + th // 2)
+
+
+def match_green_link_shaped_np(img_np, icon, region=None, threshold=0.8):
+    """绿字链接掩码匹配 + 形状校验（面板可拖动时的全帧定位）。
+
+    覆盖率匹配只看模板绿字位置是否落在亮绿像素上，实心绿色区域（血条、
+    绿色 UI 块）同样能得 1.0（2026-11-29 实机：右上血条覆盖率 0.992）——
+    面板可被拖动到任意位置（2026-11-29 用户提示），全帧搜索必须加形状
+    校验：匹配窗口内模板绿字块之外的亮绿占比须 ≤ GREEN_LINK_MAX_OUTSIDE
+    （真面板链接实测 0.000，绿色血条 0.099）。
+    同一帧内枚举覆盖率候选（最多 GREEN_LINK_MAX_CANDIDATES 个），抑制
+    实心绿色区域后继续找下一候选，避免真链接被血条抢占最高分而漏检。
+    返回 (覆盖率, 匹配中心)；无通过校验的候选返回 (0.0, (0, 0))。
+    """
+    tpl_mask = _green_link_mask(icon)
+    if tpl_mask is None or img_np is None:
+        return 0.0, (0, 0)
+    search = img_np
+    ox = oy = 0
+    if region is not None:
+        l, t, r, b = region
+        search = img_np[max(0, t):min(img_np.shape[0], b),
+                        max(0, l):min(img_np.shape[1], r)]
+        ox, oy = max(0, l), max(0, t)
+    th, tw = tpl_mask.shape
+    if th > search.shape[0] or tw > search.shape[1]:
+        return 0.0, (0, 0)
+    frame_mask = _bright_green_mask(search)
+    res = cv2.matchTemplate(frame_mask.astype(np.float32), tpl_mask,
+                            cv2.TM_CCORR)
+    tpl_sum = float(tpl_mask.sum())
+    outside_mask = 1.0 - tpl_mask
+    outside_sum = float(outside_mask.sum())
+    for _ in range(GREEN_LINK_MAX_CANDIDATES):
+        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+        if tpl_sum <= 0 or max_val / tpl_sum < threshold:
+            break
+        x, y = max_loc
+        win = frame_mask[y:y + th, x:x + tw].astype(np.float32)
+        outside = float((win * outside_mask).sum()) / outside_sum \
+            if outside_sum else 0.0
+        if outside <= GREEN_LINK_MAX_OUTSIDE:
+            return float(max_val / tpl_sum), \
+                (ox + x + tw // 2, oy + y + th // 2)
+        # 实心绿色区域等非文字形状：抑制该邻域后继续找下一候选
+        res[max(0, y - 2):min(res.shape[0], y + th + 2),
+            max(0, x - 2):min(res.shape[1], x + tw + 2)] = -1.0
+    return 0.0, (0, 0)
 
 
 def green_link_click_point_np(img_np, icon, pt):

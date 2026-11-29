@@ -20,6 +20,11 @@
 3. 领取点「踏上周游之路，寻找百兽契约录失佚篇章」；续跑点
    「吃饱喝足，我要继续周游江湖，修复灵缘！」。
 4. 关闭地图，等待任务出现在追踪面板后交给 follow_task 跟踪。
+5. 每周限制（用户 2026-11-29 游戏规则）：每周只能领取一次，自然周
+   按周一到周日切分，领取周记录按角色持久化（state.json）；暂停后
+   继续每周最多 15 次，直接读任务栏详情「本周免费暂停次数 X/15」，
+   达到上限即结束本次 300环，下周自然重置。本周已领取且链已跑完时
+   不再去萧举人空领，直接结束任务。
 
 2026-11-26 实机探针（洛阳 434,135 到达帧）：
 - 萧举人对话框没有标准对话框边框（dialog_frame 模板 0.59 不命中），
@@ -61,6 +66,7 @@
 import random
 import re
 import time
+from datetime import datetime
 
 from PIL import Image
 
@@ -68,6 +74,7 @@ from ..core import app_utils
 from ..core import debug_overlay
 from ..core import poem_bank
 from ..core import settings
+from ..core import user_data
 from ..core.app_utils import log, norm_text
 from ..device import items as item_catalog
 from ..device import map as game_map
@@ -180,6 +187,73 @@ def _panel_rows(win, prefix=TAG):
 # 快去找萧举人继续任务吧！」。无任务帧没有这些行。
 PAUSED_DETAIL_NEEDLES = ("目前环数", "暂停")
 
+# ---- 每周限制（用户 2026-11-29 游戏规则） ----
+# 300环每周只能领取一次；暂停后继续（任务详情「本周免费暂停次数 X/15」）
+# 每周最多 15 次；自然周 = 周一到周日（ISO 周）。领取记录按角色持久化
+# （state.json），续跑次数直接用任务栏详情读数，达到上限即停，下周重置。
+WEEKLY_PAUSE_LIMIT = 15
+_CLAIM_WEEK_KEY = "sanbaihuan_claim_week"  # {"week": "2026-W48", "at": ts}
+_PAUSE_COUNT_RE = re.compile(
+    r"本周免费暂停次数\s*[：:]?\s*(\d+)\s*/\s*(\d+)")
+
+
+def week_key(now=None):
+    """自然周键（周一~周日，ISO 周），如 "2026-W48"。"""
+    ts = time.time() if now is None else float(now)
+    iso = datetime.fromtimestamp(ts).isocalendar()
+    return "{:04d}-W{:02d}".format(iso[0], iso[1])
+
+
+def parse_pause_count(text):
+    """任务详情 → (本周已用免费暂停次数, 上限)；无该行返回 None。"""
+    m = _PAUSE_COUNT_RE.search(text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _role_of(win):
+    """当前角色数据目录名（与 task_progress 同一角色维度）。"""
+    return user_data.role_id_from_char_key(app_utils.char_key(win))
+
+
+def claimed_this_week(win, week=None):
+    """本自然周是否已领取过 300环（按角色持久化，跨重启）。"""
+    try:
+        entry = user_data.get_state(_CLAIM_WEEK_KEY, _role_of(win), None)
+    except Exception:
+        return False
+    return isinstance(entry, dict) and entry.get("week") == (week or week_key())
+
+
+def mark_claimed_this_week(win, week=None):
+    """领取成功后记录本自然周（同一周多次写入幂等）。"""
+    week = week or week_key()
+    try:
+        user_data.set_state(_CLAIM_WEEK_KEY,
+                            {"week": week, "at": time.time()},
+                            _role_of(win))
+    except Exception as e:
+        log(f"{TAG}领取周记录持久化失败：{e}", "WARN")
+
+
+def weekly_limit_reason(win, state):
+    """每周限制门：返回阻断原因，None=放行。
+
+    - 领取（state=none）：本自然周已领取过 → 下周再领取；
+    - 续跑（state=paused）：任务栏「本周免费暂停次数 X/15」已达上限
+      → 本周不再续跑（超出免费额度可能收费/被拒）。
+    暂停计数带周号校验：跨周后旧读数不再生效，等任务栏重新读取。
+    """
+    if state == "none" and claimed_this_week(win):
+        return "本周已领取过300环（每周限领一次），下周再执行"
+    if state == "paused":
+        used = _RING_STATE.get("pause_used")
+        limit = _RING_STATE.get("pause_limit") or WEEKLY_PAUSE_LIMIT
+        if (_RING_STATE.get("pause_week") == week_key()
+                and isinstance(used, int) and used >= limit):
+            return (f"本周免费暂停次数已用完（{used}/{limit}），"
+                    f"300环下周再继续")
+    return None
+
 # ---- 当前环数（用户 2026-11-28 指定路径） ----
 # 任务栏 → 日常活动 → 江湖历练任务 → 历练征程 → 任务详情
 # 「任务状态：目前环数：168/300」。2026-11-28 实机验证：300环运行中
@@ -209,7 +283,10 @@ RING_STILL_SECONDS = 1.5
 RING_ABORT_BATTLE = "检测到战斗，放弃刷新"
 _RING_STATE = {"no": None, "total": TOTAL_RINGS, "read_at": 0.0,
                "active": False,  # active：run_loop 运行中才允许定期刷新
-               "panel_left": False, "panel_retry_at": 0.0}
+               "panel_left": False, "panel_retry_at": 0.0,
+               # 暂停计数（本周免费暂停次数 X/15，probe_chain 读任务详情）
+               "pause_used": None, "pause_limit": WEEKLY_PAUSE_LIMIT,
+               "pause_week": None}
 _RING_STILL = PositionStillness()
 _RING_WALK = MoveWatch()  # 寻路信号：追踪点击宽限期 + 像素移动/站定/退避
 
@@ -403,6 +480,12 @@ def probe_chain(win, prefix=TAG):
             detail_read = True
             state = chain_state_in_rows(group["text"], child_texts,
                                         detail_text)
+        # 暂停计数（本周免费暂停次数 X/15）：与状态判定同一份分组详情，
+        # 读到即刷新；周号随读数记录，跨周后旧值不参与续跑限制判定。
+        pause = parse_pause_count(detail_text)
+        if pause is not None:
+            _RING_STATE.update(pause_used=pause[0], pause_limit=pause[1],
+                               pause_week=week_key())
         ring = total = None
         if state == "none":
             ring, total = 0, TOTAL_RINGS
@@ -414,14 +497,18 @@ def probe_chain(win, prefix=TAG):
                 log(f"{prefix}当前环数读取失败：{rinfo}", "WARN")
         if not detail_read:
             detail_desc = "未读（子行/计数已判 running）"
-        elif any(n in detail_text for n in PAUSED_DETAIL_NEEDLES):
-            detail_desc = "含环数/暂停"
+            pause_desc = "未读（running 不读详情）"
         else:
-            detail_desc = "无环数/暂停"
+            detail_desc = ("含环数/暂停"
+                           if any(n in detail_text
+                                  for n in PAUSED_DETAIL_NEEDLES)
+                           else "无环数/暂停")
+            pause_desc = (f"{pause[0]}/{pause[1]}" if pause else "未读到")
         log(f"{prefix}任务栏判定：分组「{group['text']}」"
             f"子行 {child_texts or '无'}，详情{detail_desc} → {state}；"
             f"当前环数 "
-            f"{f'{ring}/{total}' if ring is not None else '未知'}", "SYS")
+            f"{f'{ring}/{total}' if ring is not None else '未知'}；"
+            f"免费暂停次数 {pause_desc}", "SYS")
         return state, ring, total, "任务栏状态读取完成"
     finally:
         okc, cinfo = task_panel.close_task_panel(win, prefix)
@@ -758,7 +845,9 @@ def run_loop(win, cycle_interval=3.0):
                        battle_seen=False, entry_kind=None,
                        seen_at=0.0)  # 复位天下无贼重试
     _RING_STATE.update(no=None, total=TOTAL_RINGS, read_at=0.0, active=True,
-                       panel_left=False, panel_retry_at=0.0)
+                       panel_left=False, panel_retry_at=0.0,
+                       pause_used=None, pause_limit=WEEKLY_PAUSE_LIMIT,
+                       pause_week=None)
     _RING_STILL.reset()
     _RING_WALK.reset()
     # 开始先读任务栏：无任务=0；暂停/运行读「目前环数」（用户 2026-11-28）
@@ -766,6 +855,13 @@ def run_loop(win, cycle_interval=3.0):
     log(f"{TAG}{info}", "SYS" if init_state else "WARN")
     if ring is not None:
         _publish_ring(win, ring, total, chains_done=done)
+    # 每周限制（用户 2026-11-29）：本周已领取 / 免费暂停次数已用完时
+    # 直接结束本次 300环（游戏侧本周无法再推进），不白走萧举人。
+    block = weekly_limit_reason(win, init_state)
+    if block:
+        _RING_STATE["active"] = False
+        log(f"{TAG}{block}", "SYS")
+        return block
     pending_state = init_state
     fail_streak = 0  # 连续领取/续跑失败次数（用户规则：3 次升级一条 ERROR）
     while True:
@@ -804,6 +900,14 @@ def run_loop(win, cycle_interval=3.0):
                     f"继续处理剧情等待追踪面板回归，不去萧举人", "SYS")
                 waiting_tracker = True
             else:
+                block = weekly_limit_reason(win, claim_state)
+                if block:
+                    # 本周已领取过 / 暂停续跑额度用完：结束本次 300环，
+                    # 交给任务队列的下一项（下周自然重置）。
+                    _RING_STATE["active"] = False
+                    battle_lib.clear_battle_plan()
+                    log(f"{TAG}{info}；{block}", "SYS")
+                    return block
                 ok, info = _claim_or_continue(win, claim_state)
                 if not ok:
                     fail_streak += 1
@@ -816,6 +920,10 @@ def run_loop(win, cycle_interval=3.0):
                     continue
                 fail_streak = 0
                 log(f"{TAG}{info}", "SYS")
+                if claim_state not in ("running", "paused"):
+                    # 领取成功（None=任务栏读取失败时按领取处理的路径，
+                    # 能进追踪面板说明领取已生效）：记录本自然周已领取。
+                    mark_claimed_this_week(win)
                 # 领取/续跑成功后校准环数（新链从 1/300 起，暂停续跑回原环）
                 ring_info, rinfo = read_chain_progress(win, TAG)
                 if ring_info:
@@ -915,6 +1023,13 @@ def run_loop(win, cycle_interval=3.0):
             # 直接消失，_txwz_tick 看不到「已切环」证据）
             battle_lib.clear_battle_plan()
             return f"已完成 {done} 条300环，达到次数上限 {max_rounds}"
+        if claimed_this_week(win):
+            # 每周限领一次（用户 2026-11-29）：本周这条链已跑完，不能再领，
+            # 结束本次 300环，下周自然周重置后再来。
+            _RING_STATE["active"] = False
+            battle_lib.clear_battle_plan()
+            log(f"{TAG}本周已领取过300环（每周限领一次），下周再执行", "SYS")
+            return "本周已领取过300环（每周限领一次），下周再执行"
         log(f"{TAG}继续下一条300环（重新判定领取/续跑）", "SYS")
 
 

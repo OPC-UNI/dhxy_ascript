@@ -141,6 +141,36 @@ def test_match_green_link_np_cross_template_and_region():
     assert score2 < 0.8
 
 
+def test_match_green_link_shaped_rejects_solid_green():
+    """实心绿色区域（血条等）覆盖率可达 1.0，形状校验必须拒绝。
+
+    2026-11-29 实机：右上血条对「取消」模板覆盖率 0.992（模板绿字块
+    全落在绿色血条上），全帧定位若裸用覆盖率匹配会点到血条/头像区。
+    """
+    tpl = _tpl("auto_cancel.png")
+    frame = make_bgr_frame(seed=11)
+    h, w = tpl.shape[:2]
+    frame[100:100 + h, 20:20 + w] = (0, 220, 0)  # 纯亮绿实心块
+    plain_score, _ = game_map.match_green_link_np(frame, "auto_cancel.png")
+    assert plain_score >= 0.95          # 纯覆盖率会误命中
+    shaped_score, pt = game_map.match_green_link_shaped_np(
+        frame, "auto_cancel.png")
+    assert shaped_score == 0.0 and pt == (0, 0)
+
+
+def test_match_green_link_shaped_finds_text_beside_green_block():
+    """同帧存在实心绿块时，形状校验仍要枚举到真实文字链接。"""
+    tpl = _tpl("auto_cancel.png")
+    frame = make_bgr_frame(seed=12)
+    h, w = tpl.shape[:2]
+    frame[60:60 + h, 700:700 + w] = (0, 220, 0)   # 干扰绿块
+    frame = paste_template(frame, tpl, 20, 100)   # 真链接
+    score, pt = game_map.match_green_link_shaped_np(
+        frame, "auto_cancel.png")
+    assert score >= 0.95
+    assert pt == (20 + w // 2, 100 + h // 2)
+
+
 def test_green_link_click_point_centroid_falls_back_to_pt():
     """绿字点击点精修：质心落在模板绿字面内；无绿像素回退原匹配点。
 
