@@ -346,3 +346,128 @@ def test_find_craft_halo_locates_gold_selection_box():
     assert area >= cc.HALO_MIN_AREA
     # 无金色像素 → 未命中
     assert cc._find_craft_halo(np.zeros((300, 400, 3), np.uint8), btn) is None
+
+
+# ---- 300环物品诊断：背包扫描（用户 2026-11-30）----
+
+class _BagWin:
+    def capture(self, force_activate=False):
+        return object()
+
+
+def _patch_bag_scan(monkeypatch):
+    """背包扫描公共桩：开/关包、单储物格当前格、无目录排除。"""
+    monkeypatch.setattr(cc.bag, "open_bag", lambda win: (True, "ok"))
+    monkeypatch.setattr(cc.bag, "close_bag", lambda win: (True, "ok"))
+    monkeypatch.setattr(cc.bag, "find_bag_box", lambda win: None)
+    monkeypatch.setattr(cc.bag, "find_box_one_close", lambda win: None)
+    monkeypatch.setattr(cc.give_flow, "park_cursor", lambda win: None)
+    monkeypatch.setattr(cc.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(cc.time, "sleep", lambda s: None)
+
+
+def test_bag_has_category_level_reads_tooltip_level(monkeypatch):
+    """等级类别型扫描：提示框「等级：N级」落在 1-2 才算已有。
+
+    1级/2级算已有，3级/等级未识别不算（宁可重试，不误报）；类别无
+    登记图标 → None（调用方按需要打造继续）。
+    """
+    _patch_bag_scan(monkeypatch)
+    monkeypatch.setattr(
+        cc.game_map, "match_frame_all",
+        lambda bgr, icon, threshold=0.8, region=None, **k:
+        ([(0.99, 600, 320)] if icon == "item_cubuyi.png" else []))
+    reads = {"level": 1}
+    monkeypatch.setattr(
+        cc.give_flow, "read_tooltip_level",
+        lambda win, pt, kw, **k: ("粗布衣", reads["level"]))
+    assert cc.bag_has_category_level(_BagWin(), "宝宝装备", 1, 2)[0] is True
+    reads["level"] = 2
+    assert cc.bag_has_category_level(_BagWin(), "宝宝装备", 1, 2)[0] is True
+    reads["level"] = 3
+    assert cc.bag_has_category_level(_BagWin(), "宝宝装备", 1, 2)[0] is False
+    reads["level"] = None
+    assert cc.bag_has_category_level(_BagWin(), "宝宝装备", 1, 2)[0] is False
+    assert cc.bag_has_category_level(_BagWin(), "不存在类别", 1, 2)[0] is None
+
+
+def test_bag_has_named_attr_scans_all_same_name_icons(monkeypatch):
+    """具名属性扫描（属性13的忆梦符）：同名两款图标都参与定位，属性复核。
+
+    普通款抗性行 +13 算已有，+9 不算；打造款名称「属性13的…」前缀
+    也算已有（用户 2026-11-28/30 口径）。
+    """
+    _patch_bag_scan(monkeypatch)
+    seen_icons = set()
+
+    def _match(bgr, icon, threshold=0.8, region=None, **k):
+        seen_icons.add(icon)
+        if icon in ("item_yimengfu.png", "item_yimengfu9.png"):
+            return [(0.99, 600, 320)]
+        return []
+
+    monkeypatch.setattr(cc.game_map, "match_frame_all", _match)
+    reads = {"r": ("忆梦符", 13)}
+    monkeypatch.setattr(
+        cc.give_flow, "read_tooltip",
+        lambda win, pt, kw, **k: reads["r"])
+    assert cc.bag_has_named_attr(_BagWin(), "忆梦符", 13, 13)[0] is True
+    assert {"item_yimengfu.png", "item_yimengfu9.png"} <= seen_icons
+    reads["r"] = ("忆梦符", 9)
+    assert cc.bag_has_named_attr(_BagWin(), "忆梦符", 13, 13)[0] is False
+    reads["r"] = ("属性13的忆梦符", None)
+    assert cc.bag_has_named_attr(_BagWin(), "忆梦符", 13, 13)[0] is True
+
+
+def test_bag_has_alias_skips_known_and_hover_rest(monkeypatch):
+    """超级变身卡：空格/已登记非同类卡跳过，悬停提示框任意行命中正则即找到。"""
+    _patch_bag_scan(monkeypatch)
+    base = types.SimpleNamespace(x=414, y=597)
+    monkeypatch.setattr(cc.bag, "find_box_one_close", lambda win: base)
+    monkeypatch.setattr(cc.bag, "storage_slot_offsets", lambda win, b: [0])
+    monkeypatch.setattr(cc.bag, "is_slot_panel_open", lambda win: True)
+    clicks = []
+    monkeypatch.setattr(cc, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(cc.bag, "find_bag_box", lambda win: (400, 300))
+    monkeypatch.setattr(cc.bag, "bag_grid_points",
+                        lambda anchor: [(410, 500), (460, 500), (510, 500)])
+    monkeypatch.setattr(cc.bag, "bag_empty_cells",
+                        lambda img, anchor: [(410, 500)])
+    monkeypatch.setattr(
+        cc.give_flow, "bag_cover_points",
+        lambda bgr, family, names=(), region=None: [(0.99, 460, 500)])
+    hovered = []
+
+    def _lines(win, pt, **k):
+        hovered.append(pt)
+        return ["五叶属性卡", "稀有五行属性卡！"] if pt == (510, 500) else []
+
+    monkeypatch.setattr(cc.give_flow, "read_tooltip_lines", _lines)
+    found, info = cc.bag_has_alias(_BagWin(), "超级变身卡")
+    assert found is True and "稀有五行属性卡" in info
+    assert hovered == [(510, 500)]      # 空格与已登记非同类格跳过
+    assert clicks == [(414, 597)]       # 扫第 1 个储物格
+    # 全格都读到但不命中 → 未找到（结果里带读到的行）
+    monkeypatch.setattr(
+        cc.give_flow, "read_tooltip_lines",
+        lambda win, pt, **k: ["海蓝石"])
+    found2, info2 = cc.bag_has_alias(_BagWin(), "超级变身卡")
+    assert found2 is False and "未找到" in info2 and "海蓝石" in info2
+
+
+def test_bag_has_registered_requires_matching_hover_name(monkeypatch):
+    """珍兽丹：图标命中后必须悬停读到规范名才算找到（数量角标阈值兜底）。"""
+    _patch_bag_scan(monkeypatch)
+    match = types.SimpleNamespace(x=100, y=200)
+    monkeypatch.setattr(
+        cc.bag, "find_item_with_slots",
+        lambda win, icon, label, threshold=0.8, accept=None:
+        ((match if accept is not None and accept(match) else None), "检索"))
+    monkeypatch.setattr(cc.give_flow, "read_tooltip",
+                        lambda win, pt, kw, **k: ("珍兽丹", None))
+    assert cc.bag_has_registered(_BagWin(), "珍兽丹")[0] is True
+    monkeypatch.setattr(cc.give_flow, "read_tooltip",
+                        lambda win, pt, kw, **k: ("海蓝石", None))
+    assert cc.bag_has_registered(_BagWin(), "珍兽丹")[0] is False
+    assert cc.bag_has_registered(_BagWin(), "不存在物品")[0] is None

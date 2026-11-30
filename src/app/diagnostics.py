@@ -86,6 +86,23 @@ DEMON_NAV_KINDS = {
     "reclaim": ("五倍·殿前献艺（暗雷，需重领）", "reclaim"),
 }
 
+# 诊断-300环物品（背包扫描）：key → (按钮/结果标签, 动作, 参数)。
+# 用户 2026-11-30 需求（只给了物品需求片段，省略了完整任务追踪文案）：
+# 六类物品分别验证「背包能否识别出达标物品」——与打造前背包预检同一
+# 链路（开背包 → 逐储物格 → 物品目录图标批量定位 → 悬停提示框复核），
+# 只识别、不打造、不给与。动作对应 courtyard_craft 的检索函数。
+BAG_ITEM_CHECKS = {
+    "lianyaoshi13": ("属性13的炼妖石", "attr_category",
+                     ("炼妖石", 13, 13)),
+    "lianyaoshi9_12": ("9-12属性的炼妖石", "attr_category",
+                       ("炼妖石", 9, 12)),
+    "yimengfu13": ("属性13的忆梦符", "named_attr", ("忆梦符", 13, 13)),
+    "baobao1_2": ("1级或2级宝宝装备", "level_category",
+                  ("宝宝装备", 1, 2)),
+    "bianshenka": ("超级变身卡", "alias", ("超级变身卡",)),
+    "zhenshoudan": ("珍兽丹", "registered", ("珍兽丹",)),
+}
+
 
 def _task_running_here(tm):
     """当前选中窗口是否有任务在跑（诊断按窗口放行，用户 2026-11-23）。
@@ -2377,6 +2394,91 @@ class DiagnosticsMixin(ControlHost):
                 ok_js = "true" if ok else "false"
                 self.webview_instance.evaluate_js(
                     f"if(window.onApplyPanelVerifyResult){{window.onApplyPanelVerifyResult({ok_js}, {json.dumps(info)});}}")
+            except Exception:
+                pass
+
+    def verify_bag_item(self, kind=None):
+        """诊断页-300环物品（背包扫描）：按物品需求扫描背包识别。
+
+        与打造前背包预检同一链路（开背包 → 逐储物格 → 物品目录图标
+        批量定位 → 悬停提示框复核属性/等级/名称），只识别、不打造、
+        不给与。需求表见 BAG_ITEM_CHECKS（用户 2026-11-30：属性13的
+        炼妖石 / 9-12属性的炼妖石 / 属性13的忆梦符 / 1级或2级宝宝装备 /
+        超级变身卡 / 珍兽丹；只给了物品需求片段，省略了完整任务追踪
+        文案）。切格会真实点击、悬停会移动光标，本窗口任务运行中拒绝
+        执行（多开时其他窗口运行不影响）。
+        """
+        key = str(kind or "").strip()
+        spec = BAG_ITEM_CHECKS.get(key)
+        if spec is None:
+            return {"status": "error", "msg": f"未知物品需求: {key or '(空)'}"}
+        label = spec[0]
+        if _task_running_here(self._tm):
+            return {"status": "error", "msg": "任务运行中，请先停止任务再扫描背包"}
+        if self._verifying:
+            return {"status": "error", "msg": "验证进行中，请稍候"}
+        win = game.find_main_window()
+        if win is None:
+            return {"status": "error",
+                    "msg": "未检测到游戏窗口（游戏未启动或已最小化）"}
+        if not _game_window_clickable(win):
+            return {"status": "error",
+                    "msg": "游戏窗口被其他窗口遮挡，请将游戏窗口置于前台后再扫描"}
+        self._verifying = True
+        try:
+            threading.Thread(target=self._run_bag_item_verify,
+                             args=(win, key),
+                             daemon=True, name="bag-item-verify").start()
+        except Exception as e:  # noqa: BLE001 —— 线程启动失败须复位标志
+            self._verifying = False
+            return {"status": "error", "msg": f"启动扫描线程失败：{e}"}
+        return {"status": "success",
+                "msg": f"正在扫描背包：{label}，过程见日志"}
+
+    def _run_bag_item_verify(self, win, key):
+        """300环物品背包扫描线程体：分发到 courtyard_craft 的检索函数。"""
+        from ..workflows import courtyard_craft  # 延迟导入：与其余验证一致
+        label, action, args = BAG_ITEM_CHECKS[key]
+        try:
+            if action == "attr_category":
+                found, info = courtyard_craft.bag_has_category_item(
+                    win, *args, prefix="[诊断] ")
+            elif action == "named_attr":
+                found, info = courtyard_craft.bag_has_named_attr(
+                    win, *args, prefix="[诊断] ")
+            elif action == "level_category":
+                found, info = courtyard_craft.bag_has_category_level(
+                    win, *args, prefix="[诊断] ")
+            elif action == "alias":
+                found, info = courtyard_craft.bag_has_alias(
+                    win, *args, prefix="[诊断] ")
+            else:
+                found, info = courtyard_craft.bag_has_registered(
+                    win, *args, prefix="[诊断] ")
+        except Exception as e:  # noqa: BLE001 —— 诊断线程不得抛
+            found, info = None, f"扫描异常: {e}"
+        ok = found is True
+        text = f"{label}：{info}"
+        level = "SYS" if ok else ("WARN" if found is None else "INFO")
+        try:
+            app_utils.log(f"[诊断] 300环物品 {text}", level)
+        except Exception:
+            pass
+        try:
+            self.add_logs([f"[诊断] 300环物品 {text}"])
+        except Exception:
+            pass
+        # 行尾结果只需物品详情（行按钮已带需求名，不再重复标签）
+        self._notify_bag_item_verify_result(key, ok, info)
+        self._verifying = False
+
+    def _notify_bag_item_verify_result(self, key, ok, info):
+        """300环物品背包扫描结果回推页面（对应需求行的结果文案）。"""
+        if self.webview_instance:
+            try:
+                ok_js = "true" if ok else "false"
+                self.webview_instance.evaluate_js(
+                    f"if(window.onBagItemVerifyResult){{window.onBagItemVerifyResult({json.dumps(key)}, {ok_js}, {json.dumps(info)});}}")
             except Exception:
                 pass
 

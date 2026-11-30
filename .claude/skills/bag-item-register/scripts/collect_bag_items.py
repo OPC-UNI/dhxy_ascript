@@ -58,20 +58,21 @@ app_utils.set_silent_mode(True)
 # ---- 背包面板几何（2026-11-29 长相思实机 1378x831 标定）----
 # 物品格/页签坐标一律相对 bag_box 模板中心换算（面板可拖动）。格子 51px
 # 间距、图标裁 48x48（保留数量/角标，用户 2026-11-29 要求）；页签 35-36px
-# 一档，共 5 个储物格（壹～伍）。
-CELL_DX = (55, 105, 156, 207, 258, 309)   # 6 列物品格中心相对 bag_box
-CELL_DY = (174, 225, 276, 327)            # 4 行物品格中心相对 bag_box
+# 一档，共 5 个储物格（壹～伍）。物品格与空格底色几何运行时共用
+# src/device/bag.py 的同一组常量（BAG_GRID_*，避免两处标定漂移）。
+CELL_DX = bag.BAG_GRID_DX               # 6 列物品格中心相对 bag_box
+CELL_DY = bag.BAG_GRID_DY               # 4 行物品格中心相对 bag_box
 TAB_DX = 359                               # 页签列相对 bag_box
 TAB_DY0 = 165                              # 第 1 个页签（壹）
 TAB_PITCH = 35                             # 页签 35px 一档（同 bag.SLOT_OFFSETS）
-GRID_COLS = 6
-GRID_ROWS = 4
+GRID_COLS = len(CELL_DX)
+GRID_ROWS = len(CELL_DY)
 ICON_HALF = 24                             # 48x48 图标裁片
 # 空格判定：格子底色与双选一面板同款 (32,28,0)；只跳确定是底色的格子
-CELL_BG = (32, 28, 0)
-CELL_HALF = 16
-CELL_BG_DEV = 25
-CELL_OCCUPIED_RATIO = 0.03
+CELL_BG = bag.BAG_CELL_BG
+CELL_HALF = bag.BAG_CELL_HALF
+CELL_BG_DEV = bag.BAG_CELL_BG_DEV
+CELL_OCCUPIED_RATIO = bag.BAG_CELL_OCCUPIED_RATIO
 # 已登记图标跳过阈值（宁可多 hover，不误跳过目标）
 CATALOG_SKIP_THRESHOLD = 0.9
 CATALOG_CELL_TOLERANCE = 12

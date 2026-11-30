@@ -46,6 +46,18 @@ SLOT_OFFSETS = [0, 35, 70, 105, 140]
 # 5 格角色在 +175；条带同时覆盖两者，按命中位置区分格数）
 TASK_BOX_SLOT_BAND = (100, 210)
 TASK_BOX_SLOT_SPLIT = 150     # 任务格按钮命中位置 > 此偏移 → 5 个储物格
+# ---- 背包 6×4 物品格几何（2026-11-29 长相思实机标定，bag-item-register
+# skill 同一标定）----
+# 物品格中心相对 bag_box 面板标志中心换算（面板可拖动，内部布局固定）：
+# 6 列 × 4 行、51px 格距；模板按用户要求裁 48x48 保留数量/属性角标。
+BAG_GRID_DX = (55, 105, 156, 207, 258, 309)   # 6 列物品格中心
+BAG_GRID_DY = (174, 225, 276, 327)            # 4 行物品格中心
+# 空格判定：格子底色与双选一面板同款 (32,28,0)；只把确定是底色的格子
+# 判空，底色不一致（换皮/遮挡）时不会误跳（方向安全）。
+BAG_CELL_BG = (32, 28, 0)
+BAG_CELL_HALF = 16
+BAG_CELL_BG_DEV = 25
+BAG_CELL_OCCUPIED_RATIO = 0.03
 # 悬停读提示框后把光标停到面板外（清提示框）。give_flow.park_cursor
 # 复用同一点（背包/给与面板搜索区右缘外）。
 SCAN_PARK_POINT = (1050, 620)
@@ -232,6 +244,40 @@ def find_item_in_bag(win, icon_name, threshold=0.8):
 def find_box_one_close(win):
     """查找背包储物格切换按钮 box_one_close，返回首个匹配或 None。"""
     return _match_template(win, BOX_ONE_CLOSE_ICON)
+
+
+def bag_grid_points(anchor):
+    """bag_box 锚点中心 → 6×4 物品格中心列表（行优先）。
+
+    背包面板可拖动，内部布局固定：格中心一律按锚点中心加固定偏移
+    换算（见 BAG_GRID_DX/DY）。供全格悬停类流程（未登记物品/类名别名
+    诊断）枚举格子；图标定位仍优先走物品目录模板批量匹配。
+    """
+    ax, ay = anchor
+    return [(ax + dx, ay + dy) for dy in BAG_GRID_DY for dx in BAG_GRID_DX]
+
+
+def bag_empty_cells(img, anchor):
+    """帧内确定为空的物品格中心（全格悬停前快速跳过，方向安全）。
+
+    img 为 PIL 帧。只把偏离格子底色（BAG_CELL_BG）像素占比低于
+    BAG_CELL_OCCUPIED_RATIO 的格子判空；底色不一致（换皮/遮挡）时不会
+    有格子被判空，调用方照常悬停，不会漏掉物品。
+    """
+    arr = np.asarray(img)[:, :, :3].astype(np.int16)
+    h, w = arr.shape[:2]
+    bg = np.array(BAG_CELL_BG, dtype=np.int16)
+    out = []
+    for pt in bag_grid_points(anchor):
+        l, t = max(0, pt[0] - BAG_CELL_HALF), max(0, pt[1] - BAG_CELL_HALF)
+        r, b = min(w, pt[0] + BAG_CELL_HALF), min(h, pt[1] + BAG_CELL_HALF)
+        cell = arr[t:b, l:r]
+        if cell.size == 0:
+            continue
+        dev = np.abs(cell - bg).sum(axis=2) > BAG_CELL_BG_DEV
+        if float(dev.mean()) < BAG_CELL_OCCUPIED_RATIO:
+            out.append(pt)
+    return out
 
 
 def park_cursor(win):

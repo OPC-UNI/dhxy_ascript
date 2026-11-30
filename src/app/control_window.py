@@ -368,6 +368,7 @@ class ControlWindow(DiagnosticsMixin, SettingsApiMixin, MessageApiMixin,
         self.expose(self.cancel_map_navigate)
         self.expose(self.verify_dialog_detect)
         self.expose(self.verify_apply_panel)
+        self.expose(self.verify_bag_item)
         self.expose(self.verify_team_check)
         self.expose(self.verify_team_create)
         self.expose(self.verify_zuoqi_open)

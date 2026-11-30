@@ -453,6 +453,30 @@ def hover_item_name(win, pt, keyword, band=None,
                         max_dy=max_dy)[0]
 
 
+def read_tooltip_lines(win, pt, band=None, min_right=TOOLTIP_LINE_MIN_RIGHT,
+                       max_dy=None):
+    """悬停候选格 → 提示框全部文字行（无提示框返回 []）。
+
+    类名别名（「超级变身卡」→ 实际物品提示「稀有xx变身卡」/「稀有xx
+    属性卡」）没有固定物品名，需要看提示框任意行是否命中正则（与
+    _alias_matcher 同规则）。band/min_right/max_dy 语义同 read_tooltip_full。
+    """
+    if not _hover(win, pt[0], pt[1]):
+        return []
+    time.sleep(TOOLTIP_WAIT)
+    img = win.capture(force_activate=False)
+    if img is None:
+        return []
+    if band is None:
+        band = tooltip_band(pt, img.size)
+    items, _ = game_map.ocr_region(img, band)
+    lines = _tooltip_lines(items, min_right=min_right)
+    if max_dy is not None:
+        lines = [(t, r, s) for t, r, s in lines
+                 if r and abs((r[1] + r[3]) / 2 - pt[1]) <= max_dy]
+    return [t for t, _r, _s in lines]
+
+
 # 给与面板「给与」按钮模板（与五环/客栈共用同一美术，res/img/give_btn.png）
 GIVE_BTN_ICON = "give_btn.png"
 
