@@ -1883,11 +1883,6 @@
                     <span>战斗结束自动补血量蓝量（默认开启）</span>
                 </label>
                 <label class="switch-row">
-                    <input type="checkbox" id="site-coord-nav">
-                    <span class="switch-track"></span>
-                    <span>任务点位坐标化寻路（按地图坐标导航；关闭回滚固定像素寻路，默认开启；切换后重启任务生效）</span>
-                </label>
-                <label class="switch-row">
                     <input type="checkbox" id="clear-screen">
                     <span class="switch-track"></span>
                     <span>启动时自动清屏（屏蔽其他玩家和摊位，默认开启）</span>
@@ -2514,7 +2509,7 @@
                         <button id="site-nav-xuanshu_jiantianpan-btn" class="btn" onclick="siteNavRun('xuanshu_jiantianpan')">玄枢监天盘 · 火云戈壁 (180,86)</button>
                         <span class="verify-result" id="site-nav-xuanshu_jiantianpan-result"></span>
                     </div>
-                    <div class="group-hint">逐个验证任务点位改用地图坐标导航（与「地图导航」同一机制，共用中断按钮）：真实点击/移动人物，本窗口任务运行中不可用（多开时其他窗口运行不影响）。领取/快送 POI 点位用现固定像素的标定反算坐标（点击像素与现流程一致）；其余为任务常量里的目标坐标。黄字/POI 点位（修罗/五倍领取、客栈入口）请对照：人物是否走到位、是否触发自动任务对话框/快送对话框；纯地形点位（巫医/修理/五环/沙都/玄枢）到达即可。落点或行为不符合请反馈对应点位名。从灵兽村测「修理」会顺带验证预走路坐标化。生产任务点位可经通用设置「任务点位坐标化寻路」开关回滚固定像素寻路（默认开启）。「客栈入口」按钮走真实客栈链路：点击命中玩家路标/飞行旗时自动点「快送我去」，并按客栈内 24,7 附近确认到达。</div>
+                    <div class="group-hint">逐个验证任务点位改用地图坐标导航（与「地图导航」同一机制，共用中断按钮）：真实点击/移动人物，本窗口任务运行中不可用（多开时其他窗口运行不影响）。领取/快送 POI 点位用现固定像素的标定反算坐标（点击像素与现流程一致）；其余为任务常量里的目标坐标。黄字/POI 点位（修罗/五倍领取、客栈入口）请对照：人物是否走到位、是否触发自动任务对话框/快送对话框；纯地形点位（巫医/修理/五环/沙都/玄枢）到达即可。落点或行为不符合请反馈对应点位名。从灵兽村测「修理」会顺带验证预走路坐标化。「客栈入口」按钮走真实客栈链路：点击命中玩家路标/飞行旗时自动点「快送我去」，并按客栈内 24,7 附近确认到达。</div>
                 </div>
                 <div class="group-box">
                     <div class="group-title">截屏通道</div>
@@ -2688,7 +2683,6 @@
     const xiuluoTabGroup = document.getElementById('xiuluo-tab-group');
     const highPerf = document.getElementById('high-perf');
     const autoRefill = document.getElementById('auto-refill');
-    const siteCoordNav = document.getElementById('site-coord-nav');
     const clearScreen = document.getElementById('clear-screen');
     const silentMode = document.getElementById('silent-mode');
     const autoFamen = document.getElementById('auto-famen');
@@ -5149,9 +5143,6 @@
     autoRefill.addEventListener('change', () => {
         callPython('save_auto_refill', autoRefill.checked);
     });
-    siteCoordNav.addEventListener('change', () => {
-        callPython('save_site_coord_nav', siteCoordNav.checked);
-    });
     clearScreen.addEventListener('change', () => {
         callPython('save_clear_screen', clearScreen.checked);
     });
@@ -5578,7 +5569,6 @@
         xiuluoTabGroup.checked = !!info.xiuluo_tab_group;
         highPerf.checked = !!info.high_perf;
         autoRefill.checked = !!info.auto_refill;
-        siteCoordNav.checked = !!info.site_coord_nav;
         clearScreen.checked = !!info.clear_screen;
         silentMode.checked = !!info.silent_mode;
         autoFamen.checked = !!info.auto_famen;

@@ -132,8 +132,8 @@ LINGSHOU_MAP_POS = (627, 396)                 # 灵兽村小地图上领取点�
                                               # 固定——即使被拖走，下次打开也会恢复默认位置，
                                               # 固定绝对坐标即可）
 CLAIM_COORD = (120, 88)                       # 领取点坐标化寻路坐标（旧固定像素 627,396 的
-                                              # 标定反算值——点同一黄字任务点；坐标化开关
-                                              # 关闭时回滚用 LINGSHOU_MAP_POS）
+                                              # 标定反算值——点同一黄字任务点；坐标
+                                              # 直点失败时回退用 LINGSHOU_MAP_POS）
 CLAIM_DIALOG_OPTION = "闲来无事，要我帮忙吗"    # 领取对话框绿色选项（游戏内原文，实测用字）
 CLAIM_OPTION_TAIL = "要我帮忙吗"               # 选项换行渲染时的尾部匹配串（实测完整文案
                                               # 永不单行命中，两次全靠尾部/兜底）
@@ -541,8 +541,8 @@ def _run_wuyi_chain(win, hover_before_click=False, report_condition=False,
        报告（不影响执行，只读检查不触发右键回满）
     2. 位置检查：是否在灵兽村巫医附近（WUYI_SPOT_REAL，容差
        ±WUYI_NEAR_TOLERANCE）
-    3. 不在 → 坐标化寻路按巫医坐标 WUYI_SPOT 开图标定点击（关闭
-       坐标化开关回滚小地图点击 (610,442)）→ 等待走到坐标附近
+    3. 不在 → 坐标化寻路按巫医坐标 WUYI_SPOT 开图标定点击（坐标
+       直点失败回退小地图点击 (610,442)）→ 等待走到坐标附近
        （位置 ±11 / NPC 模板可见 / 位置由可读变缺失均算到达，超时 8s
        即取消）→ 到达后 3s 窗口识别 NPC 模板（未识别到即本次取消，
        下次轮到再试——用户 2026-10-09 确认）
@@ -585,26 +585,24 @@ def _run_wuyi_chain(win, hover_before_click=False, report_condition=False,
     #    模板兜底，原实现教训）
     if need_walk:
         walked = False
-        if map_nav.site_coord_nav_enabled():
-            # 坐标化寻路（2026-11-21 默认开）：按巫医坐标开图标定点击，
-            # 等同原固定像素点位；关闭开关回滚下方固定像素逻辑。
-            # trusted（2026-11-25 用户指定）：巫医是固定 NPC 坐标、到达
-            # 判据宽松（坐标 ±5 或 NPC 模板可见），有标定免采样瞄准直接
-            # 点（点击前单次悬停校验防面板几何漂移，封顶 ~1.05s）；无标定/
-            # 越界/采样失败回退下方固定像素点击（悬停不可用时不跳过巫医）
-            ok, info, _pt = map_nav.start_navigation(
-                win, LINGSHOUCUN, WUYI_SPOT[0], WUYI_SPOT[1],
-                log_fn=lambda m: log(f"[修罗][巫医][坐标] {m}", "INFO"),
-                trusted=True)
-            if ok:
-                log(f"[修罗][巫医] 已按坐标 {WUYI_SPOT} 点击灵兽村地图点，"
-                    f"自动寻路中", "SYS")
-                time.sleep(1.0)
-                game_map.close_maps(win)
-                walked = True
-            else:
-                log(f"[修罗][巫医] 坐标直点失败（{info}），回退固定像素点击",
-                    "WARN")
+        # 坐标化寻路（2026-11-21 起统一路径，2026-11-30 固化：原开关
+        # 回滚分支已移除）。trusted（2026-11-25 用户指定）：巫医是固定
+        # NPC 坐标、到达判据宽松（坐标 ±5 或 NPC 模板可见），有标定免
+        # 采样瞄准直接点（点击前单次悬停校验防面板几何漂移，封顶 ~1.05s）；
+        # 无标定/越界/采样失败回退下方固定像素点击（悬停不可用时不跳过巫医）
+        ok, info, _pt = map_nav.start_navigation(
+            win, LINGSHOUCUN, WUYI_SPOT[0], WUYI_SPOT[1],
+            log_fn=lambda m: log(f"[修罗][巫医][坐标] {m}", "INFO"),
+            trusted=True)
+        if ok:
+            log(f"[修罗][巫医] 已按坐标 {WUYI_SPOT} 点击灵兽村地图点，"
+                f"自动寻路中", "SYS")
+            time.sleep(1.0)
+            game_map.close_maps(win)
+            walked = True
+        else:
+            log(f"[修罗][巫医] 坐标直点失败（{info}），回退固定像素点击",
+                "WARN")
         if not walked:
             ok, info = game_map.open_mini_map(win)
             if not ok:

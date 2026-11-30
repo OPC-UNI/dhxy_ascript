@@ -701,19 +701,21 @@ def test_check_awang_center_clicks_interact_point_directly(monkeypatch):
 
 def test_check_awang_center_click_no_effect_walks_closer(monkeypatch):
     """屏幕中间区直接点无响应（2026-11-27 比武场）：改点朝中间一侧 90px
-    走近，到位后重新定位再点交互点。"""
+    走近（右键=走位，2026-11-30 用户规则），到位后重新定位再左键点交互点。"""
     clicks, arrived = [], []
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
-    monkeypatch.setattr(kezhan, "human_click",
-                        lambda win, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(
+        kezhan, "human_click",
+        lambda win, x, y, **k: clicks.append((x, y, k.get("button", "primary"))))
     monkeypatch.setattr(kezhan, "_find_awang", lambda w: (700, 400))
     monkeypatch.setattr(kezhan, "_awang_click_took_effect", lambda w: False)
     monkeypatch.setattr(kezhan, "_wait_awang_arrival",
                         lambda w: arrived.append(1))
     ok, info = kezhan._check_awang(_AwangWin())
     assert ok is True and info == "已点击阿旺"
-    # 700 在中心右侧 → 走近点 = 左侧 90px
-    assert clicks == [(700, 400), (610, 400), (700, 400)]
+    # 700 在中心右侧 → 右键走近点 = 左侧 90px；交互点仍左键
+    assert clicks == [(700, 400, "primary"), (610, 400, "secondary"),
+                      (700, 400, "primary")]
     assert arrived == [1]
 
 
@@ -765,18 +767,44 @@ def test_awang_click_effect_no_move_returns_false(monkeypatch):
 
 
 def test_check_awang_left_side_walks_then_clicks(monkeypatch):
-    """阿旺在屏幕左侧：先点其右侧 90px 走近，到位后重新定位再点交互点。"""
+    """阿旺在屏幕左侧：先右键点其右侧 90px 走近，到位后重新定位再左键
+    点交互点（走近=右键走位，2026-11-30 用户规则）。"""
     clicks, arrived = [], []
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
-    monkeypatch.setattr(kezhan, "human_click",
-                        lambda win, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(
+        kezhan, "human_click",
+        lambda win, x, y, **k: clicks.append((x, y, k.get("button", "primary"))))
     monkeypatch.setattr(kezhan, "_find_awang", lambda w: (200, 400))
     monkeypatch.setattr(kezhan, "_wait_awang_arrival",
                         lambda w: arrived.append(1))
     ok, info = kezhan._check_awang(_AwangWin())
     assert ok is True and info == "已点击阿旺"
-    assert clicks == [(290, 400), (200, 400)]
+    assert clicks == [(290, 400, "secondary"), (200, 400, "primary")]
     assert arrived == [1]
+
+
+def test_awang_self_click_point_opposite_side():
+    """遮挡兜底点：人物在相机锚点，阿旺在走近侧反方向 90px、交互点上移 40px。"""
+    win = _AwangWin()  # 宽 1376 → 锚点 x=688
+    assert kezhan._awang_self_click_point(win, True) == (598, 340)
+    assert kezhan._awang_self_click_point(win, False) == (778, 340)
+
+
+def test_check_awang_walk_occluded_uses_anchor_fallback(monkeypatch):
+    """走近后阿旺被完全挡住（模板/名字均未命中）：按相机锚点兜底点点击，
+    不再直接判「走近后仍未找到阿旺」（星魂归位遮挡兜底同思路）。"""
+    clicks, results = [], iter([(200, 400), None])
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        kezhan, "human_click",
+        lambda win, x, y, **k: clicks.append((x, y, k.get("button", "primary"))))
+    monkeypatch.setattr(kezhan, "_find_awang", lambda w: next(results))
+    monkeypatch.setattr(kezhan, "_find_awang_by_ocr", lambda w: None)
+    monkeypatch.setattr(kezhan, "_wait_awang_arrival", lambda w: None)
+    ok, info = kezhan._check_awang(_AwangWin())
+    assert ok is True and info == "已点击阿旺"
+    # 走近右键 (290,400)；遮挡兜底 = 锚点另一侧 (688-90, 380-40) 左键
+    assert clicks == [(290, 400, "secondary"), (598, 340, "primary")]
 
 
 def test_check_awang_ocr_name_approach_uses_name_y(monkeypatch):
@@ -931,15 +959,82 @@ def test_find_awang_by_gold_zooms_candidate_and_maps_back(monkeypatch):
     assert seen and seen[0][0] >= 2 * kezhan.AWANG_GOLD_MIN_W
 
 
-def test_find_awang_by_gold_skips_tracker_panel(monkeypatch):
-    """任务追踪面板矩形内的金色块跳过（面板文案如「阿旺朝……」不可点）。"""
+def test_find_awang_by_gold_gold_block_near_panel_still_found(monkeypatch):
+    """面板补边区内的亮金块仍是世界名字标签（2026-11-30 实测修正）。
+
+    面板是半透明深色底：其下的世界金字被压暗到掩码阈值以下，不会成为
+    候选（即使几何上与面板矩形相交）。原「候选与面板矩形相交即跳过」会
+    把面板右缘补边区旁的世界「阿旺」标签误杀（2026-11-30 洛阳城实测：
+    标签 290,417-325,436 与补边区 right=307 相交，条带 OCR 1.00 命中却
+    被排除，任务反复兜底空转）。
+    """
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(kezhan, "_track_panel_region",
+                        lambda img: (0, 200, 307, 557))
+    monkeypatch.setattr(kezhan.game_map, "ocr_zoom",
+                        lambda crop: ([("阿旺", [0, 0, 10, 10], 1.0)], None))
+    # 与面板补边区相交的亮金块：放行
+    assert kezhan._find_awang_by_gold(
+        _gold_label_frame(x=290, y=417)) is not None
+    # 被面板压暗的金色（低于掩码阈值）不是候选：面板内文案不误点
+    assert kezhan._find_awang_by_gold(
+        _gold_label_frame(x=100, y=300, color=(170, 168, 90))) is None
+
+
+def test_find_awang_by_ocr_gold_label_in_panel_padding_returns(monkeypatch):
+    """面板补边区内的金色名字行放行（2026-11-30 实测：白/绿字面板文案
+    仍排除，世界亮金字标签不再被面板矩形整行误杀）。"""
+    frame = _gold_label_frame(x=290, y=417)  # 金色块与补边区 (7,227,307,557) 相交
+
+    class _Win:
+        def capture(self, **k):
+            return frame
+
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(kezhan, "_track_panel_region",
+                        lambda img: (7, 227, 307, 557))
+    monkeypatch.setattr(kezhan.game_map, "ocr_regions",
+                        lambda img, bands: ([("阿旺", (290, 417, 325, 436), 1.0)], None))
+    monkeypatch.setattr(kezhan, "_find_awang_by_gold", lambda img: None)
+    assert kezhan._find_awang_by_ocr(_Win()) == (307, 426)
+
+
+def test_find_awang_by_ocr_merged_player_line_clicks_label_subrect(monkeypatch):
+    """走近后人物名与「阿旺」标签被 OCR 合并成一行（星魂归位 2026-11-24
+    同款遮挡场景）：取「阿旺」子矩形中心，不点整行（整行中心在玩家身上）。"""
+    import numpy as np
+    from PIL import Image
+    # 合并行 rect (500,400,700,430)，文本 7 字，「阿旺」在末尾 2 字
+    img = np.zeros((831, 1378, 3), np.uint8)
+    img[405:425, 650:690] = (244, 243, 122)  # 子矩形（x≈643-700）内亮金字
+
+    class _Win:
+        def capture(self, **k):
+            return Image.fromarray(img)
+
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
     monkeypatch.setattr(kezhan, "_track_panel_region",
                         lambda img: (0, 200, 260, 600))
-    monkeypatch.setattr(kezhan.game_map, "ocr_zoom",
-                        lambda crop: ([("阿旺", [0, 0, 10, 10], 1.0)], None))
-    assert kezhan._find_awang_by_gold(
-        _gold_label_frame(x=100, y=300)) is None
+    monkeypatch.setattr(kezhan.game_map, "ocr_regions",
+                        lambda img, bands: ([("子曰某某人阿旺",
+                                              (500, 400, 700, 430), 0.95)], None))
+    monkeypatch.setattr(kezhan, "_find_awang_by_gold", lambda img: None)
+    # 子矩形 x≈643-700、y 400-430 → 中心 (671, 415)
+    assert kezhan._find_awang_by_ocr(_Win()) == (671, 415)
+
+
+def test_find_awang_by_ocr_ignores_long_non_gold_lines(monkeypatch):
+    """长行含「阿旺」但不是亮金字：任务变化浮字与追踪面板描述行都不点。"""
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(kezhan, "_track_panel_region",
+                        lambda img: (0, 200, 307, 557))
+    monkeypatch.setattr(kezhan.game_map, "ocr_regions", lambda img, bands: ([
+        ("阿旺朝洛阳城比武场方向跑走了，去那边仔细搜寻一下吧。",
+         (600, 250, 900, 275), 0.99),
+        ("前往洛阳城大理寺墙外附近寻找阿旺。", (20, 249, 221, 271), 0.99),
+    ], None))
+    monkeypatch.setattr(kezhan, "_find_awang_by_gold", lambda img: None)
+    assert kezhan._find_awang_by_ocr(_AwangFrameWin()) is None
 
 
 def test_find_awang_by_ocr_band_hit_skips_gold_fallback(monkeypatch):
@@ -976,8 +1071,8 @@ def test_near_luoyang_accepts_either_fallback_landing():
     assert kezhan._near_luoyang(None, tgt) is False
 
 
-def test_walk_to_luoyang_pos_coord_nav(monkeypatch, coord_nav_enabled):
-    """坐标化开关开启：客栈走位改走 map_nav 坐标点击（单落点取目标坐标）。"""
+def test_walk_to_luoyang_pos_coord_nav(monkeypatch):
+    """客栈走位走 map_nav 坐标点击（单落点取目标坐标；2026-11-30 起唯一路径）。"""
     from src.device import map_nav
 
     class _NavWin:
@@ -1006,7 +1101,7 @@ def test_walk_to_luoyang_pos_coord_nav(monkeypatch, coord_nav_enabled):
     monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
     ok, _info = kezhan._walk_to_luoyang_pos(
-        _NavWin(), (623, 317), (223, 195), 10, "大理寺墙外")
+        _NavWin(), (223, 195), 10, "大理寺墙外")
     assert ok is True
     assert started["args"] == (kezhan.LUOYANG_CITY, 223, 195)
 
@@ -1568,7 +1663,7 @@ def test_try_flag_dialog_only_for_inn_destination(monkeypatch):
     assert clicked == []
 
 
-def test_go_to_inn_waits_for_inn_landing(monkeypatch, coord_nav_enabled):
+def test_go_to_inn_waits_for_inn_landing(monkeypatch):
     """点击快送/飞行旗后按「洛阳客栈 24,7」确认到达，不提前返回成功。"""
     from src.device import map_nav
 

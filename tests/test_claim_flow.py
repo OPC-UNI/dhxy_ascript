@@ -500,8 +500,8 @@ def test_open_claim_map_custom_click_fn_and_no_filter_read(monkeypatch):
 
 
 def test_open_claim_map_coord_nav_uses_start_navigation(
-        monkeypatch, coord_nav_enabled):
-    """坐标化开关开启且给出 map_coord：走 map_nav 坐标点击（不开旧地图）。
+        monkeypatch):
+    """给出 map_coord：走 map_nav 坐标点击（不开旧地图；2026-11-30 起唯一路径）。
 
     trusted（2026-11-25）：固定领取点有标定免采样瞄准直接点（点击前
     单次悬停校验见 map_nav trusted 用例）。
@@ -534,7 +534,7 @@ def test_open_claim_map_coord_nav_uses_start_navigation(
 
 
 def test_open_claim_map_coord_nav_failure_falls_back_to_fixed_pixel(
-        monkeypatch, coord_nav_enabled):
+        monkeypatch):
     """坐标直点失败（无标定/越界）→ 回退固定像素点击，不再整轮卡死。
 
     2026-11-25 手动寻路实机：悬停不可用时坐标寻路 32 次×36s 空转；

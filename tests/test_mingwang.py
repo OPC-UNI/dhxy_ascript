@@ -1216,29 +1216,42 @@ def test_shadu_scan_npc_prefers_template(monkeypatch):
 
 
 def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300)):
+    """沙都搜索桩（坐标化唯一路径）：按发生顺序记录导航与 NPC 点击。
+
+    calls 元素：("nav", (x, y)) 为一次 start_navigation 调用，
+    ("click", (x, y)) 为一次点击（NPC）。
+    """
+    from src.device import map_nav
+
+    def _start(w, map_name, x, y, log_fn=None, on_map_open=None):
+        calls.append(("nav", (x, y)))
+        return True, "已点击", (0, 0)
+
+    monkeypatch.setattr(map_nav, "start_navigation", _start)
     monkeypatch.setattr(mingwang, "close_scene_panels",
                         lambda w, p="", quiet=False: None)
     monkeypatch.setattr(mingwang.game_map, "read_map_position",
                         lambda w, img=None: pos)
-    monkeypatch.setattr(mingwang.game_map, "is_mini_map_open", lambda w: False)
-    monkeypatch.setattr(mingwang.game_map, "open_mini_map",
-                        lambda w: (True, "小地图已打开"))
+    monkeypatch.setattr(mingwang.game_map, "near_and_still",
+                        lambda w, name, x, y, tol=5: (False, (x, y)))
     monkeypatch.setattr(mingwang, "human_click",
-                        lambda w, x, y, button="primary": calls.append((x, y)))
+                        lambda w, x, y, button="primary":
+                        calls.append(("click", (x, y))))
     monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
     monkeypatch.setattr(mingwang, "_shadu_wait_arrive",
                         lambda w, t: (True, "已到达"))
 
 
 def test_shadu_search_clicks_npc_at_first_waypoint(monkeypatch):
-    """已在蟠桃园：点第一个搜索点，到达后扫描到 NPC 即点击。"""
+    """按路点坐标导航：第 1 个路点到达后扫描到 NPC 即点击。"""
     calls = []
     _patch_shadu_search(monkeypatch, calls)
     monkeypatch.setattr(mingwang, "_shadu_scan_npc",
                         lambda w: ((640, 280), "找到「沙都修罗」"))
     ok, info = mingwang._shadu_search_npc(object())
     assert ok and "第 1 个搜索点" in info
-    assert calls == [(739, 588), (640, 280)]
+    assert calls == [("nav", mingwang.SHADU_WAYPOINTS[0]),
+                     ("click", (640, 280))]
 
 
 def test_shadu_search_falls_back_through_waypoints(monkeypatch):
@@ -1253,29 +1266,13 @@ def test_shadu_search_falls_back_through_waypoints(monkeypatch):
     monkeypatch.setattr(mingwang, "_shadu_scan_npc", fake_scan)
     ok, info = mingwang._shadu_search_npc(object())
     assert ok and "第 5 个搜索点" in info
-    assert calls == [(739, 588), (623, 476), (541, 428), (552, 310),
-                     (710, 393), (600, 200)]
-
-
-def test_shadu_search_enters_map_via_world_map_label(monkeypatch):
-    """不在蟠桃园 → 世界地图点「蟠桃园」标签打开小地图（只传地图名）。"""
-    calls = []
-    entered = []
-    _patch_shadu_search(monkeypatch, calls, pos=("天宫", 185, 122))
-    monkeypatch.setattr(mingwang.game_map, "is_mini_map_open", lambda w: True)
-    monkeypatch.setattr(
-        mingwang.game_map, "open_mini_map_by_name",
-        lambda w, map_name: entered.append(map_name) or (True, "ok"))
-    monkeypatch.setattr(mingwang, "_shadu_scan_npc",
-                        lambda w: ((600, 200), "找到"))
-    ok, info = mingwang._shadu_search_npc(object())
-    assert ok
-    assert entered == [mingwang.SHADU_MAP]
+    assert calls == [("nav", t) for t in mingwang.SHADU_WAYPOINTS[:5]] \
+        + [("click", (600, 200))]
 
 
 def test_shadu_search_coord_nav_uses_waypoint_coords(
-        monkeypatch, coord_nav_enabled):
-    """坐标化开关开启：沙都路点改走 map_nav 坐标点击（6 个路点全走一遍）。"""
+        monkeypatch):
+    """沙都路点全走 map_nav 坐标点击（6 个路点全走一遍）。"""
     from src.device import map_nav
     calls = []
 
@@ -1287,6 +1284,8 @@ def test_shadu_search_coord_nav_uses_waypoint_coords(
     monkeypatch.setattr(mingwang, "close_scene_panels", lambda *a, **k: None)
     monkeypatch.setattr(mingwang.game_map, "read_map_position",
                         lambda w: (mingwang.SHADU_MAP, 1, 1))
+    monkeypatch.setattr(mingwang.game_map, "near_and_still",
+                        lambda w, name, x, y, tol=5: (False, (x, y)))
     monkeypatch.setattr(mingwang, "_shadu_wait_arrive",
                         lambda w, t: (True, "已到达"))
     monkeypatch.setattr(mingwang, "_shadu_scan_npc",
@@ -1296,21 +1295,24 @@ def test_shadu_search_coord_nav_uses_waypoint_coords(
     ok, info = mingwang._shadu_search_npc(object())
     assert ok is False and "未找到" in info
     assert calls == [(mingwang.SHADU_MAP, t[0], t[1])
-                     for _, t in mingwang.SHADU_WAYPOINTS]
+                     for t in mingwang.SHADU_WAYPOINTS]
 
 
 def test_shadu_search_skips_nav_when_already_at_waypoint(
-        monkeypatch, coord_nav_enabled):
-    """已在某搜索点容差内：该点跳过开图寻路，其余路点照常导航。"""
+        monkeypatch):
+    """已在某搜索点容差内且站定：该点跳过导航，其余路点照常。"""
     from src.device import map_nav
     calls = []
+    first = mingwang.SHADU_WAYPOINTS[0]
     monkeypatch.setattr(
         map_nav, "start_navigation",
         lambda *a, **k: calls.append(1) or (True, "已点击", None))
     monkeypatch.setattr(mingwang, "close_scene_panels", lambda *a, **k: None)
+    monkeypatch.setattr(mingwang.game_map, "read_map_position",
+                        lambda w, img=None: (mingwang.SHADU_MAP, 1, 1))
     monkeypatch.setattr(
-        mingwang.game_map, "read_map_position",
-        lambda w: (mingwang.SHADU_MAP, *mingwang.SHADU_WAYPOINTS[0][1]))
+        mingwang.game_map, "near_and_still",
+        lambda w, name, x, y, tol=5: ((x, y) == first, (x, y)))
     monkeypatch.setattr(mingwang, "_shadu_wait_arrive",
                         lambda w, t: (True, "已到达"))
     monkeypatch.setattr(mingwang, "_shadu_scan_npc",

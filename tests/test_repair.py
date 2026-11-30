@@ -114,7 +114,6 @@ def test_default_materials_configured():
 
 
 def test_unconfigured_chain_fails_without_clicking(win, monkeypatch):
-    monkeypatch.setattr(repair, "REPAIR_MAP_POS", None)
     monkeypatch.setattr(repair, "REPAIR_SPOT", None)
     monkeypatch.setattr(repair, "REPAIR_DIALOGS", ())
     ok, info = repair._run_repair_chain(win)
@@ -124,7 +123,6 @@ def test_unconfigured_chain_fails_without_clicking(win, monkeypatch):
 
 def test_configured_requires_all_materials(monkeypatch):
     monkeypatch.setattr(repair, "REPAIR_NPC_ICON", "x.png")
-    monkeypatch.setattr(repair, "REPAIR_MAP_POS", (1, 2))
     monkeypatch.setattr(repair, "REPAIR_SPOT", (3, 4))
     monkeypatch.setattr(repair, "REPAIR_DIALOGS", (("文案", "选项"),))
     monkeypatch.setattr(repair.game_map, "template_size", lambda icon: (10, 10))
@@ -137,8 +135,8 @@ def test_configured_requires_all_materials(monkeypatch):
     assert repair._configured() is False
 
 
-def test_repair_chain_coord_nav(win, monkeypatch, coord_nav_enabled):
-    """坐标化开关开启：修理走位改走 map_nav 坐标点击（洛阳城修理点）。"""
+def test_repair_chain_coord_nav(win, monkeypatch):
+    """修理走位走 map_nav 坐标点击（洛阳城修理点，2026-11-30 起唯一路径）。"""
     started = {}
 
     def _start(w, map_name, x, y, log_fn=None, on_map_open=None):
@@ -164,7 +162,7 @@ def test_repair_chain_coord_nav(win, monkeypatch, coord_nav_enabled):
 
 
 def test_repair_map_failure_closes_residual_maps(win, monkeypatch):
-    """地图打开失败 → 清理场景面板（残留世界地图污染 follow 追踪 OCR）。
+    """坐标寻路失败 → 清理场景面板（残留地图污染 follow 追踪 OCR）。
 
     2026-11-16 实机：修理失败后世界地图仍在场，其左缘竖排「世界地图」
     被 follow 读进任务签名，空转 62s 直到跨图寻路关掉地图。
@@ -174,8 +172,8 @@ def test_repair_map_failure_closes_residual_maps(win, monkeypatch):
     monkeypatch.setattr(repair.battle, "is_in_battle", lambda w: False)
     monkeypatch.setattr(repair.game_map, "read_map_position",
                         lambda w: ("凤巢五层", 38, 46))
-    monkeypatch.setattr(repair.game_map, "open_mini_map_by_name",
-                        lambda *a, **k: (False, "点击洛阳城后小地图未打开"))
+    monkeypatch.setattr(repair.map_nav, "start_navigation",
+                        lambda *a, **k: (False, "点击洛阳城后小地图未打开", None))
     closed = []
     monkeypatch.setattr(repair.dialog_common, "close_scene_panels",
                         lambda w, p="", quiet=False: closed.append(p))

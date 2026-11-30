@@ -237,8 +237,8 @@ def test_wuyi_chain_timeout_no_click_self_clicks(wuyi_chain):
 
 
 def test_wuyi_chain_coord_nav_uses_map_coord(
-        wuyi_chain, monkeypatch, coord_nav_enabled):
-    """坐标化开关开启：巫医走位改走 map_nav 坐标点击，到达判据不变。
+        wuyi_chain, monkeypatch):
+    """巫医走位走 map_nav 坐标点击，到达判据不变（2026-11-30 起唯一路径）。
 
     trusted（2026-11-25 用户指定）：固定巫医坐标有标定免采样瞄准直接点
     （点击前单次悬停校验见 map_nav trusted 用例）。
@@ -268,7 +268,7 @@ def test_wuyi_chain_coord_nav_uses_map_coord(
 
 
 def test_wuyi_chain_coord_nav_failure_falls_back_to_fixed_pixel(
-        wuyi_chain, monkeypatch, coord_nav_enabled):
+        wuyi_chain, monkeypatch):
     """trusted 直点失败（无标定）→ 回退固定像素点击巫医位置，不跳过巫医。"""
     from src.device import map_nav
     monkeypatch.setattr(map_nav, "start_navigation",

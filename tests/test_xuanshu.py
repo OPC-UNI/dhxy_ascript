@@ -1193,8 +1193,10 @@ def _patch_navigate_env(monkeypatch, pos, calls):
 
 
 def test_navigate_to_task_cross_city_does_not_press_close(monkeypatch):
-    """不在洛阳城：点完任务点不主动关小地图（等传送自关）→ 无关闭点击。"""
+    """目标非坐标（TASK_MAP_POS 为空）：点完任务点不主动关小地图
+    （等传送自关）→ 无关闭点击。"""
     calls = []
+    monkeypatch.setattr(xuanshu, "TASK_MAP_POS", None)
     _patch_navigate_env(monkeypatch, ("长安", 100, 100), calls)
     ok, info, pre = xuanshu.navigate_to_task(_GuardWin())
     assert ok is False and info == "到达桩未完成" and pre is None
@@ -1202,12 +1204,29 @@ def test_navigate_to_task_cross_city_does_not_press_close(monkeypatch):
 
 
 def test_navigate_to_task_in_city_closes_after_click(monkeypatch):
-    """在洛阳城：点完任务点照旧主动清理（close_scene_panels）。"""
+    """目标非坐标：在洛阳城点完任务点照旧主动清理（close_scene_panels）。"""
     calls = []
+    monkeypatch.setattr(xuanshu, "TASK_MAP_POS", None)
     _patch_navigate_env(monkeypatch, ("洛阳城", 100, 100), calls)
     ok, info, pre = xuanshu.navigate_to_task(_GuardWin())
     assert ok is False and info == "到达桩未完成" and pre is None
     assert calls == ["close_panels", "click_map_point", "close_panels"]
+
+
+def test_navigate_to_task_coord_nav_uses_task_coord(monkeypatch):
+    """目标为坐标（默认配置）：走 map_nav 坐标点击，不点固定像素任务点。"""
+    calls = []
+    _patch_navigate_env(monkeypatch, ("长安", 100, 100), calls)
+
+    def _start(win, map_name, x, y, log_fn=None, on_map_open=None):
+        calls.append(("nav", map_name, x, y))
+        return False, "导航桩失败", None
+
+    monkeypatch.setattr(xuanshu.map_nav, "start_navigation", _start)
+    ok, info, pre = xuanshu.navigate_to_task(_GuardWin())
+    assert ok is False and info == "导航桩失败" and pre is None
+    assert ("nav", xuanshu.LUOYANG_CITY, *xuanshu.TASK_MAP_POS) in calls
+    assert "click_map_point" not in calls  # 不再走固定像素点击
 
 
 # ---- 战斗结束补点恢复（battle_resume_reclick，五环 2026-11-14 用户规则） ----

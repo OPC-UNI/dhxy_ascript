@@ -36,14 +36,13 @@
    mingwang_shanhemingwang_jiequ.png 点击领取，确认信号=接取按钮消失
    或任务进入追踪面板。
    沙都修罗（高级，2026-11-10 用户流程）：跟踪面板文案包含「根据三张
-   蟠桃园残像所示位置」时触发搜索链——不在蟠桃园则经世界地图点
-   shijie_pantaoyuan.png 打开蟠桃园小地图 → 依次在小地图点 (739,588)
-   →(126,32)、(623,476)→(66,87)、(541,428)→(27,112)、(552,310)
-   →(33,171)、(710,393)→(111,130)、(762,430)→(138,111)（2026-11-18
-   增第六路点），每点到达后先查 NPC 本体模板 mingwang_shaduxiuluo
-   （阈值 0.75，命中直接点模板中心），未命中再 OCR 世界区域找「沙都
-   修罗」文案（按动态面板矩形排除追踪面板同名文案，世界区全宽两段
-   OCR）→ 找到点击文案上方 40px；全部路点均未找到限频重试。
+   蟠桃园残像所示位置」时触发搜索链——不在蟠桃园则由坐标寻路自动经
+   世界地图进入 → 依次寻路到蟠桃园 (126,32)、(66,87)、(27,112)、
+   (33,171)、(111,130)（2026-11-18 增第六路点 (138,111)），每点到达
+   后先查 NPC 本体模板 mingwang_shaduxiuluo（阈值 0.75，命中直接点
+   模板中心），未命中再 OCR 世界区域找「沙都修罗」文案（按动态面板
+   矩形排除追踪面板同名文案，世界区全宽两段 OCR）→ 找到点击文案上方
+   40px；全部路点均未找到限频重试。
    五庄封印（仙族，2026-11-10 用户规则 + 2026-11-17 动态元素）：
    追踪面板出现两个「X藏之位」绿字链接（五行任选两个：金/木/水/火/土，
    实机已见 金+土、水+火、火+木），点第一个；到达目的地（位置连续
@@ -148,7 +147,7 @@ from ascript.windows.hardware.keyboard import Keyboard
 from ..core.app_utils import log, human_click, norm_text
 from ..core import app_utils  # 静默模式判定（Esc 兜底按键通道）
 from ..device import map as game_map  # 地图操作（世界地图/小地图/位置识别）
-from ..device import map_nav  # 坐标化寻路（通用设置开关，关闭回滚固定像素）
+from ..device import map_nav  # 坐标化寻路（2026-11-30 起为唯一寻路路径）
 from ..device.map import bgr_frame as _bgr_frame  # PIL→BGR（模板匹配用）
 from ..device import task_tracker  # 任务追踪面板（对话框区域常量）
 from ..device import bag  # 背包操作（五庄封印任务储物格用唤风符）
@@ -770,15 +769,14 @@ DIAOYU_FAIL_RETRY_MAX = 5            # 连续失败自动重试上限（同一�
 _diaoyu_fail_watch_at = 0.0          # 看门狗上次检测时间（限频）
 _diaoyu_fail_streak = 0              # 连续失败重试次数（成功/新领取复位）
 
-# ---- 沙都修罗（高级）：追踪文案触发 → 蟠桃园五路点找 NPC → 点名字上方 ----
+# ---- 沙都修罗（高级）：追踪文案触发 → 蟠桃园六路点找 NPC → 点名字上方 ----
 # 用户 2026-11-10 流程：跟踪面板内容包含「根据三张蟠桃园残像所示位置」时：
-# 1. 不在蟠桃园 → 打开世界地图点「蟠桃园」标签 shijie_pantaoyuan.png
-#    （用户 图1，72×28）打开蟠桃园小地图；
-# 2. 小地图点击 (739,588) → 自动寻路到 蟠桃园[126,32] 附近 →
-#    **先查 NPC 本体模板 mingwang_shaduxiuluo（阈值 0.79，命中直接点
-#    模板中心）**，未命中再 OCR「沙都修罗」；未找到依次：
-#    (623,476)→[66,87]、(541,428)→[27,112]、(552,310)→[33,171]、
-#    (710,393)→[111,130]（2026-11-12 用户新增第五路点）；
+# 1. 不在蟠桃园 → 坐标寻路自动经世界地图进入（2026-11-30 起唯一路径）；
+# 2. 依次寻路到 蟠桃园[126,32] → **先查 NPC 本体模板
+#    mingwang_shaduxiuluo（阈值 0.75，命中直接点模板中心）**，未命中
+#    再 OCR「沙都修罗」；未找到依次 [66,87]、[27,112]、[33,171]、
+#    [111,130]（2026-11-12 用户新增第五路点）、[138,111]（2026-11-18
+#    用户新增第六路点）；
 # 3. OCR 找到后点击「沙都修罗」文案**上方 40px**（游戏 NPC 名字渲染在
 #    角色下方，名字上方即角色本体，用户标定）。
 # **OCR 必须排除任务追踪面板里的同名文案**（用户明确）：面板文案按
@@ -821,13 +819,13 @@ SHADU_WORLD_BAND = (0, 100, 1400, 760)
 # _shadu_npc_point 的精确优先吸收（碎框不匹配完整名）。
 SHADU_NPC_BANDS = ((0, 100, 736, 760), (660, 100, 1378, 760))
 SHADU_OCR_MIN_SCORE = 0.55             # OCR 行置信度下限（同各任务模块）
-SHADU_WAYPOINTS = (                    # (小地图点击点, 目标地图坐标)
-    ((739, 588), (126, 32)),
-    ((623, 476), (66, 87)),
-    ((541, 428), (27, 112)),
-    ((552, 310), (33, 171)),
-    ((710, 393), (111, 130)),          # 2026-11-12 用户新增第五路点
-    ((762, 430), (138, 111)),          # 2026-11-18 用户新增第六路点
+SHADU_WAYPOINTS = (                    # 目标地图坐标（2026-11-30 起唯一寻路路径）
+    (126, 32),
+    (66, 87),
+    (27, 112),
+    (33, 171),
+    (111, 130),                        # 2026-11-12 用户新增第五路点
+    (138, 111),                        # 2026-11-18 用户新增第六路点
 )
 SHADU_POS_TOLERANCE = 10               # 到达搜索点容差（附近即可）
 SHADU_ARRIVE_TIMEOUT = 30              # 单个搜索点寻路超时（秒）
@@ -2224,48 +2222,30 @@ def _shadu_scan_npc(win, timeout=SHADU_NPC_SCAN_TIMEOUT):
 def _shadu_search_npc(win):
     """按用户标定的各路点依次寻找并点击沙都修罗，返回 (是否已点击, 描述)。"""
     close_scene_panels(win, "名望")
-    coord_nav = map_nav.site_coord_nav_enabled()
     pos = game_map.read_map_position(win)
     if pos is None or pos[0].strip() != SHADU_MAP:
+        # 坐标化寻路（2026-11-21 起统一路径，2026-11-30 固化）：跨图由
+        # start_navigation 自动经世界地图进入，这里不预开地图。
         loc = "识别失败" if pos is None else f"{pos[0]}[{pos[1]},{pos[2]}]"
-        if coord_nav:
-            # 坐标化寻路（2026-11-21 默认开）：跨图由 start_navigation
-            # 自动经世界地图进入，这里不预开地图。
-            log(f"[名望] 沙都修罗：不在{SHADU_MAP}（{loc}），"
-                f"坐标寻路将自动前往", "SYS")
+        log(f"[名望] 沙都修罗：不在{SHADU_MAP}（{loc}），"
+            f"坐标寻路将自动前往", "SYS")
+    for idx, target in enumerate(SHADU_WAYPOINTS, 1):
+        # 已在当前搜索点容差内且站定：跳过开图+标定点击，直接扫描 NPC
+        still, _pos = game_map.near_and_still(
+            win, SHADU_MAP, target[0], target[1], SHADU_POS_TOLERANCE)
+        if still:
+            log(f"[名望] 沙都修罗：已在第 {idx}/{len(SHADU_WAYPOINTS)} 个"
+                f"搜索点 {target} 附近，跳过寻路", "INFO")
         else:
-            ok, info = game_map.open_mini_map_by_name(win, SHADU_MAP)
+            # 坐标化寻路：按路点目标坐标开图标定点击
+            ok, info, _pt = map_nav.start_navigation(
+                win, SHADU_MAP, target[0], target[1],
+                log_fn=lambda m: log(f"[名望][坐标] {m}", "INFO"))
             if not ok:
-                return False, f"前往{SHADU_MAP}失败（当前 {loc}）：{info}"
-            log(f"[名望] 沙都修罗：不在{SHADU_MAP}（{loc}），已打开"
-                f"{SHADU_MAP}小地图", "SYS")
-    for idx, (mini_click, target) in enumerate(SHADU_WAYPOINTS, 1):
-        if coord_nav:
-            # 已在当前搜索点容差内且站定：跳过开图+标定点击，直接扫描 NPC
-            still, _pos = game_map.near_and_still(
-                win, SHADU_MAP, target[0], target[1], SHADU_POS_TOLERANCE)
-            if still:
-                log(f"[名望] 沙都修罗：已在第 {idx}/{len(SHADU_WAYPOINTS)} 个"
-                    f"搜索点 {target} 附近，跳过寻路", "INFO")
-            else:
-                # 坐标化寻路：按路点目标坐标开图标定点击（等同原固定像素
-                # 点位）；关闭开关回滚下方固定像素逻辑。
-                ok, info, _pt = map_nav.start_navigation(
-                    win, SHADU_MAP, target[0], target[1],
-                    log_fn=lambda m: log(f"[名望][坐标] {m}", "INFO"))
-                if not ok:
-                    return False, f"前往{SHADU_MAP}失败：{info}"
-                log(f"[名望] 沙都修罗：按坐标 {target} 点击第 "
-                    f"{idx}/{len(SHADU_WAYPOINTS)} 个搜索点，"
-                    f"前往{SHADU_MAP}[{target[0]},{target[1]}]", "SYS")
-        else:
-            if not game_map.is_mini_map_open(win):
-                ok, info = game_map.open_mini_map(win)
-                if not ok:
-                    return False, f"打开小地图失败：{info}"
-            human_click(win, mini_click[0], mini_click[1])
-            log(f"[名望] 沙都修罗：点击第 {idx}/{len(SHADU_WAYPOINTS)} 个搜索点 "
-                f"{mini_click}，前往{SHADU_MAP}[{target[0]},{target[1]}]", "SYS")
+                return False, f"前往{SHADU_MAP}失败：{info}"
+            log(f"[名望] 沙都修罗：按坐标 {target} 点击第 "
+                f"{idx}/{len(SHADU_WAYPOINTS)} 个搜索点，"
+                f"前往{SHADU_MAP}[{target[0]},{target[1]}]", "SYS")
         time.sleep(1.0)  # 等自动寻路启动
         close_scene_panels(win, "名望")
         arrived, ainfo = _shadu_wait_arrive(win, target)

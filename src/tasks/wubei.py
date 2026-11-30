@@ -72,7 +72,7 @@ from ..device import task_tracker  # 任务追踪面板操作
 from ..device import task_panel  # 任务栏（Alt+Q）：无追踪时读降魔任务目标
 from ..device import demon_task  # 降魔任务类型/目标识别（击杀/显形镜/暗雷）
 from ..device import map as game_map  # 地图操作（世界地图/小地图/位置识别）
-from ..device import map_nav  # 坐标化寻路（通用设置开关，关闭回滚固定像素）
+from ..device import map_nav  # 坐标化寻路（2026-11-30 起为唯一寻路路径）
 from ..device import world_target  # 世界区名字 OCR（手动寻路到达后的目标兜底）
 from ..device import team  # 组队检查（领取前队伍人数检查，仅队长生效）
 from ..device import status_bars  # 血蓝检测（巫医验证模式血蓝报告）
@@ -207,7 +207,7 @@ BAOXIANG_CLAIM_COORD = (94, 84)                    # 领取点坐标化寻路坐
                                                    # 超限自动重采样）。市场人流挡路时中途会
                                                    # 暂停（实测 86,82），故入口点击另有驻足放行
                                                    # 兜底。此前为 (91,84)（像素 507,491，偏西
-                                                   # 3 格）。坐标化开关关闭时回滚用 BAOXIANG_MAP_POS
+                                                   # 3 格）。坐标直点失败时回退用 BAOXIANG_MAP_POS
 CLAIM_DIALOG_OPTION = "除魔卫国，义不容辞"           # 领取对话框绿色选项（游戏内原文，实测用字）
 FULL_TEAM_DIALOG_TEXT = "前途凶险，还是请阁下组满5人队伍再来吧！"  # 领取被拒：队伍人数不足
                                                                    # （游戏要求组满 5 人）
@@ -711,26 +711,24 @@ def _run_wuyi_chain(win, hover_before_click=False, report_condition=False,
     # 模板兜底，修罗原实现教训）
     if need_walk:
         walked = False
-        if map_nav.site_coord_nav_enabled():
-            # 坐标化寻路（2026-11-21 默认开）：按巫医坐标开图标定点击，
-            # 等同原固定像素点位；关闭开关回滚下方固定像素逻辑。
-            # trusted（2026-11-25 用户指定）：巫医是固定 NPC 坐标、到达
-            # 判据宽松（坐标 ±11 或 NPC 模板可见），有标定免采样瞄准直接
-            # 点（点击前单次悬停校验防面板几何漂移，封顶 ~1.05s）；无标定/
-            # 越界/采样失败回退下方固定像素点击（悬停不可用时不跳过巫医）
-            ok, info, _pt = map_nav.start_navigation(
-                win, BAOXIANGGUO, WUYI_SPOT[0], WUYI_SPOT[1],
-                log_fn=lambda m: log(f"[五倍][巫医][坐标] {m}", "INFO"),
-                trusted=True)
-            if ok:
-                log(f"[五倍][巫医] 已按坐标 {WUYI_SPOT} 点击宝象国地图点，"
-                    f"自动寻路中", "SYS")
-                time.sleep(1.0)
-                game_map.close_maps(win)
-                walked = True
-            else:
-                log(f"[五倍][巫医] 坐标直点失败（{info}），回退固定像素点击",
-                    "WARN")
+        # 坐标化寻路（2026-11-21 起统一路径，2026-11-30 固化：原开关
+        # 回滚分支已移除）。trusted（2026-11-25 用户指定）：巫医是固定
+        # NPC 坐标、到达判据宽松（坐标 ±11 或 NPC 模板可见），有标定免
+        # 采样瞄准直接点（点击前单次悬停校验防面板几何漂移，封顶 ~1.05s）；
+        # 无标定/越界/采样失败回退下方固定像素点击（悬停不可用时不跳过巫医）
+        ok, info, _pt = map_nav.start_navigation(
+            win, BAOXIANGGUO, WUYI_SPOT[0], WUYI_SPOT[1],
+            log_fn=lambda m: log(f"[五倍][巫医][坐标] {m}", "INFO"),
+            trusted=True)
+        if ok:
+            log(f"[五倍][巫医] 已按坐标 {WUYI_SPOT} 点击宝象国地图点，"
+                f"自动寻路中", "SYS")
+            time.sleep(1.0)
+            game_map.close_maps(win)
+            walked = True
+        else:
+            log(f"[五倍][巫医] 坐标直点失败（{info}），回退固定像素点击",
+                "WARN")
         if not walked:
             ok, info = game_map.open_mini_map(win)
             if not ok:

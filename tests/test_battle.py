@@ -771,7 +771,7 @@ def _entry_env(monkeypatch, state=True, battle_ok=True, auto_ok=True):
                      "auto_ok" if battle_ok else "no_auto")[1])
     monkeypatch.setattr(
         battle, "_click_auto_once",
-        lambda win: (calls.append("auto"), auto_ok)[1])
+        lambda win, tag=None: (calls.append("auto"), auto_ok)[1])
     monkeypatch.setattr(
         battle, "_member_auto_pass_hook",
         lambda win, wait_auto, act_configured=False:
@@ -780,18 +780,35 @@ def _entry_env(monkeypatch, state=True, battle_ok=True, auto_ok=True):
 
 
 def test_subsequent_entry_auto_on_does_not_repeat_actions(monkeypatch):
-    """已在自动战斗：不点自动、不重做操作（只付一次面板探测成本）；
-    组号队员仍按每 5 场同步一次。"""
+    """已在自动战斗且非例行场：不点自动、不重做操作（只付一次面板探测
+    成本；每 5 场例行的点击见下一个用例）。"""
     calls = _entry_env(monkeypatch, state=True)
-    for battle_no in (2, 3, 4, 5):
+    for battle_no in (2, 3, 4, 5, 7):
         calls.clear()
         assert battle._subsequent_battle_entry(
             object(), battle_no, False) is False
         assert ("probe", True) in calls
         assert "handle" not in calls and "auto" not in calls
-    calls.clear()
-    battle._subsequent_battle_entry(object(), 6, False)
-    assert ("member", False, False) in calls
+
+
+def test_subsequent_entry_fifth_battle_auto_on_clicks_auto(monkeypatch):
+    """自动中 + 第 6 场（每 5 场例行，2026-11-30 用户规则）：点一次自动
+    刷新剩余回合，随后同步组号队员（单号为空操作）。"""
+    calls = _entry_env(monkeypatch, state=True)
+    assert battle._subsequent_battle_entry(object(), 6, False) is False
+    assert "handle" not in calls
+    assert "auto" in calls
+    assert calls.index("auto") < calls.index(("member", False, False))
+
+
+def test_subsequent_entry_fifth_battle_no_auto_redoes_without_routine(
+        monkeypatch):
+    """第 6 场探测到未自动：只走重做路径（内部点自动），不叠加例行点击
+    （2026-11-30 用户规则：碰撞时重新操作优先）。"""
+    calls = _entry_env(monkeypatch, state=False)
+    assert battle._subsequent_battle_entry(object(), 6, False) is False
+    assert "handle" in calls
+    assert "auto" not in calls
 
 
 def test_subsequent_entry_no_auto_redoes_battle_actions(monkeypatch):

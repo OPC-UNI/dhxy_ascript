@@ -33,7 +33,7 @@ import numpy as np
 from ..core.app_utils import log, human_click, norm_text
 from ..core import app_utils  # 高性能模式共享设施（固定位置缓存点击）
 from ..device import map as game_map  # 地图操作（世界地图/小地图/位置识别）
-from ..device import map_nav  # 坐标化寻路（通用设置开关，关闭回滚固定像素）
+from ..device import map_nav  # 坐标化寻路（2026-11-30 起为唯一寻路路径）
 from ..minigames import pochufengyin as _pochu_minigame  # 破除封印/钓鱼共用小游戏（闭环实现）
 from ..minigames import chuyijuebao as _chuyijuebao_minigame  # 锄遗聚宝阻塞循环
 from ..minigames.jiguan import (JIGUAN_DIALOG_TEXT, JIGUAN_TEMPLATES,
@@ -85,7 +85,6 @@ CLAIM_STILL_TIMEOUT = 6.0           # 站定等待上限（秒）；超时按本
 # ---- 监天盘子任务（追踪文案「使用监天盘寻找石妖踪迹」出现即触发）----
 JIANTIANPAN_TRACK_TEXT = "使用监天盘寻找石妖踪迹"  # 任务追踪触发文案
 JIANTIANPAN_MAP_NAME = "火云戈壁"                  # 目标地图（世界地图标签见 map.WORLD_MAP_LABELS）
-JIANTIANPAN_MAP_CLICK_POS = (759, 435)            # 火云戈壁小地图点击点（寻路到目标附近）
 JIANTIANPAN_TARGET_POS = (180, 86)                # 目标坐标（火云戈壁）
 JIANTIANPAN_ARRIVE_TOLERANCE = 4                  # 到达容差（严格：仙药只在目标附近出现）
 JIANTIANPAN_ARRIVE_TIMEOUT = 90                   # 寻路等待超时（秒）
@@ -325,34 +324,18 @@ def _handle_jiantianpan(win, items, img_np):
     log("[玄枢轶闻] 检测到「使用监天盘寻找石妖踪迹」，执行监天盘流程", "SYS")
     pos = game_map.read_map_position(win)
     if not _at_huoyun_target(pos):
-        if map_nav.site_coord_nav_enabled():
-            # 坐标化寻路（2026-11-21 默认开）：按监天盘目标坐标开图标定
-            # 点击，等同原固定像素点位；关闭开关回滚下方固定像素逻辑。
-            ok, info, _pt = map_nav.start_navigation(
-                win, JIANTIANPAN_MAP_NAME, JIANTIANPAN_TARGET_POS[0],
-                JIANTIANPAN_TARGET_POS[1],
-                log_fn=lambda m: log(f"[玄枢轶闻][坐标] {m}", "INFO"))
-            if not ok:
-                log(f"[玄枢轶闻] 监天盘流程寻路失败: {info}", "WARN")
-                game_map.close_maps(win)
-                return True
-            log(f"[玄枢轶闻] 已按坐标 {JIANTIANPAN_TARGET_POS} 点击"
-                f"火云戈壁地图点，自动寻路中", "SYS")
-        else:
-            # 已在火云戈壁但未到目标点：直接开当前地图小地图（免世界地图
-            # 中转，2026-11-18 用户规则）；不在该图才经世界地图点标签。
-            if _on_huoyungebi(pos):
-                ok, info = game_map.open_mini_map(win)
-            else:
-                ok, info = game_map.open_mini_map_by_name(
-                    win, JIANTIANPAN_MAP_NAME)
-            if not ok:
-                log(f"[玄枢轶闻] 监天盘流程寻路失败: {info}", "WARN")
-                game_map.close_maps(win)
-                return True
-            human_click(win, JIANTIANPAN_MAP_CLICK_POS[0],
-                        JIANTIANPAN_MAP_CLICK_POS[1])
-            log("[玄枢轶闻] 已点击火云戈壁小地图寻路点，自动寻路中", "SYS")
+        # 坐标化寻路（2026-11-21 起统一路径，2026-11-30 固化：原固定
+        # 像素回滚分支已移除）：按监天盘目标坐标开图标定点击
+        ok, info, _pt = map_nav.start_navigation(
+            win, JIANTIANPAN_MAP_NAME, JIANTIANPAN_TARGET_POS[0],
+            JIANTIANPAN_TARGET_POS[1],
+            log_fn=lambda m: log(f"[玄枢轶闻][坐标] {m}", "INFO"))
+        if not ok:
+            log(f"[玄枢轶闻] 监天盘流程寻路失败: {info}", "WARN")
+            game_map.close_maps(win)
+            return True
+        log(f"[玄枢轶闻] 已按坐标 {JIANTIANPAN_TARGET_POS} 点击"
+            f"火云戈壁地图点，自动寻路中", "SYS")
         time.sleep(1.0)  # 等待自动寻路启动
         game_map.close_maps(win)  # 关闭残留地图，避免遮挡监天盘
         ok, info = _wait_jiantianpan_arrive(win)
@@ -422,10 +405,9 @@ def navigate_to_task(win):
         loc = f"{name}[{x},{y}]"
 
     at_target = _at_target(pos)
-    # 坐标化寻路开关（通用设置，默认开）：任务坐标为坐标点时走 map_nav
-    # 开图标定点击（等同原固定像素点位）；关闭回滚固定像素逻辑。
-    coord_nav = TASK_MAP_POS is not None \
-        and map_nav.site_coord_nav_enabled()
+    # 坐标化寻路（2026-11-30 固化）：任务坐标为坐标点时走 map_nav 开图
+    # 标定点击；TASK_MAP_POS 为空（目标非坐标）时仍走固定像素逻辑。
+    coord_nav = TASK_MAP_POS is not None
     cross_city = False  # 经世界地图跨地图前往（飞行旗传送）
     if at_target:
         log(f"[玄枢轶闻] 已在任务位置附近（{loc}），跳过寻路", "SYS")

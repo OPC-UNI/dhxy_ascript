@@ -4,14 +4,14 @@
 0. 任务追踪中已有「五环[五环]」任务（续跑）→ 跳过准备与领取，直接跟踪
 1. 准备（任务开始一次）：打开背包检查是否已有项链，有则跳过购买；
    没有则确保在长安（不在则世界地图点击长安）
-   → 长安小地图点击布店位置寻路，等待到达布店门口（长安 130,128 附近）
+   → 坐标化寻路到布店门口（长安 130,128 附近）
    → 到达门口先确保降落（飞行中无法点击进店：开飞行驭器面板识别飞行
      状态、飞行中自动点降落，检查失败不阻断）→ 进入服装店 →
      点老板（牛记布店固定坐标 643,463）→ 对话框点「我想买点东西」
    → 轮询等待商店面板打开（项链图标出现）→ 匹配项链图标后鼠标移过去
      左键点击两次 → 点购买（购买 2 件 2 级装备）
 2. 任务循环（次数按通用设置-任务次数）：
-   - 到云游大师：长安小地图点击 (408,362) 寻路 → 等待到达长安 95,175 附近
+   - 到云游大师：坐标化寻路到长安 95,175 附近
      → 点击领取任务按钮 → 对话框点绿色选项「我可以帮助这些人」→ 任务出现在追踪面板
    - 点击五环任务追踪绿字 → 战斗（战斗线程自动处理）或提交装备
      （对话点「刚好我这里有，送你啦」→ 给与面板检索项链并点击选中
@@ -36,6 +36,7 @@ import re
 import time
 
 import numpy as np
+from PIL import Image
 
 from ..core.app_utils import log, human_click, precise_click, move_away, norm_text
 from ..core import app_utils  # 高性能模式共享设施（固定位置缓存点击）
@@ -43,7 +44,7 @@ from ..core import user_data  # 领取冷却截止时间持久化（按角色 st
 from ..device import bag  # 背包操作（储物格切换搜索）
 from ..device import items as item_catalog  # 物品目录（统一物品模板/名称/储物位置）
 from ..device import map as game_map  # 地图操作（世界地图/小地图/位置识别）
-from ..device import map_nav  # 坐标化寻路（通用设置开关，关闭回滚固定像素）
+from ..device import map_nav  # 坐标化寻路（2026-11-30 起为唯一寻路路径）
 from ..device import task_tracker  # 任务追踪面板操作
 from ..device.battle import is_in_battle, is_in_battle_frame  # 战斗状态判定（统一在 battle.py 中实现）
 from ..core import debug_overlay  # 调试信息悬浮层（任务进度更新）
@@ -89,7 +90,6 @@ _LINK_STRIP_RE = re.compile(
 # 世界地图标签统一由 map.WORLD_MAP_LABELS 维护，调用 open_mini_map_by_name
 # 只传地图名（位置地名「长安」经 WORLD_MAP_NAME_ALIASES 归一到标签「长安城」）
 CHANGAN_CITY = "长安"                              # 位置识别地名（模糊匹配）
-CLOTH_SHOP_WALK_POS = (475, 443)                   # 长安小地图上布店位置的点击点（寻路到服装店门口）
 CLOTH_SHOP_ENTER_POS = (750, 373)                  # 进入服装店的点击点
 CLOTH_SHOP_TARGET_POS = (130, 128)                 # 布店门口地图坐标（长安 130,128）
 YUNYOU_TARGET_POS = (95, 175)                      # 云游大师附近地图坐标（长安 95,175；
@@ -101,7 +101,6 @@ FUZHUANGDIAN_XIANGLIAN_ICON = item_catalog.icon("xianglian")  # 服装店项链�
 GOUMAI_ICON = "goumai.png"                          # 购买按钮（24.png）
 BUY_DIALOG_OPTION = "我想买点东西"
 EQUIPMENT_COUNT = 2                                 # 购买 2 件 2 级装备
-YUNYOU_MAP_POS = (416, 368)                         # 小地图上云游大师位置的点击点
 CLAIM_DIALOG_TEXT = "在我初入江湖时，有幸得到前辈大侠相助"  # 领取对话框文案
 CLAIM_DIALOG_OPTION = "我可以帮助这些人"            # 领取对话框绿色选项
 VITALITY_DIALOG_TEXT = "您的活力值在领取本次五环任务后将不足1800"  # 活力值不足对话框文案
@@ -162,6 +161,15 @@ COOLDOWN_MARKERS = ("还差", "领取", "再来")     # 兜底组合标记（主
 COOLDOWN_TIME_RE = re.compile(r"还差(.{0,16})")  # 提示时长片段（还差5分钟…）
 COOLDOWN_SAFETY_MARGIN = 60        # 比提示时间多等 60s（提示按分钟表述，宁晚勿早）
 COOLDOWN_DEFAULT_SECONDS = 600     # 提示时间解析失败兜底（10 分钟后重试）
+# 解析失败补救重读：提示数字是纯红字（实测 RGB 255,0,0），对话框淡入/
+# 半透明帧里红色对比度不足，区域 OCR 会把数字整颗漏掉（2026-11-30
+# 09:19 实测读出「还差分钟」→ 按 10 分钟兜底，实际提示 5 分钟）。失败
+# 路径重截帧、把对话框区红色像素提亮为白再 2x OCR 重读（实测画面整体
+# 变暗到 42% 仍能命中）；两次仍失败才用默认值兜底。
+COOLDOWN_REPARSE_ATTEMPTS = 2
+COOLDOWN_REPARSE_DELAY = 0.3       # 每次重读前的等待（让对话框淡入完成）
+COOLDOWN_RED_MIN = 60              # 红字判定：红色通道下限（变暗帧仍高于背景）
+COOLDOWN_RED_DIFF = 40             # 红字判定：R 比 G/B 高出的最小差值
 # 单次最多在云游大师处等待时长：剩余更久（隔天早跑等场景）时本轮跳过，
 # 冷却记录保留（稍后重跑直接跳过），避免整个任务进程空等数小时
 COOLDOWN_MAX_WAIT = 2 * 3600
@@ -305,47 +313,30 @@ def _wait_shop_open(win, timeout=SHOP_OPEN_TIMEOUT):
 def _enter_cloth_shop(win, tag="[五环]"):
     """走到布店门口并进入服装店、点老板打开商店对话框。
 
-    与购买流程的进店段一致：小地图点布店位置寻路 → 等待到达布店门口
+    与购买流程的进店段一致：坐标化寻路到布店位置 → 等待到达布店门口
     → 降落检查 → 点入口 → 点老板 → 对话框点「我想买点东西」→ 轮询
     确认商店面板打开（项链图标可见）才返回成功——选项点击成功不代表
     面板已渲染，未打开则继续重试进店（2026-11-10 时序竞态教训）。
     诊断页「测试进入布店」复用本链路（tag 加验证标记）。
     """
-    # 打开长安小地图点击布店位置寻路（走到服装店门口）
-    if map_nav.site_coord_nav_enabled():
-        # 已在布店门口且站定（±MAP_POS_TOLERANCE，与 _wait_near 到达判据
-        # 同容差）：跳过开图+标定点击（省 ~2s，且不在地图上重复点自己脚下
-        # 重新寻路）。仍在走动不跳过——进店点击需要停稳，照常寻路到点。
-        still, pos = game_map.near_and_still(
-            win, CHANGAN_CITY, *CLOTH_SHOP_TARGET_POS, MAP_POS_TOLERANCE)
-        if still:
-            log(f"{tag} 已在布店门口附近"
-                f"（{pos[0]}[{pos[1]},{pos[2]}]），跳过寻路", "SYS")
-        else:
-            # 坐标化寻路（2026-11-21 默认开）：按布店坐标开图标定点击，等同
-            # 原固定像素点位；关闭开关回滚下方固定像素逻辑。
-            ok, info, _pt = map_nav.start_navigation(
-                win, CHANGAN_CITY, CLOTH_SHOP_TARGET_POS[0],
-                CLOTH_SHOP_TARGET_POS[1],
-                log_fn=lambda m: log(f"{tag}[坐标] {m}", "INFO"))
-            if not ok:
-                return False, info
-            log(f"{tag} 已按坐标 {CLOTH_SHOP_TARGET_POS} 点击长安城地图点，"
-                f"自动寻路中", "SYS")
+    # 坐标化寻路到布店门口（2026-11-21 起统一路径，2026-11-30 固化：
+    # 原固定像素回滚分支已移除）。已在门口且站定（±MAP_POS_TOLERANCE，
+    # 与 _wait_near 到达判据同容差）时跳过开图+标定点击（省 ~2s，且不在
+    # 地图上重复点自己脚下重新寻路）。仍在走动不跳过——进店点击需要停稳。
+    still, pos = game_map.near_and_still(
+        win, CHANGAN_CITY, *CLOTH_SHOP_TARGET_POS, MAP_POS_TOLERANCE)
+    if still:
+        log(f"{tag} 已在布店门口附近"
+            f"（{pos[0]}[{pos[1]},{pos[2]}]），跳过寻路", "SYS")
     else:
-        if not game_map.is_in_map(win, CHANGAN_CITY):
-            ok, info = game_map.open_mini_map_by_name(win, CHANGAN_CITY)
-            if not ok:
-                return False, info
-        if not game_map.is_mini_map_open(win):
-            ok, info = game_map.open_mini_map(win)
-            if not ok:
-                return False, info
-        # 任务筛选取消勾选（用户 2026-11-21）：仅名望需要勾选任务筛选；
-        # 布店是普通地形点，避免黄色任务名与点击点重叠误触自动寻路。
-        game_map.uncheck_minimap_task_filter(win)
-        human_click(win, CLOTH_SHOP_WALK_POS[0], CLOTH_SHOP_WALK_POS[1])
-        log(f"{tag} 已点击小地图布店位置，自动寻路中", "SYS")
+        ok, info, _pt = map_nav.start_navigation(
+            win, CHANGAN_CITY, CLOTH_SHOP_TARGET_POS[0],
+            CLOTH_SHOP_TARGET_POS[1],
+            log_fn=lambda m: log(f"{tag}[坐标] {m}", "INFO"))
+        if not ok:
+            return False, info
+        log(f"{tag} 已按坐标 {CLOTH_SHOP_TARGET_POS} 点击长安城地图点，"
+            f"自动寻路中", "SYS")
     # 寻路期间不得再点击关闭小地图（2026-11-20 用户实机：点小地图寻路后
     # 关闭小地图的那一次点击会落到游戏世界、终止自动寻路）——到达站定后
     # 再清理场景面板，点击才安全。
@@ -628,20 +619,60 @@ def _parse_cooldown_seconds(items):
     return total if matched and total > 0 else None
 
 
+def _reparse_cooldown_red(win):
+    """解析失败补救：重截帧，红色数字提亮为白后 2x OCR 重读剩余时长。
+
+    首轮 OCR 的帧可能是对话框淡入帧（红色数字低对比被整颗漏掉），
+    重截一帧并把 DIALOG_REGION 内红色像素（R 显著高于 G/B）提亮为白
+    ——整行其余文字不动，锚点与单位保留——再 2x 放大走快引擎识别
+    （调用方 _parse_cooldown_seconds 解析）。两次重读仍失败返回 None，
+    由调用方按默认值兜底。
+    """
+    if win is None:
+        return None
+    for _attempt in range(COOLDOWN_REPARSE_ATTEMPTS):
+        time.sleep(COOLDOWN_REPARSE_DELAY)
+        img = win.capture(force_activate=False)
+        if img is None:
+            continue
+        l, t, r, b = task_tracker.DIALOG_REGION
+        crop = np.asarray(img)[t:b, l:r].astype(np.int16)
+        red = ((crop[:, :, 0] - np.maximum(crop[:, :, 1], crop[:, :, 2])
+                > COOLDOWN_RED_DIFF) & (crop[:, :, 0] > COOLDOWN_RED_MIN))
+        if not red.any():
+            continue
+        crop[red] = 255
+        zoom = Image.fromarray(np.clip(crop, 0, 255).astype(np.uint8)).resize(
+            ((r - l) * 2, (b - t) * 2), Image.LANCZOS)
+        items, _ = game_map.ocr_zoom(zoom)
+        seconds = _parse_cooldown_seconds(items)
+        if seconds is not None:
+            log(f"[五环] 冷却提示首帧漏读（红色数字低对比），"
+                f"红色提亮重读命中 {format_duration(seconds)}", "INFO")
+            return seconds
+    return None
+
+
 def _consume_cooldown_dialog(win, items, close=True):
     """识别冷却提示对话框：持久化截止时间并（默认）点屏关闭。
 
     返回剩余秒数（含安全余量前的提示值）或 None（对话框不在场）。
-    解析失败按 COOLDOWN_DEFAULT_SECONDS 兜底并 WARN——宁可约 10 分钟后
-    重试，也不在提示在场时反复戳领取选项。
+    首轮解析失败先走红色提亮重读补救；仍失败按 COOLDOWN_DEFAULT_SECONDS
+    兜底并 WARN——宁可约 10 分钟后重试，也不在提示在场时反复戳领取选项。
     close=False 供诊断验证链路（不点任何位置，由用户手动关闭）。
     """
     if not _cooldown_dialog_present(items):
         return None
     seconds = _parse_cooldown_seconds(items)
     if seconds is None:
+        seconds = _reparse_cooldown_red(win)
+    if seconds is None:
         seconds = COOLDOWN_DEFAULT_SECONDS
-        log(f"[五环] 冷却提示时长解析失败，按 {format_duration(seconds)} 兜底", "WARN")
+        joined = norm_text("".join(t[0] for t in items))
+        m = COOLDOWN_TIME_RE.search(joined)
+        hint = (m.group(1) if m else joined)[-16:] or "(空)"
+        log(f"[五环] 冷却提示时长解析失败（OCR 片段「{hint}」），"
+            f"按 {format_duration(seconds)} 兜底", "WARN")
     until = _note_cooldown(win, seconds)
     log(f"[五环] 距下次领取五环任务还差 {format_duration(seconds)}"
         f"（冷却至 {time.strftime('%H:%M:%S', time.localtime(until))}，"
@@ -745,41 +776,23 @@ def _walk_near_yunyou(win, tag="[五环]"):
 
     领取冷却等待前先走位：等待时间覆盖寻路耗时，到点即点领取按钮。
     """
-    if map_nav.site_coord_nav_enabled():
-        # 已在云游大师附近且站定（±MAP_POS_TOLERANCE，与 _wait_near 同
-        # 容差）：跳过开图+标定点击（省 ~2s，且不在地图上重复点自己脚下
-        # 重新寻路）。仍在走动不跳过——领取按钮点击需要停稳。
-        still, pos = game_map.near_and_still(
-            win, CHANGAN_CITY, *YUNYOU_TARGET_POS, MAP_POS_TOLERANCE)
-        if still:
-            log(f"{tag} 已在云游大师附近"
-                f"（{pos[0]}[{pos[1]},{pos[2]}]），跳过寻路", "SYS")
-        else:
-            # 坐标化寻路（2026-11-21 默认开）：按云游大师坐标开图标定点击，
-            # 等同原固定像素点位；关闭开关回滚下方固定像素逻辑。
-            ok, info, _pt = map_nav.start_navigation(
-                win, CHANGAN_CITY, YUNYOU_TARGET_POS[0], YUNYOU_TARGET_POS[1],
-                log_fn=lambda m: log(f"{tag}[坐标] {m}", "INFO"))
-            if not ok:
-                return False, info
-            log(f"{tag} 已按坐标 {YUNYOU_TARGET_POS} 点击长安城地图点，"
-                f"自动寻路中", "SYS")
+    # 坐标化寻路（2026-11-21 起统一路径，2026-11-30 固化：原固定像素
+    # 回滚分支已移除）。已在云游大师附近且站定（±MAP_POS_TOLERANCE，与
+    # _wait_near 同容差）：跳过开图+标定点击（省 ~2s，且不在地图上重复
+    # 点自己脚下重新寻路）。仍在走动不跳过——领取按钮点击需要停稳。
+    still, pos = game_map.near_and_still(
+        win, CHANGAN_CITY, *YUNYOU_TARGET_POS, MAP_POS_TOLERANCE)
+    if still:
+        log(f"{tag} 已在云游大师附近"
+            f"（{pos[0]}[{pos[1]},{pos[2]}]），跳过寻路", "SYS")
     else:
-        # 确保在长安：不在则世界地图点长安（打开长安小地图）
-        if not game_map.is_in_map(win, CHANGAN_CITY):
-            ok, info = game_map.open_mini_map_by_name(win, CHANGAN_CITY)
-            if not ok:
-                return False, info
-        # 打开长安小地图并点击云游大师位置寻路
-        if not game_map.is_mini_map_open(win):
-            ok, info = game_map.open_mini_map(win)
-            if not ok:
-                return False, info
-        # 任务筛选取消勾选（用户 2026-11-21）：仅名望需要勾选任务筛选；
-        # 云游大师是普通地形点，避免黄色任务名与点击点重叠误触。
-        game_map.uncheck_minimap_task_filter(win)
-        human_click(win, YUNYOU_MAP_POS[0], YUNYOU_MAP_POS[1])
-        log(f"{tag} 已点击小地图云游大师位置，自动寻路中", "SYS")
+        ok, info, _pt = map_nav.start_navigation(
+            win, CHANGAN_CITY, YUNYOU_TARGET_POS[0], YUNYOU_TARGET_POS[1],
+            log_fn=lambda m: log(f"{tag}[坐标] {m}", "INFO"))
+        if not ok:
+            return False, info
+        log(f"{tag} 已按坐标 {YUNYOU_TARGET_POS} 点击长安城地图点，"
+            f"自动寻路中", "SYS")
     # 寻路期间不得再点击关闭小地图（2026-11-20 用户实机：跨地图到长安后
     # 点小地图寻路，关闭小地图的那一次点击终止了自动寻路）——到达站定后
     # 再清理场景面板。

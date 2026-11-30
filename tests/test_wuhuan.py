@@ -214,11 +214,11 @@ def _buy_env(monkeypatch, land_ok=True):
     events = []
     clicks = []
     state = {"shop_open": False}
-    monkeypatch.setattr(wuhuan.game_map, "is_in_map", lambda win, name: True)
-    monkeypatch.setattr(wuhuan.game_map, "is_mini_map_open", lambda win: True)
     monkeypatch.setattr(
-        wuhuan.game_map, "uncheck_minimap_task_filter",
-        lambda win: (True, "「任务」筛选未勾选"))
+        wuhuan.game_map, "near_and_still",
+        lambda win, name, x, y, tol=5: (False, ("长安", x, y)))
+    monkeypatch.setattr(wuhuan.map_nav, "start_navigation",
+                        lambda *a, **k: (True, "已点击", (0, 0)))
     monkeypatch.setattr(wuhuan, "close_scene_panels",
                         lambda win, prefix: events.append("panels"))
     monkeypatch.setattr(wuhuan, "_wait_near",
@@ -270,7 +270,7 @@ def test_buy_equipments_enter_proceeds_when_land_check_fails(monkeypatch):
 
 
 def test_yunyou_walk_closes_panels_only_after_arrival(monkeypatch):
-    """点小地图寻路后不得立即关闭小地图：那次点击会终止自动寻路。
+    """坐标寻路开始后不得立即清理面板：多余点击会终止自动寻路。
 
     2026-11-20 用户实机（wuhuan 必现）：跨地图到长安 → 点小地图云游
     大师位置 → 关闭小地图左键点击 @(1098,217) 落到世界，人物停下不再
@@ -278,13 +278,14 @@ def test_yunyou_walk_closes_panels_only_after_arrival(monkeypatch):
     """
     events = []
     clicks = []
-    monkeypatch.setattr(wuhuan.game_map, "is_in_map",
-                        lambda win, name: True)
-    monkeypatch.setattr(wuhuan.game_map, "is_mini_map_open",
-                        lambda win: True)
     monkeypatch.setattr(
-        wuhuan.game_map, "uncheck_minimap_task_filter",
-        lambda win: (True, "「任务」筛选未勾选"))
+        wuhuan.game_map, "near_and_still",
+        lambda win, name, x, y, tol=5: (False, ("长安", x, y)))
+
+    def _start(win, map_name, x, y, log_fn=None, on_map_open=None):
+        events.append("nav")
+        return True, "已点击", (0, 0)
+    monkeypatch.setattr(wuhuan.map_nav, "start_navigation", _start)
     monkeypatch.setattr(wuhuan, "human_click",
                         lambda win, x, y: clicks.append((x, y)))
     monkeypatch.setattr(wuhuan, "close_scene_panels",
@@ -306,10 +307,9 @@ def test_yunyou_walk_closes_panels_only_after_arrival(monkeypatch):
 
     ok, _info = wuhuan._walk_to_yunyou_claim_btn(None)
     assert ok
-    # 寻路点击之后到到达之前不得有任何额外点击/清理（多余点击会终止寻路）
-    assert clicks[0] == wuhuan.YUNYOU_MAP_POS
-    assert clicks[1] == (300, 300)  # 到达后点领取按钮
-    assert events == ["arrived", "panels"]  # 先到达，再清理面板
+    # 寻路开始之后到到达之前不得有任何额外点击/清理（多余点击会终止寻路）
+    assert clicks[0] == (300, 300)  # 到达后点领取按钮
+    assert events == ["nav", "arrived", "panels"]  # 先到达，再清理面板
     # 领取按钮等待必须启用对话框遮挡守卫（2026-11-23 实机教训）
     assert seen == {"dismiss_dialog": "五环"}
 
@@ -565,8 +565,8 @@ def test_follow_wuhuan_uses_shared_confirm(monkeypatch):
     assert seen["stall_recheck_target"] is None
 
 
-def test_enter_cloth_shop_coord_nav(monkeypatch, coord_nav_enabled):
-    """坐标化开关开启：进布店走位改走 map_nav 坐标点击（长安 130,128）。"""
+def test_enter_cloth_shop_coord_nav(monkeypatch):
+    """进布店走位走 map_nav 坐标点击（长安 130,128；2026-11-30 起唯一路径）。"""
     from src.device import map_nav
     started = []
 
@@ -587,7 +587,7 @@ def test_enter_cloth_shop_coord_nav(monkeypatch, coord_nav_enabled):
 
 
 def test_enter_cloth_shop_skips_nav_when_already_near(
-        monkeypatch, coord_nav_enabled):
+        monkeypatch):
     """已在布店门口（±5）时不再开图/标定点击（省 ~2s，避免重复寻路）。"""
     from src.device import map_nav
     started = []
@@ -683,6 +683,22 @@ def test_consume_cooldown_dialog_unparseable_uses_default(monkeypatch):
     assert wuhuan._consume_cooldown_dialog(None, items) \
         == wuhuan.COOLDOWN_DEFAULT_SECONDS
     assert noted == [wuhuan.COOLDOWN_DEFAULT_SECONDS]
+
+
+def test_consume_cooldown_dialog_red_reparse_recovers(monkeypatch):
+    """首帧红色数字漏读（2026-11-30 实测「还差分钟」：对话框淡入帧红色
+    低对比被整颗漏掉）→ 红色提亮重读命中真实时长，不按默认值兜底。"""
+    noted = []
+    monkeypatch.setattr(wuhuan, "_note_cooldown",
+                        lambda win, seconds: noted.append(seconds) or 0.0)
+    monkeypatch.setattr(wuhuan, "_click_screen_center", lambda *a, **k: None)
+    monkeypatch.setattr(wuhuan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(wuhuan, "_reparse_cooldown_red", lambda win: 300)
+    items = _make([
+        ("你距离下次领取5环任务还差分钟，等等再来吧！", 435, 390, 930, 430),
+    ])
+    assert wuhuan._consume_cooldown_dialog(object(), items) == 300
+    assert noted == [300]
 
 
 def test_consume_cooldown_dialog_absent_no_side_effects(monkeypatch):

@@ -8,7 +8,7 @@
        (530,593) 后重试（用户实测有效）→ 仍无 → 点远处空地走开拉开
        （交付类任务后人物站在掌柜身上遮挡模板，2026-11-28）→
        仍没有 → 终止任务
-   1.2 不在洛阳客栈 → 世界地图 → 点击洛阳城 → 小地图点击 (884,600)
+   1.2 不在洛阳客栈 → 坐标化寻路到洛阳城客栈点 (381,26)
        - 出现「你要到洛阳客栈」对话框 → 点绿色选项「快送我去」
        - 未出现 → 等待寻路结束
    1.3 寻路结束后回到 1.1 逻辑（最多 NAV_MAX_ATTEMPTS 轮，防止死循环）
@@ -20,7 +20,7 @@
 
 跟踪与玄枢轶闻一致：点击任务追踪绿字下划线文案推进，战斗等待战斗线程处理
 （follow_task 战斗中自动跳过识别）。特殊任务步骤「前往洛阳城大理寺墙外附近」
-已实现手动寻路（世界地图 → 洛阳城 → 小地图 (620,317) → 到达 220,195 附近
+已实现手动寻路（坐标化寻路到洛阳城 (223,195) 附近
 → 检查阿旺（三模板组 awang.png/awang2.png/awang3.png））；神秘宝箱（追踪文案「前面出现一个神秘宝箱，快去」
 出现时双模板匹配宝箱点击，到达遮挡时点屏幕中间让人物离开后再匹配）；
 四象镇魂按 青龙→白虎→朱雀→玄武 依次点击加固；三才锁阴阵（循法固阵）
@@ -67,7 +67,7 @@ from ..core import app_utils  # 高性能模式共享设施（固定位置缓存
 from ..device import bag  # 物品栏开关
 from ..device import items as item_catalog  # 物品目录（统一物品模板/名称/储物位置）
 from ..device import map as game_map  # 地图操作（世界地图/小地图/位置识别）
-from ..device import map_nav  # 坐标化寻路（通用设置开关，关闭回滚固定像素）
+from ..device import map_nav  # 坐标化寻路（2026-11-30 起为唯一寻路路径）
 from ..minigames import pochufengyin as _pochu_minigame  # 破除封印/钓鱼共用小游戏（闭环实现）
 from ..minigames import duchong as _duchong_minigame  # 拍毒虫阻塞循环
 from ..minigames.duchong import _bug_button_pt  # 拍毒虫面板按钮定位
@@ -124,10 +124,9 @@ ZHANGGUI_WALK_STEPS = ((950, 640), (1150, 560))  # 走开步点（窗口相对�
 ZHANGGUI_WALK_SETTLE = 5.0           # 等人物走完的上限（秒；走位实测约 2~3s）
 ZHANGGUI_WALK_POLL = 0.4             # 走位轮询间隔（秒；模板匹配+位置 OCR 同帧）
 ZHANGGUI_WALK_STABLE = 2             # 位置连续相同次数（站定判定，防走到一半就换方向）
-INN_MAP_CLICK_POS = (884, 600)       # 洛阳小地图上客栈位置的点击点（窗口相对坐标）
 INN_COORD = (381, 26)                # 客栈坐标化寻路坐标（旧固定像素 884,600 的
                                      # 标定反算值——点同一 POI，仍触发「快送我去」
-                                     # 对话框；坐标化开关关闭时回滚 INN_MAP_CLICK_POS）
+                                     # 对话框；2026-11-30 起为唯一路径）
 INN_SPOT = (24, 7)                   # 洛阳客栈内落点（用户 2026-11-21：坐标化点击
                                      # 可能命中玩家飞行旗，经快送/飞行旗传送落到
                                      # 客栈内 24,7 附近同样算到达）
@@ -675,15 +674,12 @@ _pochu_retry_watch_at = 0.0           # 看门狗上次检测时间（限频）
 CLAIM_CHAIN_TIMEOUT = 30             # 整条领取对话链（含接取与任务对话）的总超时（秒）
 # ---- 特殊任务步骤：前往洛阳城大理寺墙外（追踪文案出现时手动寻路） ----
 DALI_TRACK_TEXT = "前往洛阳城大理寺墙外附近"   # 任务追踪文案（出现即需手动寻路）
-DALI_MAP_CLICK_POS = (623, 317)               # 洛阳小地图上大理寺墙外的点击点（用户实测）
 DALI_TARGET_POS = (223, 195)                  # 到达目标（洛阳城坐标，±5 容差）
 DALI_ARRIVE_TIMEOUT = 120                     # 寻路等待超时（秒）
 DALI_REDO_INTERVAL = 15                       # 寻路完成后最短重做间隔（任务文案未更新时防重复点击）
 AWANG_ICONS = ("awang.png", "awang2.png", "awang3.png")  # 阿旺 NPC 模板组（用户素材：
                                               # 三种外观/朝向，任一命中即可）
 AWANG_THRESHOLD = 0.72                        # 阿旺模板组统一匹配阈值（2026-11-11 用户指定）
-AWANG_FALLBACK_MAP_CLICK_POS = (548, 297)     # 兜底：洛阳小地图点击点（阿旺实际出现点，
-                                              # 用户 2026-10-20 实测）
 AWANG_FALLBACK_TARGET_POS = ((185, 207), (176, 207))  # 兜底到达目标（洛阳城坐标，±5 容差；
                                               # 两个落点任一到达即可，用户 2026-11-11 实测）
 AWANG_FALLBACK_ARRIVE_TIMEOUT = 120           # 兜底寻路等待超时（秒）
@@ -692,6 +688,10 @@ AWANG_CLICK_OFFSET = 40                       # OCR 识别到名字标签后，�
 AWANG_APPROACH_OFFSET = 90                    # 走近点击偏移（2026-11-11 用户规则）：
                                               # 阿旺在屏幕左侧 → 点其右侧 90px；在屏幕
                                               # 右侧 → 点其左侧 90px（朝屏幕中间一侧走近）
+AWANG_SELF_ANCHOR_Y = 380                     # 人物走位后的相机锚点 y（被遮挡兜底用）：
+                                              # 同引擎四象禁地实测「人物约在 (690,380)」，
+                                              # 星魂归位石柱兜底点 (690,305)=标签顶 -68
+                                              # 反推标签中心 y≈380 佐证（2026-11-30）
 AWANG_CENTER_MARGIN = 180                     # 屏幕中间区 = 中心左右各 180px：阿旺在此
                                               # 区域内距离已够近，不走近，直接点交互点
 AWANG_ARRIVE_POLLS = 2                        # 走近寻路结束判定：位置连续不变读数次数（1s 间隔）
@@ -735,6 +735,11 @@ AWANG_GOLD_ZOOM = 2                  # 裁剪放大倍数（1x 漏检、2x 稳�
 AWANG_GOLD_MAX_CANDIDATES = 30       # 单帧最多 OCR 的候选块数（按致密度降序；
                                      # 实测比武场 14 块、阿旺排第 9，热路径
                                      # 0.03s/块，30 块封顶 ≈0.9s）
+AWANG_GOLD_ROW_MIN = 20              # 名字行内金色像素质子下限：世界 NPC 名字
+                                     # 标签为亮金字（2026-11-30 实测「阿旺」
+                                     # 行内 68px），追踪面板描述行白字/绿字
+                                     # 实测 0px——用于区分落在面板排除区内的
+                                     # 世界名字行（见 _find_awang_by_ocr）
 
 
 def _track_panel_region(img_np):
@@ -754,7 +759,6 @@ _order_mismatch_logged = False                # 四象文本词/绿色词簇数�
 _dali_last_done = 0.0                         # 上次大理寺寻路完成时间（防重复触发）
 # ---- 特殊任务步骤：阿旺朝比武场方向跑（追踪文案出现时寻路到比武场） ----
 BIWU_TRACK_TEXT = "阿旺朝洛阳城比武场方向跑"     # 任务追踪文案（出现即需寻路）
-BIWU_MAP_CLICK_POS = (655, 620)               # 洛阳小地图上比武场的点击点（用户实测）
 BIWU_TARGET_POS = (244, 12)                   # 到达目标（洛阳城坐标，±5 容差）
 BIWU_ARRIVE_TIMEOUT = 120                     # 寻路等待超时（秒）
 BIWU_REDO_INTERVAL = 15                       # 寻路完成后最短重做间隔
@@ -968,10 +972,7 @@ def _near_inn_spot(pos):
 
 
 def _go_to_inn(win):
-    """前往洛阳客栈：打开洛阳小地图 → 点击 (884,600)。
-
-    已在洛阳城直接开当前地图小地图（open_mini_map），不在才经世界地图
-    点洛阳城标签（open_mini_map_by_name，2026-11-18 用户规则）。
+    """前往洛阳客栈：按客栈坐标 (381,26) 坐标化寻路（2026-11-30 起唯一路径）。
 
     点击后走向（2026-11-21 坐标化后可能命中玩家飞行旗）：
     - 出现「你要到洛阳客栈」快送对话框 → 点击「快送我去」
@@ -988,28 +989,16 @@ def _go_to_inn(win):
     # 边框，clear_blocking_dialog 检测不到）
     _clear_qiyu_popup(win)
     close_scene_panels(win, "客栈")
-    # 已在洛阳城：直接打开当前地图小地图（免世界地图中转，2026-11-18
-    # 用户规则）；位置不可读按跨图处理（世界地图 → 洛阳城标签兜底）
-    if map_nav.site_coord_nav_enabled():
-        # 坐标化寻路（2026-11-21 默认开）：坐标是旧像素的反算值，点击
-        # 像素不变，客栈 POI 的「快送我去」对话框行为保持；关闭开关回滚。
-        ok, info, _pt = map_nav.start_navigation(
-            win, LUOYANG_CITY, INN_COORD[0], INN_COORD[1],
-            log_fn=lambda m: log(f"[客栈][坐标] {m}", "INFO"))
-        if not ok:
-            return False, info
-        log(f"[客栈] 已按坐标 {INN_COORD} 点击洛阳城地图点，前往洛阳客栈",
-            "SYS")
-    else:
-        pos = game_map.read_map_position(win)
-        if pos is not None and pos[0].strip() == LUOYANG_CITY:
-            ok, info = game_map.open_mini_map(win)
-        else:
-            ok, info = game_map.open_mini_map_by_name(win, LUOYANG_CITY)
-        if not ok:
-            return False, info
-        human_click(win, INN_MAP_CLICK_POS[0], INN_MAP_CLICK_POS[1])
-        log("[客栈] 已点击洛阳小地图 (884,600)，前往洛阳客栈", "SYS")
+    # 坐标化寻路（2026-11-21 起统一路径，2026-11-30 固化：原固定像素
+    # 回滚分支已移除）：坐标是旧像素的反算值，点击像素不变，客栈 POI 的
+    # 「快送我去」对话框行为保持
+    ok, info, _pt = map_nav.start_navigation(
+        win, LUOYANG_CITY, INN_COORD[0], INN_COORD[1],
+        log_fn=lambda m: log(f"[客栈][坐标] {m}", "INFO"))
+    if not ok:
+        return False, info
+    log(f"[客栈] 已按坐标 {INN_COORD} 点击洛阳城地图点，前往洛阳客栈",
+        "SYS")
     time.sleep(1.0)  # 等待寻路/对话框响应
     # 先查快送/飞行旗对话框再清理地图：清理的右键回退点可能落在对话框上
     clicked = False
@@ -1163,19 +1152,79 @@ def _rects_intersect(a, b):
     return not (a[2] < b[0] or a[0] > b[2] or a[3] < b[1] or a[1] > b[3])
 
 
+def _gold_mask(sub):
+    """RGB 像素块 → 亮金掩码（世界 NPC 名字标签配色，参数见 AWANG_GOLD_*）。"""
+    red = sub[:, :, 0].astype(np.int16)
+    green = sub[:, :, 1].astype(np.int16)
+    blue = sub[:, :, 2].astype(np.int16)
+    return ((red > AWANG_GOLD_MIN_R) & (green > AWANG_GOLD_MIN_G)
+            & (np.abs(red - green) < AWANG_GOLD_MAX_RG)
+            & (blue < AWANG_GOLD_MAX_B)
+            & (red - blue > AWANG_GOLD_MIN_RB)
+            & (green - blue > AWANG_GOLD_MIN_GB))
+
+
+def _rect_gold_count(img_np, rect):
+    """名字行矩形内亮金像素数（世界名字标签实测 ~68px；面板白/绿字行 0）。
+
+    面板是半透明深色底：其下的世界金色被压暗到远低于掩码阈值，而面板
+    自己的文案（白字/绿字）不是金色——行内金色像素即证明该行是世界区
+    名字标签，不是面板文案。用于面板排除区的金色豁免。
+    """
+    h, w = img_np.shape[:2]
+    l, t, r, b = rect
+    l, t = max(0, int(l)), max(0, int(t))
+    r, b = min(w, int(r)), min(h, int(b))
+    if r <= l or b <= t:
+        return 0
+    return int(_gold_mask(np.asarray(img_np[t:b, l:r, :3])).sum())
+
+
+def _name_sub_rect(rect, text, idx, length):
+    """OCR 行矩形内按字符位置换算子串矩形（近似；同 world_target._sub_rect）。
+
+    人物/队友名字与「阿旺」标签被 OCR 合并成一行时（星魂归位 2026-11-24
+    同款实测：人物站在石柱前，队友名与两颗星魂的标签叠成一行），整行
+    中心会落到玩家身上、点击无效；按字符宽度比例收窄到「阿旺」本身。
+    """
+    if not text or length <= 0 or len(text) <= length:
+        return tuple(rect)
+    l, t, r, b = rect
+    w = r - l
+    x0 = l + int(round(w * idx / float(len(text))))
+    x1 = l + int(round(w * (idx + length) / float(len(text))))
+    return (x0, t, x1, b)
+
+
 def _find_awang_by_ocr(win):
     """世界区 OCR 查找 NPC 名字「阿旺」，返回名字标签中心坐标或 None。
 
     2026-11-19 参考星魂归位场景标签扫法重写：全宽两段条带（见
     AWANG_NAME_BANDS，区域快引擎按原尺寸检测）→ 规范化后短行（≤4 字）
     含「阿旺」→ 与动态追踪面板矩形相交的行排除（面板内文案如「找阿旺。」
-    不可点）。旧实现整帧全精度 OCR 实测约 2.3s，两段约 1.6s。
-    点击目标由 _check_awang 换算：交互点=名字上方约 40px（用户实测：
-    点文字本身无效）、走近点=名字左/右侧 90px（按屏幕左右侧选侧，见
-    _awang_approach_pos）。未命中时把世界区 OCR 行存入 _awang_ocr_lines，
+    不可点；**金色豁免**见下）。旧实现整帧全精度 OCR 实测约 2.3s，两段
+    约 1.6s。点击目标由 _check_awang 换算：交互点=名字上方约 40px（用户
+    实测：点文字本身无效）、走近点=名字左/右侧 90px（按屏幕左右侧选侧，
+    见 _awang_approach_pos）。未命中时把世界区 OCR 行存入 _awang_ocr_lines，
     供失败日志诊断（名字漏读/误读的标定数据，同沙都修罗扫描日志）；
     条带仍未命中时走金色名字标签兜底（见 _find_awang_by_gold，2026-11-24
     比武场实测：金色小字 1x 检测时好时坏）。
+
+    金色豁免（2026-11-30 洛阳城实测）：面板内容区按用户公式右缘补足到
+    标题条左缘+300px（标题 OCR 校准），比面板可见宽度宽——站到面板右缘
+    附近时「阿旺」金字标签（实测 290,417-325,436）与补边区域相交，被
+    原「相交即跳过」整行误杀，模板与 OCR 双双落空、任务反复兜底空转。
+    面板自身文案是白字/绿字（金像素 0），世界名字标签是亮金字（实测
+    ~68px），行内金像素数达标即放行（AWANG_GOLD_ROW_MIN）；面板半透明
+    底下的世界金字被压暗到掩码阈值以下，不会误放行不可点的面板内文案。
+
+    遮挡合并行（2026-11-30，「走近后找不到阿旺」）：走近后人物/队友名
+    与「阿旺」标签可能被 OCR 合并成一行（星魂归位 2026-11-24 站在石柱
+    前同款实测），规范化后 >4 字——原短行过滤会整行拒绝，表现为「先找到
+    阿旺、走过去后反而找不到」。合并行长行改取「阿旺」子矩形
+    （_name_sub_rect 按字符位置换算）且子矩形必须是亮金字：追踪面板
+    描述行与任务变化浮字（如「阿旺朝洛阳城比武场方向跑走了」）是白/绿
+    字，金像素检查拒绝，不会误点。
     """
     global _awang_ocr_lines
     img = win.capture(force_activate=False)
@@ -1187,12 +1236,22 @@ def _find_awang_by_ocr(win):
     _awang_ocr_lines = [t for t, _r, s in items if s >= AWANG_NAME_SCORE]
     for txt, rect, score in items:
         norm = norm_text(txt)
-        if score < AWANG_NAME_SCORE or len(norm) > 4 or "阿旺" not in norm:
+        if score < AWANG_NAME_SCORE or "阿旺" not in norm:
             continue
-        if _rects_intersect(rect, panel):
-            continue  # 任务追踪面板内的文案，跳过
-        cx = (rect[0] + rect[2]) // 2
-        cy = (rect[1] + rect[3]) // 2
+        if len(norm) <= 4:
+            sub = tuple(rect)
+        else:
+            idx = txt.find("阿旺")
+            if idx < 0:
+                continue
+            sub = _name_sub_rect(rect, txt, idx, 2)
+            if _rect_gold_count(img_np, sub) < AWANG_GOLD_ROW_MIN:
+                continue  # 面板描述行/任务变化浮字（白/绿字），非世界标签
+        if _rects_intersect(sub, panel) \
+                and _rect_gold_count(img_np, sub) < AWANG_GOLD_ROW_MIN:
+            continue  # 任务追踪面板内的白字/绿字文案，跳过
+        cx = (sub[0] + sub[2]) // 2
+        cy = (sub[1] + sub[3]) // 2
         log(f"[客栈] OCR 识别到 NPC 名字「{txt}」@({cx},{cy})", "SYS")
         return cx, cy
     return _find_awang_by_gold(img)
@@ -1208,8 +1267,12 @@ def _find_awang_by_gold(img):
     → 9px 横向膨胀合并同一名字的相邻字 → 连通块按尺寸/长宽比/致密度
     过滤（致密度降序，最多 AWANG_GOLD_MAX_CANDIDATES 块）→ 逐块裁剪 2x
     放大 OCR → 规范化后短行（≤4 字）含「阿旺」即返回名字中心（全帧
-    坐标）。任务追踪面板矩形内的块跳过（面板文案如「阿旺朝……」不可点）。
-    失败返回 None。
+    坐标）。失败返回 None。
+
+    候选不做面板矩形排除（2026-11-30 修正）：候选本身来自亮金掩码，面板
+    半透明底下的世界金字已被压暗、不会成为候选；面板自己的金字只有任务
+    标题行（带「[客栈任务]」后缀，短行过滤已排除），几何排除反而会误杀
+    面板补边区附近的世界名字标签（同 _find_awang_by_ocr 金色豁免）。
     """
     if img is None:
         return None
@@ -1220,20 +1283,14 @@ def _find_awang_by_gold(img):
     r, b = min(w, r), min(h, b)
     if r <= l or b <= t:
         return None
-    sub = img_np[t:b, l:r, :3].astype(np.int16)
-    red, green, blue = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
-    mask = ((red > AWANG_GOLD_MIN_R) & (green > AWANG_GOLD_MIN_G)
-            & (np.abs(red - green) < AWANG_GOLD_MAX_RG)
-            & (blue < AWANG_GOLD_MAX_B)
-            & (red - blue > AWANG_GOLD_MIN_RB)
-            & (green - blue > AWANG_GOLD_MIN_GB))
+    sub = img_np[t:b, l:r, :3]
+    mask = _gold_mask(sub)
     if not mask.any():
         return None
     fused = cv2.dilate(mask.astype(np.uint8),
                        cv2.getStructuringElement(cv2.MORPH_RECT, (9, 2)))
     count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
         fused, 8)
-    panel = _track_panel_region(img_np)
     cands = []
     for i in range(1, count):
         bx, by, bw, bh, area = stats[i]
@@ -1245,10 +1302,7 @@ def _find_awang_by_gold(img):
         fill = area / (bw * bh)
         if fill < AWANG_GOLD_MIN_FILL:
             continue
-        bx, by = bx + l, by + t
-        if _rects_intersect((bx, by, bx + bw, by + bh), panel):
-            continue  # 任务追踪面板内的文案
-        cands.append((fill, bx, by, bw, bh))
+        cands.append((fill, bx + l, by + t, bw, bh))
     cands.sort(key=lambda c: -c[0])
     for _fill, bx, by, bw, bh in cands[:AWANG_GOLD_MAX_CANDIDATES]:
         cl = max(0, bx - AWANG_GOLD_MARGIN)
@@ -1314,6 +1368,20 @@ def _awang_approach_pos(x, y, win):
     return None                              # 屏幕中间区域：无需走近
 
 
+def _awang_self_click_point(win, walked_right):
+    """走近后阿旺被完全遮挡时的兜底交互点（星魂归位 XH_SELF_PILLAR_POINT 同款）。
+
+    人物走位结束后恒在相机锚点（窗口宽/2, AWANG_SELF_ANCHOR_Y）；本次是
+    走到阿旺左/右侧 AWANG_APPROACH_OFFSET 处，阿旺就在锚点另一侧同样
+    距离，交互点再向上 AWANG_CLICK_OFFSET（同 OCR 名字换算规则）。仅在
+    两段点击走近后重定位彻底失败（人物挡住 NPC/名字标签、模板与 OCR 均
+    未命中）时使用；点击后由任务跟踪判定是否生效，不额外校验。
+    """
+    x = win.rect.width // 2
+    x = x - AWANG_APPROACH_OFFSET if walked_right else x + AWANG_APPROACH_OFFSET
+    return x, AWANG_SELF_ANCHOR_Y - AWANG_CLICK_OFFSET
+
+
 def _awang_click_took_effect(win):
     """判定屏幕中间区「直接点交互点」是否生效；False 才改走近重试。
 
@@ -1350,11 +1418,15 @@ def _check_awang(win):
     统一阈值 0.72），未命中时全屏 OCR 名字「阿旺」兜底；
     均未命中时按 Alt+C 降落（飞行状态地面 NPC 不可见，用户 2026-10-17
     实测）后重试一轮。找到后按屏幕左右位置两段点击：阿旺在屏幕左侧点其
-    右侧 90px / 右侧点其左侧 90px 走近（距离过远时直接点交互点无效——实测
+    右侧 90px / 右侧点其左侧 90px **右键**走近（右键=游戏走位操作，
+    2026-11-30 用户规则；距离过远时直接点交互点无效——实测
     2026-10-20 点击后任务追踪不变；点在下方角色会站到 NPC 上挡住；站位取
     朝屏幕中间一侧，2026-11-11 用户规则），屏幕中间 ±180px 内距离已够，
     直接点交互点不走近；走近后等寻路结束（位置稳定）再重新定位点交互点
     （固定 1s 等待在距离远时点不到，反复点击还会打断寻路走不到位置）。
+    走近后重定位彻底失败（人物挡住 NPC/名字标签，模板与 OCR 均未命中）时
+    按相机锚点换算固定交互点兜底点击（_awang_self_click_point，星魂归位
+    2026-11-24 遮挡兜底同思路），不再直接判失败。
     屏幕 x 中间区不等于实际距离够近（2026-11-27 比武场实测：阿旺在台阶
     上、离人物远，直接点 NPC 无任何响应）——直接点击后须经
     _awang_click_took_effect 校验生效（对话框弹出/人物起步），无响应改
@@ -1409,33 +1481,38 @@ def _check_awang(win):
               else (pt[0] - AWANG_APPROACH_OFFSET, pt[1]))
         log("[客栈] 直接点击阿旺无响应（人物未起步、无对话），改走近后重点",
             "WARN")
-    # 两段点击：先点阿旺左/右侧 90px 走近（点击远处 NPC 会先走过去）；
-    # 等寻路结束——相机随角色移动，阿旺屏幕位置会变，须重新定位
+    # 两段点击：先右键点阿旺左/右侧 90px 走近（右键=游戏内走位操作，
+    # 2026-11-30 用户规则）；等寻路结束——相机随角色移动，阿旺屏幕位置
+    # 会变，须重新定位
     side = "右" if ap[0] > pt[0] else "左"
-    human_click(win, ap[0], ap[1])
-    log(f"[客栈] 已点击阿旺{side}侧 {AWANG_APPROACH_OFFSET}px 走近 @({ap[0]},{ap[1]})", "SYS")
+    human_click(win, ap[0], ap[1], button="secondary")
+    log(f"[客栈] 已右键点击阿旺{side}侧 {AWANG_APPROACH_OFFSET}px 走近 @({ap[0]},{ap[1]})", "SYS")
     _wait_awang_arrival(win)
     pt, _ = _locate()
     if pt is None:
-        return False, ("走近后仍未找到阿旺（模板与 OCR 名字均未命中）"
-                       f"；世界区 OCR 行 {_awang_ocr_lines[:6] or '(无)'}")
+        # 走近后阿旺被人物/队友完全盖住（模板与名字 OCR 均未命中）：
+        # 星魂归位同款兜底——按相机锚点换算固定点直接点交互点
+        # （2026-11-30 用户要求；XH_SELF_PILLAR_POINT 同思路）。
+        img = win.capture(force_activate=False)  # 晚到对话框兜底：有对话不点世界
+        if img is not None and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+            return True, "已点击阿旺"
+        pt = _awang_self_click_point(win, side == "右")
+        log(f"[客栈] 走近后阿旺被遮挡（模板/名字均未命中），"
+            f"按相机锚点兜底点击 @({pt[0]},{pt[1]})", "WARN")
     human_click(win, pt[0], pt[1])
     log(f"[客栈] 已点击阿旺 @({pt[0]},{pt[1]})", "SYS")
     return True, "已点击阿旺"
 
 
-def _walk_to_luoyang_pos(win, click_pos, target_pos, timeout, desc,
-                         map_coord=None):
-    """洛阳城寻路通用流程：已在目标附近则跳过；已在洛阳城直接开小地图，
-    否则世界地图 → 洛阳城 → 小地图；点击 click_pos 后等待到达目标附近。
-    返回 (是否成功, 描述)。
+def _walk_to_luoyang_pos(win, target_pos, timeout, desc, map_coord=None):
+    """洛阳城寻路通用流程：已在目标附近则跳过；否则坐标化寻路点击目标点，
+    等待到达目标附近。返回 (是否成功, 描述)。
 
     target_pos 支持单点 (x, y) 或多落点序列 ((x1,y1), (x2,y2), ...)，
     落在任一点附近即算到达（见 _near_luoyang）。
 
-    map_coord：坐标化寻路坐标（通用设置开关，默认开）。单落点默认取
-    target_pos；多落点（阿旺兜底）由调用方传旧像素反算坐标（180,208）。
-    关闭开关/未给定时回滚固定像素 click_pos 逻辑。
+    map_coord：坐标化寻路坐标。单落点默认取 target_pos；多落点（阿旺
+    兜底）由调用方传旧像素反算坐标（180,208）。无坐标则无法寻路。
 
     等待期间只用普通位置读取：Alt+C 恢复会打断自动寻路
     （实测按 Alt+C 后角色停在原地不再移动），识别失败跳过本轮即可。
@@ -1448,27 +1525,16 @@ def _walk_to_luoyang_pos(win, click_pos, target_pos, timeout, desc,
     pos = game_map.read_position_with_recovery(win)
     if _near_luoyang(pos, targets):
         return True, f"已在{desc}附近"
+    if map_coord is None:
+        return False, f"目标{desc}无坐标，无法寻路"
     close_scene_panels(win, "客栈")
-    if map_coord is not None and map_nav.site_coord_nav_enabled():
-        # 坐标化寻路（2026-11-21 默认开）：按目标坐标开图标定点击，等同
-        # 原固定像素点位；关闭开关回滚下方固定像素逻辑。
-        ok, info, _pt = map_nav.start_navigation(
-            win, LUOYANG_CITY, map_coord[0], map_coord[1],
-            log_fn=lambda m: log(f"[客栈][坐标] {m}", "INFO"))
-        if not ok:
-            return False, info
-        log(f"[客栈] 已按坐标 {map_coord} 点击洛阳城地图点，前往{desc}",
-            "SYS")
-    else:
-        if pos is not None and pos[0].strip() == LUOYANG_CITY:
-            # 已在洛阳城：无需打开世界地图，直接打开小地图
-            ok, info = game_map.open_mini_map(win)
-        else:
-            ok, info = game_map.open_mini_map_by_name(win, LUOYANG_CITY)
-        if not ok:
-            return False, info
-        human_click(win, click_pos[0], click_pos[1])
-        log(f"[客栈] 已点击洛阳小地图 {click_pos}，前往{desc}", "SYS")
+    ok, info, _pt = map_nav.start_navigation(
+        win, LUOYANG_CITY, map_coord[0], map_coord[1],
+        log_fn=lambda m: log(f"[客栈][坐标] {m}", "INFO"))
+    if not ok:
+        return False, info
+    log(f"[客栈] 已按坐标 {map_coord} 点击洛阳城地图点，前往{desc}",
+        "SYS")
     time.sleep(1.0)  # 等待自动寻路启动
     close_scene_panels(win, "客栈")
     # 等待到达目标附近
@@ -1504,21 +1570,21 @@ def _walk_to_luoyang_pos(win, click_pos, target_pos, timeout, desc,
 
 
 def _walk_to_dali(win):
-    """前往洛阳城大理寺墙外并检查阿旺；未找到时兜底走小地图
-    (548,297) 到洛阳城 (185,207)/(176,207) 附近（阿旺实际出现点，
+    """前往洛阳城大理寺墙外并检查阿旺；未找到时兜底坐标寻路到洛阳城
+    (180,208)（下车站 (185,207)/(176,207) 附近，阿旺实际出现点，
     用户 2026-10-20/2026-11-11 实测）重找一轮。返回 (是否成功, 描述)。"""
-    ok, info = _walk_to_luoyang_pos(win, DALI_MAP_CLICK_POS, DALI_TARGET_POS,
+    ok, info = _walk_to_luoyang_pos(win, DALI_TARGET_POS,
                                     DALI_ARRIVE_TIMEOUT, "大理寺墙外")
     if not ok:
         return False, info
     ok, info = _check_awang(win)
     if ok:
         return True, info
-    # 大理寺墙外未找到阿旺：兜底点击小地图 (548,297) 前往洛阳城
-    # (185,207)/(176,207) 附近再找一轮（找到后的点击逻辑同 _check_awang）
+    # 大理寺墙外未找到阿旺：兜底坐标寻路到洛阳城 (180,208)（落在
+    # (185,207)/(176,207) 附近）再找一轮（找到后的点击逻辑同 _check_awang）
     log(f"[客栈] {info}，兜底前往洛阳城 (185,207)/(176,207) 附近重找阿旺", "WARN")
     ok2, info2 = _walk_to_luoyang_pos(
-        win, AWANG_FALLBACK_MAP_CLICK_POS, AWANG_FALLBACK_TARGET_POS,
+        win, AWANG_FALLBACK_TARGET_POS,
         AWANG_FALLBACK_ARRIVE_TIMEOUT, "阿旺出现点",
         map_coord=(180, 208))  # 旧固定像素 548,297 的标定反算坐标（双落点取中点相邻点）
     if not ok2:
@@ -1533,7 +1599,7 @@ def _walk_to_biwu(win):
     """前往洛阳城比武场（阿旺朝比武场方向跑），到达后搜索阿旺并点击。
     返回 (是否成功, 描述)。
     """
-    ok, info = _walk_to_luoyang_pos(win, BIWU_MAP_CLICK_POS, BIWU_TARGET_POS,
+    ok, info = _walk_to_luoyang_pos(win, BIWU_TARGET_POS,
                                     BIWU_ARRIVE_TIMEOUT, "比武场")
     if not ok:
         return False, info

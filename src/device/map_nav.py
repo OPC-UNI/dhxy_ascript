@@ -4408,16 +4408,6 @@ def navigate_within_map(win, map_name, x, y, log_fn=None):
         raise
 
 
-def site_coord_nav_enabled():
-    """任务点位坐标化寻路开关（通用设置，默认开启）。
-
-    关闭时各任务回滚为原固定小地图像素点击逻辑。任务侧分支统一调用
-    本函数（测试可 monkeypatch map_nav.site_coord_nav_enabled）。
-    """
-    from ..core.settings import load_site_coord_nav
-    return load_site_coord_nav()
-
-
 def start_navigation(win, target, x, y, log_fn=None, on_map_open=None,
                      trusted=False, keep_putong=False):
     """坐标化寻路（只开图/标定/点击，不等到达）：任务点位迁移用。
