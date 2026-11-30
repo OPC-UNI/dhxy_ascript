@@ -52,10 +52,12 @@ _NPC_RE = re.compile(r"NPC[：:]\s*(.+)")
 def npc_names_match(target, npc):
     """给与目标名（追踪文案）与面板「NPC：」名是否一致（容 1 字 OCR 误读）。
 
-    追踪面板小字 OCR 会误读 NPC 名（2026-11-27 实机「彩翼仙子」读成
-    「彩算仙子」），严格子串比对会把可给与判成不匹配、每 5s 拦截一次
-    永不交付。等长且 ≥3 字时容 1 字差异（同地图名容错规则）；短名保持
-    严格防给错。任一方缺失视为无可比对（返回 True，调用方跳过拦截）。
+    追踪面板小字 OCR 会误读/截断 NPC 名（2026-11-27 实机「彩翼仙子」读成
+    「彩算仙子」；2026-11-30 实机「山妖头领」行尾截断且「头」读成「之」，
+    只读到「山妖之」），严格子串比对会把可给与判成不匹配、每 5s 拦截一次
+    永不交付。互含视为一致；≥3 字时按较短名长度比对，容 1 字差异（同时
+    覆盖末字误读与前缀截断）；短名（<3 字）保持严格防给错。任一方缺失
+    视为无可比对（返回 True，调用方跳过拦截）。
     """
     target = (target or "").strip()
     npc = (npc or "").strip()
@@ -63,9 +65,11 @@ def npc_names_match(target, npc):
         return True
     if target in npc or npc in target:
         return True
-    if len(target) == len(npc) >= 3:
-        return sum(a != b for a, b in zip(target, npc)) <= 1
-    return False
+    short, long = ((target, npc) if len(target) <= len(npc)
+                   else (npc, target))
+    if len(short) < 3:
+        return False
+    return sum(a != b for a, b in zip(short, long)) <= 1
 
 
 def read_give_npc(win, img=None, region=None):
@@ -163,23 +167,48 @@ def find_candidates(win, icon, threshold=CANDIDATE_THRESHOLD):
     return _match_icons(game_map.bgr_frame(img), [icon], threshold).get(icon, [])
 
 
-def find_candidates_multi(win, icons, threshold=CANDIDATE_THRESHOLD):
+def _find_candidates_frame(win, icons, threshold, skip=None):
+    """截一帧 → 候选图标命中；skip(bgr) 给出的排除点附近命中剔除。
+
+    返回 (hits, dropped)。候选图标路径（等级/属性类别给与）的图标模板
+    会弱命中无关物品（2026-11-30 实机：白羽扇模板 0.80 命中海蓝石格、
+    逐格悬停读名白耗），同一帧用物品目录高置信认出非候选族物品后跳过。
+    """
+    img = win.capture(force_activate=False)
+    if img is None:
+        return {}, 0
+    bgr = game_map.bgr_frame(img)
+    hits = _match_icons(bgr, icons, threshold)
+    if skip is None or not hits:
+        # 无候选命中不付目录排除成本（实测 ~280ms/格）
+        return hits, 0
+    skip_pts = skip(bgr)
+    if not skip_pts:
+        return hits, 0
+    out, dropped = {}, 0
+    for icon, pts in hits.items():
+        keep = [pt for pt in pts if not _near_grid_point(pt, skip_pts)]
+        dropped += len(pts) - len(keep)
+        if keep:
+            out[icon] = keep
+    return out, dropped
+
+
+def find_candidates_multi(win, icons, threshold=CANDIDATE_THRESHOLD, skip=None):
     """当前储物格内一帧批量定位多个候选图标模板。
 
     返回 {icon: [(x, y), ...]}，只含命中的图标，点按 (y,x) 排序。
     必须共用一帧：逐候选重新截帧会在上一个候选的提示框仍显示时截到
     被提示框遮挡的面板，后续模板漏检（2026-11-27 给与面板实测提示框
-    盖住相邻候选格）。
+    盖住相邻候选格）。skip 为同帧悬停排除回调（见
+    _find_candidates_frame）。
     """
-    img = win.capture(force_activate=False)
-    if img is None:
-        return {}
-    return _match_icons(game_map.bgr_frame(img), icons, threshold)
+    return _find_candidates_frame(win, icons, threshold, skip)[0]
 
 
 # 扫描前把光标停到面板外（清掉上一次悬停残留的提示框遮挡）。给与面板
-# 物品区右缘 ~875，取右侧世界空白处。
-SCAN_PARK_POINT = (1050, 620)
+# 物品区右缘 ~875，取右侧世界空白处；背包预检复用同一点（bag.park_cursor）。
+SCAN_PARK_POINT = bag.SCAN_PARK_POINT
 # 切换储物格后的界面刷新等待（与 bag.find_item_with_slots 同节奏 0.1s，
 # 留 50ms 余量）
 SLOT_SWITCH_WAIT = 0.15
@@ -203,24 +232,39 @@ def park_cursor(win):
 
 
 def iter_slot_candidates(win, icons, threshold=CANDIDATE_THRESHOLD,
-                         prefix=""):
+                         prefix="", skip=None):
     """逐储物格产出 (格子标签, {icon: [pt,...]})；面板丢失即停。
 
-    给与面板一次只显示一个储物格，必须先扫当前格再按储物格按钮逐格
-    切换。**不能在第一个图标命中的格子停下**——同款不同属性（+8/+9）
+    给与面板一次只显示一个储物格：从第 1 格按钮开始按顺序逐格点击再
+    扫描，每格恰好扫一次。**不再单独扫描「当前显示的格」**——面板记住
+    上次用过的储物格，打开时显示的不一定是第 1 格；旧流程先扫当前格
+    再点第 1 格，若打开时正好显示第 1 格（或后续点回该格），同一格会
+    被悬停两遍（2026-11-30 用户实机：储物格 1 的天书残卷一/二/三悬停
+    两次后才切格）。固定顺序扫描不存在任何重复格。
+    **不能在第一个图标命中的格子停下**——同款不同属性（+8/+9）
     模板会互相命中，属性复核失败后必须继续扫后续格子（2026-11-27 实机：
     第 3 格云罗帐+8 图标命中但属性 8 不达标，提前返回会漏掉后面格子里的
     +9 武帝袍）。未命中的格子也产出空 hits，调用方可据此统计扫描格数。
     每次切格前把光标移出面板、等提示框消失，再用当前帧复检面板在场
     （提示框盖住 give_title 会误判面板丢失）；面板丢失立即中止，绝不
     盲点（2026-11-26 摄妖香切格点击落到地图的教训）。
+    skip：同帧悬停排除回调 (bgr) → [(x, y)]（见 _find_candidates_frame，
+    等级/属性类别给与用）。
     """
+    def _scan():
+        hits, dropped = _find_candidates_frame(win, icons, threshold, skip)
+        if dropped:
+            log(f"{prefix}候选图标命中 {dropped} 处已登记非目标物品，"
+                f"跳过悬停", "INFO")
+        return hits
+
     park_cursor(win)  # 清掉上一次悬停残留的提示框
     # 储物格按钮坐标必须在任何悬停之前从干净帧取：悬停提示框可能覆盖
     # 右侧储物格列（物品靠右时提示框向右翻转），切到一半再取会取不到
     base = bag.find_box_one_close(win)
-    yield "当前储物格", find_candidates_multi(win, icons, threshold)
     if base is None:
+        # 定位不到储物格按钮：只扫当前显示的格子（不点击，不盲点）
+        yield "当前储物格", _scan()
         return
     for i, offset in enumerate(GIVE_SLOT_OFFSETS):
         park_cursor(win)
@@ -229,8 +273,7 @@ def iter_slot_candidates(win, icons, threshold=CANDIDATE_THRESHOLD,
             return
         human_click(win, base.x, base.y + offset)
         time.sleep(SLOT_SWITCH_WAIT)
-        yield (f"储物格 {i + 1}/{len(GIVE_SLOT_OFFSETS)}",
-               find_candidates_multi(win, icons, threshold))
+        yield f"储物格 {i + 1}/{len(GIVE_SLOT_OFFSETS)}", _scan()
 
 
 def tooltip_band(pt, size):
@@ -258,18 +301,41 @@ def _tooltip_attr(items):
     return None
 
 
-def attr_in_name(name, attr_value):
-    """提示框名称行是否自带属性前缀（「属性13的云罗帐」= 庭院打造任务道具）。
+# 提示框名称里的属性任务道具前缀（「属性13的云罗帐」「封装好的属性9的
+# 沧海珠」）。聚灵台打造的属性类任务道具显示名自带前缀、提示框没有独立
+# 抗性行，只能按名称数值判定。
+_ATTR_IN_NAME_RE = re.compile(r"属性\s*(\d+)\s*的")
+
+
+def attr_in_name(name, low, high=None):
+    """提示框名称行是否自带属性前缀且数值满足要求（「属性N的<石名>」）。
 
     聚灵台打造的属性类任务道具在游戏里的显示名直接带「属性N的」前缀
     （2026-11-27 实机给与日志「已选择『属性13的忆梦符』」；2026-11-28
     用户截图提示框「属性13的云罗帐」「任务道具」），图标是无角标原图、
     提示框没有独立抗性行；普通同名炼妖石名称不含前缀、提示框有抗性行。
-    两种形态都可交（用户 2026-11-28：普通款 +13 符合属性13 的要求）——
-    本函数只负责前者，后者由调用方的属性行判定覆盖。只用于定值属性
-    （区间/等级类没有这种名称写法）。
+    两种形态都可交（用户 2026-11-28：普通款 +13 符合属性13 的要求；
+    用户 2026-11-30：类别型给与「属性13的炼妖石」同样接受打造款
+    「属性13的xxx」）——本函数只负责前者，后者由调用方的属性行判定
+    覆盖。high 为 None 时按定值 low 判定，否则按区间 [low, high]
+    （区间型给与的打造款名称同样带具体属性值，如「属性10的忆梦符」）。
     """
-    return f"属性{int(attr_value)}的" in (name or "")
+    m = _ATTR_IN_NAME_RE.search(name or "")
+    if m is None:
+        return False
+    value = int(m.group(1))
+    if high is None:
+        return value == int(low)
+    return int(low) <= value <= int(high)
+
+
+def tooltip_attr_from_lines(lines):
+    """提示框文本行（无坐标/置信度）→ 属性值；未读到 None。
+
+    双选一面板逐格悬停只回传文本行（read_choice_cell），属性匹配器用
+    本函数从全部行里找「抗X +N%」属性行（与 _tooltip_attr 同规则）。
+    """
+    return _tooltip_attr([(t, None, 1.0) for t in lines or () if t])
 
 
 # 提示框等级行：「等级：1级」（2026-11-27 实机宝宝装备悬停 1.000）。
@@ -288,6 +354,33 @@ def _tooltip_level(items):
     return None
 
 
+# 提示框 OCR 文字行的最小右缘（像素）。给与/背包面板物品格最左列 x≈500，
+# 提示框画在光标左侧约 28px，正常提示框每行右缘 ≥ ~470；而任务追踪面板
+# 文字在 x<400。带区左缘 -430 会把追踪面板文字整段扫进来（2026-11-30
+# 实机：追踪行「天书残卷一或」比提示框标题「天书残卷 第七卷」短，被
+# 选成物品名，卷号 accept 在追踪文案上判定通过 → 给了第七卷被 NPC 拒收
+# 「给我东西干嘛。」，连续 4 轮重试都错）。右缘小于本阈值的行不可能属于
+# 提示框，一律丢弃；过滤后读不到名字按未命中处理（跳过候选/下轮重试），
+# 绝不误给。对象是提示框左侧的静态 UI（追踪面板），面板拖动时同样成立。
+TOOLTIP_LINE_MIN_RIGHT = 400
+
+
+def _tooltip_lines(items, min_right=TOOLTIP_LINE_MIN_RIGHT):
+    """提示框带 OCR 行 → 只保留提示框文字行（丢弃左侧追踪面板等静态 UI）。
+
+    见 TOOLTIP_LINE_MIN_RIGHT 注释。低置信/空文本行一并丢弃（名称行与
+    属性/等级行原先各自判 0.55，这里统一前置）。
+    """
+    out = []
+    for txt, rect, score in items or ():
+        if score < 0.55 or not txt:
+            continue
+        if rect and rect[2] < min_right:
+            continue
+        out.append((txt, rect, score))
+    return out
+
+
 def _line_matches(text, keyword):
     """提示框行是否含关键词；keyword 可为 str 或已编译正则。
 
@@ -303,13 +396,21 @@ def _line_matches(text, keyword):
     return keyword in text
 
 
-def read_tooltip_full(win, pt, keyword, band=None):
+def read_tooltip_full(win, pt, keyword, band=None,
+                      min_right=TOOLTIP_LINE_MIN_RIGHT, max_dy=None):
     """悬停候选格 → OCR 提示框 → (名称行, 属性值或 None, 等级或 None)。
 
     名称行取匹配 keyword 的最短行（标题行最短，描述行很长）；keyword 可为
     字符串或已编译正则（任务类名别名，见 _line_matches）。属性值与等级
     参考行分别供炼妖石属性给与/宝宝装备等级给与复核。band=None 时按候选
-    格动态取带（提示框随物品位置移动/翻转）。
+    格动态取带（提示框随物品位置移动/翻转）。带区会扫进左侧任务追踪
+    文字，OCR 行先经 _tooltip_lines 按右缘过滤，追踪文案不会被当成
+    物品名（见 TOOLTIP_LINE_MIN_RIGHT）。min_right：右缘过滤阈值——给与
+    面板提示框在屏幕右侧（默认 400）；背包预检的提示框可画在面板左缘
+    （标题右缘可低至 ~300），调用方传更小的值（见 courtyard_craft）。
+    max_dy：名称行须落在悬停点纵向 ±max_dy 内——背包预检用距离排除
+    追踪面板文字（提示框标题实测在悬停点上方 ~140px，追踪文字与物品格
+    相距 ≥260px），None 不限制（给与面板仍按右缘过滤）。
     """
     if not _hover(win, pt[0], pt[1]):
         return None, None, None
@@ -320,27 +421,36 @@ def read_tooltip_full(win, pt, keyword, band=None):
     if band is None:
         band = tooltip_band(pt, img.size)
     items, _ = game_map.ocr_region(img, band)
-    cands = [t for t, r, s in items
-             if s >= 0.55 and _line_matches(t, keyword)]
-    name = min(cands, key=len) if cands else None
+    items = _tooltip_lines(items, min_right=min_right)
+    cands = [(t, r) for t, r, s in items if _line_matches(t, keyword)]
+    if max_dy is not None:
+        cands = [(t, r) for t, r in cands
+                 if r and abs((r[1] + r[3]) / 2 - pt[1]) <= max_dy]
+    name = min((t for t, _r in cands), key=len) if cands else None
     return name, _tooltip_attr(items), _tooltip_level(items)
 
 
-def read_tooltip(win, pt, keyword, band=None):
+def read_tooltip(win, pt, keyword, band=None,
+                 min_right=TOOLTIP_LINE_MIN_RIGHT, max_dy=None):
     """悬停候选格 → (名称行, 属性值或 None)（炼妖石类别给与用）。"""
-    name, attr, _level = read_tooltip_full(win, pt, keyword, band)
+    name, attr, _level = read_tooltip_full(win, pt, keyword, band,
+                                           min_right=min_right, max_dy=max_dy)
     return name, attr
 
 
-def read_tooltip_level(win, pt, keyword, band=None):
+def read_tooltip_level(win, pt, keyword, band=None,
+                       min_right=TOOLTIP_LINE_MIN_RIGHT, max_dy=None):
     """悬停候选格 → (名称行, 装备等级或 None)（宝宝装备等级给与用）。"""
-    name, _attr, level = read_tooltip_full(win, pt, keyword, band)
+    name, _attr, level = read_tooltip_full(win, pt, keyword, band,
+                                           min_right=min_right, max_dy=max_dy)
     return name, level
 
 
-def hover_item_name(win, pt, keyword, band=None):
+def hover_item_name(win, pt, keyword, band=None,
+                    min_right=TOOLTIP_LINE_MIN_RIGHT, max_dy=None):
     """悬停 pt 并 OCR 物品名提示，返回包含 keyword 的行（无则 None）。"""
-    return read_tooltip(win, pt, keyword, band)[0]
+    return read_tooltip(win, pt, keyword, band, min_right=min_right,
+                        max_dy=max_dy)[0]
 
 
 # 给与面板「给与」按钮模板（与五环/客栈共用同一美术，res/img/give_btn.png）
@@ -358,9 +468,14 @@ def _give_button(win):
     return None
 
 
-# 未登记物品的全格悬停兜底：给与面板 6x4 物品格中心（实机 2026-11-26）
-GIVE_GRID_X = (558, 603, 648, 693, 738, 783)
-GIVE_GRID_Y = (320, 365, 410, 455)
+# 未登记物品的全格悬停兜底：给与面板 6x4 物品格中心。2026-11-30 按给与
+# 面板真帧重新标定：格距 51px（格线 x=529/582/633/684/735/786/836、
+# y=301/353/403/455/504，与双选一面板的 51px 一致）。旧值 45px 步长到
+# 第 6 列偏 28px——最右探测点 (783,*) 落在第 6 格（中心 811）外面，
+# 第 6 列永远悬停不到、第 5 列被探两次，目标恰在第 6 列时全格兜底必然
+# 找不到（"偶现找不到"来源之一）。
+GIVE_GRID_X = (556, 607, 658, 709, 760, 811)
+GIVE_GRID_Y = (327, 378, 429, 480)
 
 
 def _grid_points():
@@ -374,9 +489,11 @@ def _grid_points():
 # 储物格做一次批量图标匹配，命中分数明确（≥0.9）的格子直接跳过：未知目标
 # 物品场景下，这些格子里的物品已经认出且明确不是目标（用户口径「需要 A
 # 就不要去看 B」）。
-# 任务类名别名（keyword 为正则，「超级变身卡」）**不做**图标排除：已登记的
-# 同类卡也可能可交（用户 2026-11-29「五叶变身卡」的提示名「稀有五行属性卡」
-# 也可以当「超级变身卡」提交），跳过会漏交；空格子仍可安全跳过。
+# 任务类名别名（keyword 为正则，「超级变身卡」）按**名称必要条件**排除：
+# 已登记物品的名称不含「变身卡/属性卡」时（「海蓝石」）明确不可能是稀有
+# 变身卡/属性卡，跳过悬停（用户 2026-11-30 修正）；名称仍可能的已登记
+# 同类卡（「五叶属性卡」）照常悬停读提示框复核，不漏交。判定函数由
+# 任务侧传入（items.alias_catalog_possible），本模块只负责按点跳过。
 CATALOG_EXCLUDE_THRESHOLD = 0.9
 CATALOG_CELL_TOLERANCE = 12   # 图标命中中心与格中心的最大偏差（像素）
 # 空格子跳过：只跳确定是纯底色的格子（给与面板格底色与背包/双选一面板
@@ -388,29 +505,50 @@ GIVE_CELL_BG_DEV = 25
 GIVE_CELL_EMPTY_RATIO = 0.97
 
 
-def _names_related(a, b):
-    """两个物品名是否同族/相似（互含，或共享 ≥2 字片段）。
+# 「属性N的」是任务道具显示前缀（「属性13的武帝袍」），不是物品名本身的
+# 一部分：与登记名比较前先剥掉，否则掉字关键词「属性13的武袍」对登记名
+# 「武帝袍」永远判不相关（2026-11-30 实机）。
+_ATTR_NAME_PREFIX_RE = re.compile(r"属性\s*\d+\s*的\s*")
 
-    给与目标名与已登记物品名相似时（「玄铁令」vs「玄铁晶石」、OCR 变体），
-    不能仅凭图标把它当成「明确不是目标」跳过——宁可多悬停一格。
+
+def names_related(a, b):
+    """两个物品名是否同族/相似（互含、共享 ≥2 字片段或差 1 字）。
+
+    给与目标名与已登记物品名相似时（「玄铁令」vs「玄铁晶石」、OCR 变体、
+    掉/错 1 字「武袍」vs「武帝袍」），不能仅凭图标把它当成「明确不是
+    目标」跳过——宁可多悬停一格。1 字容差只在**不排除**的保守方向使用；
+    给与候选的近似恢复见 items.find_similar_name（更严，只认掉字）。
     """
-    a, b = a or "", b or ""
+    a = _ATTR_NAME_PREFIX_RE.sub("", a or "").strip()
+    b = _ATTR_NAME_PREFIX_RE.sub("", b or "").strip()
     if not a or not b:
         return False
     if a in b or b in a:
         return True
-    return any(a[i:i + 2] in b for i in range(len(a) - 1))
+    if any(a[i:i + 2] in b for i in range(len(a) - 1)):
+        return True
+    return item_catalog.one_edit_apart(a, b)
 
 
-def _catalog_cover_points(bgr, keyword=None):
+def _catalog_cover_points(bgr, keyword=None, possible=None,
+                          region=GIVE_PANEL_BAND,
+                          threshold=CATALOG_EXCLUDE_THRESHOLD):
     """物品目录全部图标在当前帧的命中点（给与面板全格悬停排除用）。
 
     keyword（任务文案里的目标物品名）提供时，名称与之相似（见
-    _names_related）的已登记条目不参与排除——同名族物品可能正是目标。
+    names_related）的已登记条目不参与排除——同名族物品可能正是目标。
+    possible（类名别名的名称级可能判定，name → bool）提供时优先用它：
+    返回 True 的已登记物品仍可能可交，不参与排除（「五叶属性卡」对
+    「超级变身卡」）；返回 False 的（「海蓝石」）才跳过悬停（用户
+    2026-11-30）。region/threshold 为模板搜索带与排除阈值（旧给与
+    面板 0.9 / 双选一面板按该面板图标尺寸用 0.8）。
     """
     pts = []
     for entry in item_catalog.ITEMS.values():
-        if keyword and _names_related(keyword, entry.name):
+        if possible is not None:
+            if possible(entry.name):
+                continue
+        elif keyword and names_related(keyword, entry.name):
             continue
         # 宝宝装备同族图标高度相似（木筝 vs 宝螺筝 0.933，2026-11-29 实机）：
         # 模板命中不能当作「明确不是目标」的跳过证据——未知物品路径下同族
@@ -418,10 +556,90 @@ def _catalog_cover_points(bgr, keyword=None):
         # 候选图标链路，不依赖这里排除。宁可多悬停几格。
         if entry.category == "宝宝装备":
             continue
+        # 自动录入的整格截图（item_bag_*.png，48x48 含数量/属性角标）：
+        # 给与面板里原图匹配实测仅 0.54（不裁时 ≥0.8 一帧都命不中），
+        # 裁中心图标区后 0.994——不裁神行符等已登记物品永远排除不掉，
+        # 逐格悬停 ~2s/格白耗（2026-11-30 给与面板真帧）。与
+        # bag_cover_points 同一裁剪/阈值口径。
+        icon_threshold, crop = threshold, None
+        if str(entry.icon).startswith("item_bag_"):
+            crop = BAG_CELL_CROP
+            icon_threshold = max(threshold, BAG_CELL_COVER_THRESHOLD)
+        for _s, x, y in game_map.match_frame_all(
+                bgr, entry.icon, threshold=icon_threshold, region=region,
+                crop=crop):
+            pts.append((int(x), int(y)))
+    return pts
+
+
+def _nonfamily_cover_points(bgr, family, names=(), region=GIVE_PANEL_BAND):
+    """已登记且不属于候选类别的物品命中点（候选图标路径悬停排除）。
+
+    类别型给与（等级宝宝装备/炼妖石等）的候选图标模板会弱命中无关
+    物品，悬停读名白耗（2026-11-30 实机：白羽扇 0.80 命中海蓝石格、
+    蓝田玉裁角标模板 0.933/0.918 命中夜叉石/修罗玉格）。先用物品目录
+    全部图标高置信（≥0.9）认出格子里的已登记物品，类别不同于候选族
+    的直接跳过悬停。
+    names：候选物品名集合——同名条目不能作排除证据（「忆梦符」既有
+    炼妖石款也有聚灵台打造的属性13款，图标同图，按类别排除会把真正
+    可交的炼妖石格跳过）。宝宝装备图标互相高度相似（木筝 vs 宝螺筝
+    0.933），同样一律不作排除证据。
+    """
+    names = set(names or ())
+    pts = []
+    for entry in item_catalog.ITEMS.values():
+        if entry.category == family or entry.category == "宝宝装备":
+            continue
+        if names and ({entry.name} | set(entry.aliases or ())) & names:
+            continue
         for _s, x, y in game_map.match_frame_all(
                 bgr, entry.icon, threshold=CATALOG_EXCLUDE_THRESHOLD,
-                region=GIVE_PANEL_BAND):
+                region=region):
             pts.append((int(x), int(y)))
+    return pts
+
+
+# ---- 背包物品格：整格截图模板去角标中心区排除（2026-11-30）----
+# 背包自动录入模板（res/img/item_bag_*.png，48x48 整格截图）保留左上
+# 数量角标与右下属性角标，角标数字每次渲染都可能不同（同一物品 0.77-
+# 0.99）——0.9 的整图排除阈值卡不住：2026-11-30 实机背包预检，蓝田玉
+# 裁角标模板 0.933/0.918 弱命中的修罗玉/夜叉石格仍会被逐格悬停读名，
+# 40s 空耗且日志刷屏。改匹配中心图标区（去四个角标）：同物品任意角标
+# ≥0.99，真候选格实测不命中（真蓝田玉/辟邪珠格 <0.8；给与面板 +10
+# 炼妖石真帧 tests/fixtures/give_panel_lianyaoshi_plus10.png 亦无命中）。
+# 阈值 0.95 且分数须高于被复核的类别命中分数才跳过（双模板比分数，
+# CLAUDE.md 相似模板规则；宁可多悬停，绝不凭单模板弱分误跳候选格）。
+# 成本实测（2026-11-30 真机帧）：~200ms/页，且只在该页有类别命中的
+# 时候才计算——远低于每次误命中悬停读名的 ~2s。
+BAG_CELL_CROP = (14, 10, 44, 38)      # 48x48 整格模板 → 中心图标区
+BAG_CELL_COVER_THRESHOLD = 0.95
+
+
+def bag_cover_points(bgr, family, names=(), region=None):
+    """背包物品格：同帧高置信认出非候选类别已登记物品的命中点。
+
+    返回 [(score, x, y), ...]（分数降序）。region 为背包物品格搜索带。
+    family：候选类别（如「炼妖石」）——同类别条目是候选，不作排除证据；
+    宝宝装备同族图标高度相似，同样不参与（同 _nonfamily_cover_points）。
+    整格截图模板（item_bag_*.png）用中心图标区 + 0.95 阈值；其余已登记
+    图标本身已是裁好的物品图标，沿用 0.9（与给与面板排除一致）。
+    """
+    names = set(names or ())
+    pts = []
+    for entry in item_catalog.ITEMS.values():
+        if entry.category == family or entry.category == "宝宝装备":
+            continue
+        if names and ({entry.name} | set(entry.aliases or ())) & names:
+            continue
+        if str(entry.icon).startswith("item_bag_"):
+            crop, threshold = BAG_CELL_CROP, BAG_CELL_COVER_THRESHOLD
+        else:
+            crop, threshold = None, CATALOG_EXCLUDE_THRESHOLD
+        for score, x, y in game_map.match_frame_all(
+                bgr, entry.icon, threshold=threshold, region=region,
+                crop=crop):
+            pts.append((float(score), int(x), int(y)))
+    pts.sort(key=lambda p: p[0], reverse=True)
     return pts
 
 
@@ -489,56 +707,74 @@ def _scan_grid_hover(win, accept, keyword, tried, prefix="",
     return None, ""
 
 
-def _grid_skip_state(win, use_catalog, keyword=None):
-    """截一帧（光标已归位）→ (储物格按钮坐标, 目录命中点, 空格点)。"""
+def _grid_skip_state(win, keyword=None, possible=None):
+    """截一帧（光标已归位）→ (储物格按钮坐标, 目录命中点, 空格点)。
+
+    keyword 为字符串目标名（未登记物品）或 None；possible 为类名别名的
+    名称级可能判定。两者都给时按 possible 排除（别名路径）。
+    """
     img = win.capture(force_activate=False)
     bgr = game_map.bgr_frame(img) if img is not None else None
     if bgr is None:
         return None, [], ()
     base = game_map.match_frame_np(bgr, bag.BOX_ONE_CLOSE_ICON)
-    cover = _catalog_cover_points(bgr, keyword) if use_catalog else []
+    cover = (_catalog_cover_points(bgr, keyword, possible)
+             if keyword or possible else [])
     empty = tuple(_empty_grid_points(img))
     return base, cover, empty
 
 
-def pick_and_give_any(win, accept, keyword, prefix=""):
+def pick_and_give_any(win, accept, keyword, prefix="", catalog_possible=None):
     """未知图标物品：逐格悬停读名称，命中条件后选物+给与（慢路径）。
 
     keyword 可为字符串或已编译正则（任务类名别名「超级变身卡」→ 悬停
     提示「稀有xx变身卡」/「稀有xx属性卡」，2026-11-29 用户口径）。
-    给与面板一次只显示一个储物格：当前格找不到时沿用 iter_slot_candidates
-    的储物格切换（切格前光标归位清提示框、切格前面板前台复检，绝不盲点），
-    所有格都扫完仍无命中才报失败（未登记物品可能放在任意储物格）。
+    给与面板一次只显示一个储物格：与 iter_slot_candidates 相同，从第 1
+    格按钮开始固定逐格点击扫描，每格恰好扫一次（不单独扫「当前格」，
+    2026-11-30 用户实机同一格被悬停两遍的问题）；切格前光标归位清提示
+    框、切格前面板前台复检，绝不盲点。所有格都扫完仍无命中才报失败
+    （未登记物品可能放在任意储物格）。
     每格先做模板排除：空格子、以及命中物品目录图标（≥0.9）的格子跳过
-    悬停（keyword 为字符串的未登记物品场景才排除已登记物品，正则别名
-    场景可能正是已登记的同类卡，不能排除）。
+    悬停。keyword 为字符串时排除与目标名不相关的已登记物品；正则别名
+    场景由 catalog_possible 按名称判定（「海蓝石」明确不是稀有变身卡/
+    属性卡，跳过；「五叶属性卡」仍可能，照常悬停，用户 2026-11-30）。
     """
     tried = []
-    scanned = 1
-    use_catalog = not hasattr(keyword, "search")
+    scanned = 0
+    name_keyword = None if hasattr(keyword, "search") else keyword
+
+    def _scan_current():
+        """扫当前显示的储物格（仅定位不到按钮/前台复检失败时兜底）。"""
+        _base, cover, empty = _grid_skip_state(
+            win, name_keyword, catalog_possible)
+        return _scan_grid_hover(win, accept, keyword, tried, prefix,
+                                skip_pts=cover, empty_pts=empty)
+
     park_cursor(win)  # 清掉上一次悬停残留的提示框
-    # 储物格按钮坐标/模板排除必须在任何悬停之前从干净帧取
-    base, cover, empty = _grid_skip_state(
-        win, use_catalog, keyword if use_catalog else None)
-    res, info = _scan_grid_hover(win, accept, keyword, tried, prefix,
-                                 skip_pts=cover, empty_pts=empty)
-    if res is not None:
-        return res, info
+    # 储物格按钮坐标必须在任何悬停之前从干净帧取
+    base = bag.find_box_one_close(win)
     if base is None:
-        return False, (f"全格悬停未找到匹配物品（扫 {scanned} 个储物格，"
+        # 定位不到储物格按钮：只扫当前显示的格子（不点击，不盲点）
+        res, info = _scan_current()
+        if res is not None:
+            return res, info
+        return False, (f"全格悬停未找到匹配物品（扫 1 个储物格，"
                        f"读到 {tried or '无'}）")
-    for _i, offset in enumerate(GIVE_SLOT_OFFSETS):
+    for i, offset in enumerate(GIVE_SLOT_OFFSETS):
         park_cursor(win)
         if not bag.is_slot_panel_open(win):
             log(f"{prefix}给与面板不在前台，中止储物格切换", "WARN")
+            if i == 0:
+                # 还没切过格：退化为扫描当前显示的格子（不点击，不盲点）
+                res, info = _scan_current()
+                if res is not None:
+                    return res, info
+                scanned += 1
             break
-        human_click(win, base[0], base[1] + offset)
+        human_click(win, base.x, base.y + offset)
         time.sleep(SLOT_SWITCH_WAIT)
         scanned += 1
-        _base, cover, empty = _grid_skip_state(
-            win, use_catalog, keyword if use_catalog else None)
-        res, info = _scan_grid_hover(win, accept, keyword, tried, prefix,
-                                     skip_pts=cover, empty_pts=empty)
+        res, info = _scan_current()
         if res is not None:
             return res, info
     return False, (f"全格悬停未找到匹配物品（扫 {scanned} 个储物格，"
@@ -578,26 +814,42 @@ def pick_and_give(win, icon, accept, keyword, prefix=""):
 
 
 def pick_and_give_attr(win, candidates, low, high, prefix="",
-                       named_attr_item=False):
+                       named_attr_item=False, family=""):
     """类别型给与（属性定值/区间）：批次定位 → 悬停读名+属性 → 达标才给与。
 
     candidates 为 [(icon, name), ...]（device.items.ItemDef 的 icon/name）。
     名称命中只说明图标像；属性以提示框属性行为准——同类不同属性的物品
     图标模板会互相命中（2026-11-27 实机：+8 沧海珠命中 +9 模板 0.925、
     +8 蓝田玉命中 0.98），只按名称会把不达标物品递出去（任务「9-12
-    属性的炼妖石」，背包内同款 +8/+9 并存）。
+    属性的炼妖石」，背包内同款 +8/+9 并存）。炼妖石模板 2026-11-30 起
+    裁掉数量/属性角标（items.py 阈值 0.9）：同图标任意 +N 款 1.000；
+    未裁时霄汉鼎 +10 款整图仅 0.616、低于 0.8 阈值从未被悬停（实机
+    「候选物品属性均不满足 9-12」漏交教训）。
+    family：类别候选的类别名（如「炼妖石」）——同帧用物品目录认出
+    类别之外的已登记物品时跳过其格子悬停（2026-11-30 实机：蓝田玉
+    裁角标模板 0.933/0.918 弱命中夜叉石/修罗玉格，逐格悬停白耗）。
+    具名候选（named_attr_item，按物品名而非类别）不传：候选族是同一
+    物品名，目录排除会误伤模板互命中的同族目标。
     named_attr_item：任务文案是「属性N的<具体物品名>」（如「属性13的
     云罗帐」，2026-11-28 实机）时置 True，接受两种形态：
     - 庭院打造的任务道具「属性13的云罗帐」（图标无角标、名称自带前缀、
       提示框无抗性行，实机给与面板读到「属性13的云罗帐」）；
     - 同名普通炼妖石的抗性行等于要求值（+13 符合属性13 的要求，用户
       2026-11-28 确认可提交）。
+    类别型（named_attr_item=False，如「属性13的炼妖石」）同样接受两种
+    形态：普通款的抗性行落在要求区间，或庭院打造任务道具「属性13的
+    <石名>」的名称前缀数值落在区间（用户 2026-11-30：属性13的炼妖石，
+    所有类别为炼妖石的都是候选，包括属性13的xxx 这样打造出来的）。
     返回 (ok, 描述)。
     """
     icons = [icon for icon, _name in candidates]
+    names = {name for _icon, name in candidates}
+    skip = ((lambda bgr: _nonfamily_cover_points(bgr, family, names))
+            if family else None)
     tried, hit_pts = [], 0
     scanned = 0
-    for _slot, hits in iter_slot_candidates(win, icons, prefix=prefix):
+    for _slot, hits in iter_slot_candidates(win, icons, prefix=prefix,
+                                            skip=skip):
         scanned += 1
         for icon, name in candidates:
             for pt in hits.get(icon, []):
@@ -611,11 +863,17 @@ def pick_and_give_attr(win, candidates, low, high, prefix="",
                 if named_attr_item:
                     # 任务道具名称自带「属性N的」前缀（无抗性行）；或普通
                     # 同名炼妖石抗性行等于要求值（属性不符的 +8/+9 不递）
-                    if not (attr == low
-                            or (attr is None
-                                and attr_in_name(seen, low))):
-                        continue
-                elif attr is None or not (low <= attr <= high):
+                    ok_attr = (attr == low
+                               or (attr is None
+                                   and attr_in_name(seen, low)))
+                else:
+                    # 类别型：普通款读抗性行落在要求区间；聚灵台打造的
+                    # 任务道具名称自带「属性N的」前缀、无抗性行（用户
+                    # 2026-11-30：属性13的炼妖石，所有类别为炼妖石的都
+                    # 是候选，包括属性13的xxx 这样打造出来的）
+                    ok_attr = (attr is not None and low <= attr <= high) \
+                        or (attr is None and attr_in_name(seen, low, high))
+                if not ok_attr:
                     continue
                 return _click_and_give(win, pt, seen, prefix)
     req = f"{low}" if low == high else f"{low}-{high}"
@@ -633,19 +891,25 @@ def pick_and_give_attr(win, candidates, low, high, prefix="",
                    f"（扫 {scanned} 个储物格，读到 {tried or '无'}）")
 
 
-def pick_and_give_level(win, candidates, low, high, prefix=""):
+def pick_and_give_level(win, candidates, low, high, prefix="", family=""):
     """等级类别型给与（宝宝装备 1级或2级）：名称之外复核提示框等级行。
 
     candidates 为 [(icon, name), ...]。与 pick_and_give_attr 同链路，数值
     改读提示框「等级：N级」行——同类装备不同等级可能共用图标，只凭
     图标/名称会把不达标等级的装备递出去（2026-11-27 实机提示框
-    「等级：1级」1.000）。未读到等级一律不递（宁可下轮重试）。返回
-    (ok, 描述)。
+    「等级：1级」1.000）。未读到等级一律不递（宁可下轮重试）。
+    family 为候选类别（如「宝宝装备」）：同帧用物品目录认出类别之外的
+    已登记物品时跳过其格子悬停（2026-11-30 实机：白羽扇模板 0.80 命中
+    海蓝石格白耗悬停）。返回 (ok, 描述)。
     """
     icons = [icon for icon, _name in candidates]
+    names = {name for _icon, name in candidates}
+    skip = ((lambda bgr: _nonfamily_cover_points(bgr, family, names))
+            if family else None)
     tried, hit_pts = [], 0
     scanned = 0
-    for _slot, hits in iter_slot_candidates(win, icons, prefix=prefix):
+    for _slot, hits in iter_slot_candidates(win, icons, prefix=prefix,
+                                            skip=skip):
         scanned += 1
         for icon, name in candidates:
             for pt in hits.get(icon, []):
@@ -695,6 +959,10 @@ GIVE_CHOICE_PENDING_BAND = (655, 300, 735, 370)       # 待给予物品框
 # 旧带 (520,565,740,615) 只擦到上缘读不到）
 GIVE_CHOICE_NPC_REGION = (500, 600, 780, 652)
 GIVE_CHOICE_THRESHOLD = 0.80
+# 双选一面板已登记图标排除阈值：面板物品格图标比物品格截图模板小 1px
+# （同款天书模板格内实测 0.832，2026-11-27），沿用本面板选物阈值 0.80；
+# 宝宝装备同族图标不参与排除（见 _catalog_cover_points）。
+CHOICE_CATALOG_EXCLUDE_THRESHOLD = 0.80
 GIVE_CHOICE_SELECT_WAIT = 0.5       # 点物品后等选中渲染
 GIVE_CHOICE_CONFIRM_TIMEOUT = 3.0   # 点确定后等面板关闭
 GIVE_CHOICE_CONFIRM_POLL = 0.3
@@ -1031,13 +1299,16 @@ def cell_selected(img, pt):
     return int((red & ring).sum()) >= GIVE_CHOICE_SELECT_RED
 
 
-def pick_choice_by_grid(win, matchers, prefix=""):
+def pick_choice_by_grid(win, matchers, prefix="", catalog_possible=None):
     """双选一面板：逐占用格悬停读提示框 → 按 matcher 顺序选物 → 点确定。
 
     matchers 为 [(label, accept(name, level, lines)), ...]，调用方按雅誉
     偏好排序；lines 为提示框全部 OCR 行（类名别名需要，如「超级变身卡」
     的提示框描述行「稀有五行属性卡！」），两参旧写法仍兼容。accept 返回
-    True 表示该格物品满足该候选。返回 (status, 描述)：
+    True 表示该格物品满足该候选。catalog_possible（name → bool，可选）
+    为类名别名的名称级可能判定：已登记图标命中且名称明确不可能（「海蓝
+    石」对「超级变身卡」）的格子跳过悬停（用户 2026-11-30），名称仍可能
+    的（「五叶属性卡」）照常悬停复核。返回 (status, 描述)：
     - "given"：已选物并点确定、面板已关闭；
     - "empty"：物品格全部为空（两帧复核）——没有可交物品；
     - "no_match"：格子有物品但都不满足候选（读到名称/等级供排查）；
@@ -1061,8 +1332,19 @@ def pick_choice_by_grid(win, matchers, prefix=""):
         occupied = choice_occupied_cells(img)
     if not occupied:
         return "empty", "物品格全部为空（两帧复核，没有可交物品）"
+    skip_pts = ()
+    if catalog_possible is not None:
+        # 同一帧批量匹配已登记图标（面板图标略小，用本面板 0.80 阈值）
+        skip_pts = tuple(_catalog_cover_points(
+            game_map.bgr_frame(img), possible=catalog_possible,
+            region=GIVE_CHOICE_GRID_BAND,
+            threshold=CHOICE_CATALOG_EXCLUDE_THRESHOLD))
     reads = []
+    skipped = 0
     for pt in occupied:
+        if skip_pts and _near_grid_point(pt, skip_pts):
+            skipped += 1
+            continue
         name, level, lines = read_choice_cell(win, pt, prefix=prefix)
         if name is None and level is None:
             # 有物品的格必然有提示框：读不到按瞬时失败重试一次
@@ -1071,6 +1353,9 @@ def pick_choice_by_grid(win, matchers, prefix=""):
         lv = f"【等级】{level}级" if level is not None else ""
         log(f"{prefix}给与面板格 {pt}：{name or '(未读到提示框)'}{lv}", "INFO")
         time.sleep(CANDIDATE_GAP)
+    if skipped:
+        log(f"{prefix}双选一面板跳过 {skipped} 格已登记非目标物品（不悬停）",
+            "INFO")
     park_cursor(win)  # 提示框可能盖住确定按钮
     chosen = None
     for label, accept in matchers or []:
@@ -1085,6 +1370,10 @@ def pick_choice_by_grid(win, matchers, prefix=""):
         if chosen:
             break
     if chosen is None:
+        if not reads:
+            # 占用格全部按已登记图标排除：没有可交物品（模板已认出名称）
+            return "no_match", (f"物品格没有可交物品"
+                                f"（{skipped} 格已按登记图标排除）")
         if not any(n is not None or lv is not None
                    for _p, n, lv, _lines in reads):
             return "read_failed", "物品格有物品但悬停未读到提示框"

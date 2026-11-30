@@ -259,6 +259,7 @@ def test_find_item_with_slots_aborts_when_bag_covered(monkeypatch):
     monkeypatch.setattr(bag, "_match_all_template", lambda *a, **k: [])
     base = type("R", (), {"x": 446, "y": 579})()
     monkeypatch.setattr(bag, "find_box_one_close", lambda w: base)
+    monkeypatch.setattr(bag, "storage_slot_offsets", lambda w, b: bag.SLOT_OFFSETS)
     monkeypatch.setattr(bag, "is_slot_panel_open", lambda w: False)
     monkeypatch.setattr(bag.time, "sleep", lambda s: None)
     clicks = []
@@ -313,11 +314,16 @@ def test_slot_panel_on_frame_world(monkeypatch):
 
 
 def test_find_item_with_slots_switches_in_give_panel(monkeypatch):
-    """给与面板在场时正常切格：复检放行，4 个储物格逐个点击。"""
+    """给与面板在场时正常切格：复检放行，按可用储物格数逐个点击。
+
+    给与面板与背包共用储物格列，最多 5 格（壹～伍）——只点 4 格会让
+    第 5 格里的物品永远找不到（2026-11-30 用户实机：伍格 +13 炼妖石）。
+    """
     monkeypatch.setattr(bag, "find_item_in_bag", lambda *a, **k: [])
     monkeypatch.setattr(bag, "_match_all_template", lambda *a, **k: [])
     base = type("R", (), {"x": 446, "y": 579})()
     monkeypatch.setattr(bag, "find_box_one_close", lambda w: base)
+    monkeypatch.setattr(bag, "storage_slot_offsets", lambda w, b: bag.SLOT_OFFSETS)
     monkeypatch.setattr(bag, "slot_panel_on_frame", lambda frame: True)
     monkeypatch.setattr(bag.time, "sleep", lambda s: None)
     clicks = []
@@ -332,6 +338,49 @@ def test_find_item_with_slots_switches_in_give_panel(monkeypatch):
 
     item, desc = bag.find_item_with_slots(_W(), "jiuzhuan.png", "九转还魂汤")
     assert item is None
-    assert "切换 4 个储物格" in desc
-    assert clicks == [(446, 579), (446, 614), (446, 649), (446, 684)]
+    assert "切换 5 个储物格" in desc
+    assert clicks == [(446, 579), (446, 614), (446, 649), (446, 684),
+                      (446, 719)]
+
+
+def _slot_win():
+    """storage_slot_offsets 用的最小窗口桩（一帧黑图即可）。"""
+    import numpy as np
+    from PIL import Image
+
+    class _W:
+        def capture(self, force_activate=False):
+            return Image.fromarray(np.zeros((831, 1378, 3), dtype=np.uint8))
+
+    return _W()
+
+
+def test_storage_slot_offsets_4_vs_5_slots(monkeypatch):
+    """任务储物格按钮位置判定储物格数：伍格下方=5 格，占第 5 位=4 格。
+
+    2026-11-30 实机：5 格角色任务格按钮在 box_one_close 下方 175px
+    （伍格下方），4 格角色在 140px（第 5 位）。识别不到按 4 格保守
+    处理——绝不把任务格按钮当伍格盲点。
+    """
+    base = type("R", (), {"x": 414, "y": 597})()
+    monkeypatch.setattr(bag.game_map, "template_size", lambda icon: (30, 30))
+    monkeypatch.setattr(bag.game_map, "bgr_frame", lambda img: img)
+
+    def _task_at(dy):
+        monkeypatch.setattr(
+            bag.game_map, "best_match_np",
+            lambda bgr, icon, region=None: (
+                (0.99, (406, base.y + dy))
+                if icon == bag.BOX_TASK_ICON else (0.0, (0, 0))))
+
+    _task_at(175)
+    assert bag.storage_slot_offsets(_slot_win(), base) == bag.SLOT_OFFSETS
+    _task_at(140)
+    assert bag.storage_slot_offsets(_slot_win(), base) == bag.SLOT_OFFSETS[:4]
+
+    def _not_found(bgr, icon, region=None):
+        return 0.0, (0, 0)
+
+    monkeypatch.setattr(bag.game_map, "best_match_np", _not_found)
+    assert bag.storage_slot_offsets(_slot_win(), base) == bag.SLOT_OFFSETS[:4]
 

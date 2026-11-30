@@ -63,7 +63,6 @@
   周围 4 格顺时针转一位，反向 BFS 全局策略表求最短点击序列；面板
   关闭即完成（实机推进下一环「安抚灵兽」）。
 """
-import random
 import re
 import time
 from datetime import datetime
@@ -87,6 +86,7 @@ from ..device import zuoqi
 from ..device.battle import is_in_battle, is_in_battle_frame
 from ..device.dialog_common import (_click_green_option_once,
                                     _dialog_text_present,
+                                    _fuzzy_contains,
                                     click_green_option_safe,
                                     DIALOG_FRAME_THRESHOLD,
                                     dialog_frame_score,
@@ -1109,6 +1109,64 @@ def parse_give_target_from_items(items):
 # 走原行级选择（其余环行为不变）。
 _GIVE_LINK_CLAUSE_RE = re.compile(r"(?:将其交给|给予|给与|交给)")
 _GIVE_LINK_MAX_DY = 150  # 追踪内容纵向范围（同 track_task 内容采集）
+# 目标名行补读（2026-11-30 实机「山贼之灵」）：给与子句（交给）在行尾、
+# 目标名整段换到下一行时，区域 OCR 在整块追踪区上偶发漏检该短行——行级
+# 兜底只能点到同为绿字的物品名行（(187,276)），点击不触发寻路、人物
+# 原地不动。补读条带从子句行**行顶**开始（检测模型对从文字中部截断的
+# 小条带敏感：实机条带只含目标行/截半子句行时检出为空，带上完整子句行
+# 后目标行 1.000 检出），右侧留 +60 余量同下划线定位。目标行框顶可略
+# 高于子句行框底（OCR 框含下划线/descender，实机子句框底 297、目标框顶
+# 294），按纵向紧邻窗口收行：
+GIVE_TARGET_ROW_DY_MIN = -12   # 目标行框顶相对子句行框底的下限
+GIVE_TARGET_ROW_DY_MAX = 26    # 上限（名字紧随下一行，行距 ~16-18px）
+GIVE_TARGET_STRIP_DY = 30      # 条带 OCR 覆盖子句行底下方的距离
+
+
+def _give_target_line_below(img_np, clause_rect, col_lo, col_hi, clause_text):
+    """子句行及其下方条带 OCR → 目标名行 rect（全帧坐标）或 None。
+
+    仅在「交给」子句后的目标名行未从主 OCR 结果中定位时调用（见
+    _give_link_picker）。条带 = 子句行行顶到子句行底下方 30px（~0.1s），
+    按纵向紧邻窗口收行——目标名紧随子句下一行，下一任务块/世界浮字
+    落在窗口外不参与。跳过文本属于子句行自身的碎片（条带含子句行时
+    会被重识别，纵向窗口通常已排除；文本相同再兜一层）与标题行；
+    亮绿行优先、带下划线的行优先（链接专属标记，单字短下划线 <20px 时
+    按亮绿行兜底）。
+    """
+    h, w = img_np.shape[:2]
+    l = max(0, int(col_lo))
+    r = min(w, max(int(col_hi), int(clause_rect[2]) + 60))
+    t = max(0, int(clause_rect[1]) - 2)
+    b = min(h, int(clause_rect[3]) + GIVE_TARGET_STRIP_DY)
+    if r - l < 20 or b - t < 12:
+        return None
+    crop = img_np[t:b, l:r].copy()  # 切片为视图，copy 成连续内存供 PIL
+    try:
+        rows, _ = game_map.ocr_region(Image.fromarray(crop),
+                                      (0, 0, r - l, b - t))
+    except Exception:  # noqa: BLE001 —— 补读失败按未定位处理
+        return None
+    lo_top = int(clause_rect[3]) + GIVE_TARGET_ROW_DY_MIN
+    hi_top = int(clause_rect[3]) + GIVE_TARGET_ROW_DY_MAX
+    cands = []
+    for txt, rect, score in rows or []:
+        if score < 0.55 or not (txt or "").strip():
+            continue
+        txt = txt.strip()
+        if task_tracker._is_title_line(txt) or txt in (clause_text or ""):
+            continue
+        full = [l + int(rect[0]), t + int(rect[1]),
+                l + int(rect[2]), t + int(rect[3])]
+        if not (lo_top <= full[1] <= hi_top):
+            continue
+        if not task_tracker.is_green_text(img_np, full):
+            continue
+        cands.append((txt, full))
+    if not cands:
+        return None
+    cands.sort(key=lambda c: (not task_tracker.has_underline(img_np, c[1]),
+                              c[1][1]))
+    return cands[0][1]
 
 
 def _give_link_picker(items, img_np):
@@ -1181,13 +1239,23 @@ def _give_link_picker(items, img_np):
         line_start += len(line_text)
     if line_i is None:
         return None
+    clause_rect = lines[line_i][0]
     if after.strip(" 　，,。；;：:！!、"):
-        target_rect = lines[line_i][0]
-    elif line_i + 1 < len(lines):
-        target_rect = lines[line_i + 1][0]
+        target_rect = clause_rect
     else:
-        return None
-    if task_tracker.bright_green_ratio(img_np, target_rect) <= 0:
+        target_rect = (lines[line_i + 1][0]
+                       if line_i + 1 < len(lines) else None)
+        if target_rect is None \
+                or task_tracker.bright_green_ratio(img_np, target_rect) <= 0:
+            # 目标名行被区域 OCR 漏检/漏读（2026-11-30 实机「山贼之灵」）：
+            # 子句行下方条带单独 OCR 补读，找不到才放弃交给行级兜底
+            clause_text = "".join(t for _r, t in lines[line_i][1])
+            alt = _give_target_line_below(img_np, clause_rect, col_lo,
+                                          col_hi, clause_text)
+            if alt is not None:
+                target_rect = alt
+    if target_rect is None \
+            or task_tracker.bright_green_ratio(img_np, target_rect) <= 0:
         return None
     return task_tracker.green_text_center(img_np, target_rect)
 
@@ -1210,10 +1278,32 @@ def parse_required_item(text):
 
 
 def _task_text_from_items(items):
-    """追踪面板（x<PANEL_MAX_X）的 OCR 文本拼接（任务名+目标行）。"""
-    texts = [t for t, r, s in (items or [])
-             if s >= 0.55 and r[0] < task_tracker.PANEL_MAX_X]
-    return "".join(texts)
+    """追踪面板（x<PANEL_MAX_X）的 OCR 文本拼接（任务名+目标行）。
+
+    同一视觉行被 OCR 拆成左右重叠的两个框时（半透明面板/链接下划线，
+    2026-11-30 实机：「快去找到一个1」+「1级或2级宝宝」两框重叠 9px），
+    直接拼接会重复边界字——「1级或2级」变「11级或2级」，等级区间被
+    解析成 2-11、候选清空后掉进未登记物品全格悬停。对同一行内重叠框
+    去掉边界重复字后再拼接（最多 4 字；非重叠框/换行不受影响）。
+    """
+    rows = [(t, r) for t, r, s in (items or [])
+            if s >= 0.55 and r[0] < task_tracker.PANEL_MAX_X]
+    rows.sort(key=lambda it: (it[1][1], it[1][0]))
+    text = ""
+    prev = None
+    for t, r in rows:
+        if text and prev is not None \
+                and max(r[0], prev[0]) < min(r[2], prev[2]) \
+                and abs((r[1] + r[3]) - (prev[1] + prev[3])) <= 10:
+            dup = 0
+            for n in range(1, min(len(text), len(t), 4) + 1):
+                if text[-n:] == t[:n]:
+                    dup = n
+            if dup:
+                t = t[dup:]
+        text += t
+        prev = r
+    return text
 
 
 # ---- 庭院打造类给与（用户 2026-11-27）：可打造物品先去聚灵台 ----
@@ -1230,9 +1320,12 @@ def _task_text_from_items(items):
 # 属性行达标（+13 符合属性13 的要求，用户当日确认）；+8/+9 不符不能递。
 # 其余炼妖石（武帝袍、沧海珠等）若任务需要属性13的也默认加入庭院打造
 # ——物品目录里所有炼妖石条目均已标 craftable。
+# 用户 2026-11-30：类别型文案（「找到属性13的炼妖石」/「9-12属性的
+# 炼妖石」）同样先查背包、缺物去打造——类别下所有物品都是候选，包括
+# 聚灵台打造的「属性13的xxx」；类别内任一条目可打造即视为可打造。
 # 触发：物品目录登记了 craftable（device/items.py 的 ItemDef，枚举见
 # item_catalog.craftable_items）或物品名以「灵宝」开头（灵宝类装备都在
-# 聚灵台打造，未登记物品也兜底）。
+# 聚灵台打造，未登记物品也兜底）；类别型按 _craftable_attr_category。
 # 出发给与 NPC 前先查背包：已有任务物品则跳过打造（用户 2026-11-28，
 # 不白跑庭院、不白耗灵气）；没有才走庭院打造流程（长安管家 → 庭院聚灵台
 # → 点光圈物品 → 打造 → 确认 → 进度标志消失），完成后 follow 再点追踪
@@ -1247,14 +1340,35 @@ COURTYARD_CRAFT_RETRY_GAP = 3.0   # 两次尝试之间等待（秒）
 _CRAFT_TASK_STATE = {"key": None, "done": False, "fails": 0}
 
 
+def _resolve_attr_item_name(name):
+    """属性给与解析名 → 物品目录规范名（OCR 掉字时近似恢复）。
+
+    解析名先按类别、再按精确物品名核对；都不命中时按「掉/多一个字」做
+    唯一近似恢复（「武袍」→「武帝袍」，2026-11-30 实机追踪文案掉「帝」，
+    给与因此掉进未登记物品全格悬停、真道具永远匹配不上）。歧义
+    （灵宝天威印/灵宝诸天印 这类，见 items.find_similar_name）不恢复，
+    保持原严格路径。
+    """
+    name = (name or "").strip()
+    if not name:
+        return name
+    if item_catalog.find_by_category(name) \
+            or item_catalog.find_all_by_name(name):
+        return name
+    similar = item_catalog.find_similar_name(name)
+    return similar.name if similar is not None else name
+
+
 def _courtyard_craft_item_name(item, text):
-    """给与物品名 → 打造判定用名（剥离「属性N的」前缀）。
+    """给与物品名 → 打造判定用名（剥离「属性N的」前缀，掉字恢复规范名）。
 
     「属性13的忆梦符」→ 属性解析的类别「忆梦符」；其它写法原样返回。
+    追踪文案掉字（「属性13的武袍」）时同样恢复为登记名「武帝袍」，否则
+    背包预检/庭院打造触发都认不出这件可打造物品。
     """
     _attr, cat = parse_required_attr_item(text)
     if cat and cat in (item or ""):
-        return cat
+        return _resolve_attr_item_name(cat)
     return item
 
 
@@ -1289,12 +1403,22 @@ def _courtyard_craft_key(items):
     # 逐行解析优先（防世界浮名混入）；末行截断时用整段解析兜底——触发
     # 判定只需要确认「是给与环」，真正给与仍走逐行解析/NPC 面板核对。
     target = parse_give_target_from_items(items) or parse_give_target(text)
-    if not target or not _is_courtyard_craftable(item, text):
+    if not target:
         return None, "", ""
-    # 键用剥离属性前缀的名称：OCR 偶尔读到/漏读「属性N的」时不会重复打造
-    key = (norm_text(_courtyard_craft_item_name(item, text)),
-           norm_text(target))
-    return key, item, target
+    if _is_courtyard_craftable(item, text):
+        # 键用剥离属性前缀的名称：OCR 偶尔读到/漏读「属性N的」时不会重复
+        # 打造
+        key = (norm_text(_courtyard_craft_item_name(item, text)),
+               norm_text(target))
+        return key, item, target
+    # 类别型属性给与（「属性13的炼妖石」/「9-12属性的炼妖石」）：类别下
+    # 任意一件达标物品都可交，背包缺物时同样先去庭院打造（用户
+    # 2026-11-30）。键带属性区间，防不同属性要求的环误复用「已处理」态。
+    spec = _craftable_attr_category(text)
+    if spec is not None:
+        cat, low, high = spec
+        return (norm_text(cat), low, high, norm_text(target)), item, target
+    return None, "", ""
 
 
 def _courtyard_craft_guard(win, items, img_np):
@@ -1302,8 +1426,10 @@ def _courtyard_craft_guard(win, items, img_np):
 
     非可打造给与环直接复位状态返回（零开销）；同一任务键处理成功后不再
     重复（游戏侧也会提示「已经打造过需要的任务品了」）。背包里已有任务
-    物品则跳过打造（用户 2026-11-28）；背包检查无法判定（物品未登记
-    图标/开包失败）时按需要打造继续。打造失败重试
+    物品则跳过打造（用户 2026-11-28）；类别型属性给与（「属性13的炼妖
+    石」）用 bag_has_category_item 检索类别下全部物品，任意一件属性达标
+    即算已有（用户 2026-11-30）。背包检查无法判定（物品未登记图标/
+    开包失败）时按需要打造继续。打造失败重试
     COURTYARD_CRAFT_ATTEMPTS 次，连续 3 次失败升级 ERROR（用户规则）。
     """
     key, item, target = _courtyard_craft_key(items)
@@ -1313,11 +1439,21 @@ def _courtyard_craft_guard(win, items, img_np):
     if _CRAFT_TASK_STATE["key"] == key and _CRAFT_TASK_STATE["done"]:
         return
     text = _task_text_from_items(items)
-    name = _courtyard_craft_item_name(item, text)
-    attr = _courtyard_craft_attr(item, text)
+    spec = _craftable_attr_category(text)
     try:
-        found, binfo = courtyard_craft.bag_has_item(
-            win, name, prefix=TAG, attr_value=attr)
+        if spec is not None:
+            # 类别型属性给与（「属性13的炼妖石」/「9-12属性的炼妖石」）：
+            # 背包里任意一件属性达标的同类物品都算已有（含聚灵台打造的
+            # 「属性N的<石名>」任务道具，用户 2026-11-30）
+            cat, low, high = spec
+            name = item
+            found, binfo = courtyard_craft.bag_has_category_item(
+                win, cat, low, high, prefix=TAG)
+        else:
+            name = _courtyard_craft_item_name(item, text)
+            attr = _courtyard_craft_attr(item, text)
+            found, binfo = courtyard_craft.bag_has_item(
+                win, name, prefix=TAG, attr_value=attr)
     except Exception as e:  # noqa: BLE001 —— 背检异常按无法判定处理，不中断跟踪
         found, binfo = None, f"背包预检异常: {e}"
     if found:
@@ -1327,6 +1463,10 @@ def _courtyard_craft_guard(win, items, img_np):
         return
     if found is None:
         log(f"{TAG}背包预检未完成：{binfo}，按需要打造继续", "WARN")
+    else:
+        # 未命中也要留痕：预检报「只扫当前储物格」「面板不在前台」等
+        # 过程信息是排查漏检（伍格未扫/提示框遮挡）的关键证据
+        log(f"{TAG}背包预检：{binfo}", "INFO")
     log(f"{TAG}任务需要可打造物品「{item}」（交给{target}），"
         f"先到庭院聚灵台打造", "SYS")
     ok, info = False, ""
@@ -1355,10 +1495,13 @@ def _courtyard_craft_guard(win, items, img_np):
 # - 区间「快去找到一个9-12属性的炼妖石(2点雅誉)，并将其交给乌鸡国御林军」
 #   （2026-11-27 可乐可口实机）。
 # 文案只写类别，背包里任意一件属性达标（定值相等 / 落在区间内）的该类
-# 物品都可交（用户说明「可以在很多个候选里选任意一个」）。候选来自物品
-# 目录里登记了 category/attr_value 的物品，其图标模板自带「+N」角标；
-# 但同款不同属性（+8/+9）图标模板会互相命中（实测 0.925/0.98），最终
-# 属性由给与面板悬停提示框的属性行复核（give_flow.pick_and_give_attr）。
+# 物品都可交（用户说明「可以在很多个候选里选任意一个」）。候选取物品
+# 目录里该类别下的**全部**登记物品（用户 2026-11-30：属性13的炼妖石，
+# 所有类别为炼妖石的都是候选，包括聚灵台打造的「属性13的xxx」）——
+# 登记 attr_value 只是采集样本的属性，同一物品实例可能是 +8/+9/+10/+13；
+# 炼妖石模板已裁掉数量/属性角标（同图任意 +N 款均命中），最终属性由
+# 给与面板悬停提示框复核（give_flow.pick_and_give_attr：抗性行，或打造
+# 款名称「属性N的」前缀）。
 _ATTR_ITEM_RE = re.compile(r"属性\s*(\d+)\s*的\s*([^\s，,（(；;。]+)")
 # 区间语序两种都支持：数字区间在「属性」前（9-12属性的炼妖石，实机）与
 # 在「属性」后（属性9-12的炼妖石）
@@ -1401,6 +1544,41 @@ def parse_required_attr_range(text):
     lo = m.group(1) or m.group(3)
     hi = m.group(2) or m.group(4)
     return int(lo), int(hi), _normalize_attr_category(m.group(5))
+
+
+def _attr_category_spec(text):
+    """类别型属性给与 → (类别, 属性下界, 上界)；非类别/未登记类别 → None。
+
+    定值「找到属性13的炼妖石」与区间「找到一个9-12属性的炼妖石」都按
+    物品目录里该类别下的**全部**登记物品取候选（用户 2026-11-30：属性13
+    的炼妖石，所有类别为炼妖石的都是候选，包括聚灵台打造出来的「属性13
+    的xxx」——登记表 attr_value 只是采集样本的属性，同一物品实例可能是
+    +8/+9/+10/+13，不能用来缩小候选）。属性后是具体物品名（「属性13的
+    云罗帐」）时目录没有该类别 → None，走同名条目/可打造物品路径。
+    """
+    fixed = parse_required_attr_item(text)
+    if fixed[0] is not None and fixed[1]:
+        cat, low, high = fixed[1], fixed[0], fixed[0]
+    else:
+        rng = parse_required_attr_range(text)
+        if rng is None:
+            return None
+        low, high, cat = rng
+    return (cat, low, high) if item_catalog.find_by_category(cat) else None
+
+
+def _craftable_attr_category(text):
+    """类别型属性给与且类别可庭院打造 → (类别, low, high)；否则 None。
+
+    单件可打造物品（「属性13的云罗帐」）走物品目录 craftable 路径；
+    类别型（「属性13的炼妖石」）只要类别内有可打造条目（炼妖石全部
+    可打造），缺物同样先去庭院打造（用户 2026-11-30）。
+    """
+    spec = _attr_category_spec(text)
+    if spec is None:
+        return None
+    entries = item_catalog.find_by_category(spec[0])
+    return spec if any(e.craftable for e in entries) else None
 
 
 # ---- 等级类别型给与：宝宝装备（用户 2026-11-27）----
@@ -1447,8 +1625,9 @@ def parse_required_level_item(text):
 # 横竖一试」开始答题）→ 三题诗句问答：一条白色诗句行（给出上一句）+
 # 四个绿色诗句选项（下一句候选）→ 按诗句库（core/poem_bank.py，跨任务
 # 复用）点正确的下一句；三题后赵大长对话（无选项）由剧情兜底点屏推进，
-# 任务推进到下一环（挖宝）。未收录的诗句（含 OCR 严重误读）按用户规则
-# 随机点一个绿色选项。
+# 任务推进到下一环（挖宝）。题库未收录的题（含 OCR 严重误读、非诗句
+# 题如好友好感度问答）兜底点**第一个**绿色选项（用户 2026-11-30 规则；
+# 旧实现随机点，且问题行识别失败时一次都不点）。
 QUIZ_INTRO_TEXT = "回答我的千古三题"
 QUIZ_START_OPTION = "这人到底靠谱不"
 # 答题文本紧裁剪区（2026-11-27 实机标定）：生产 DIALOG_REGION 大裁剪
@@ -1481,6 +1660,36 @@ _QUIZ_SESSION = {"seen": False, "sig": "", "reclicked": False,
                  "gone_at": 0.0}
 
 
+def _quiz_ring(items):
+    """是否处于千古一题环（追踪文案判定）。
+
+    正常含「千古」；半透明面板压在明亮背景上时 OCR 会把「千」误读成
+    「干/F」（2026-11-30 实机：标题读成「题[江湖历练任务]」「F古」、
+    描述读成「他的干古谜题」），旧判定整环失效、答题对话无人点击。
+    此时按描述锚点「千古谜题」做单字容错模糊匹配（干古/千占等同长
+    误读 ratio 0.75 命中）；其他环的追踪文案不含相近短语。
+    """
+    text = _task_text_from_items(items)
+    if "千古" in text:
+        return True
+    return _fuzzy_contains(text, "千古谜题", threshold=0.75)
+
+
+def _quiz_dialog_open(items, img_np):
+    """问答对话是否在场：标准对话框模板命中，或暗色无边框框的绿字选项行。
+
+    好友好感度这类非诗句题使用无边框暗色对话框（2026-11-30 实机：标准
+    对话框模板分仅 0.704 < 0.79），模板门会把它当成「无对话」。检测不到
+    模板时改用对话区绿字选项行（本帧 OCR 已有，零额外成本）作为直接
+    信号；行走/空场景没有绿字选项行，不会误开。
+    """
+    if img_np is None:
+        return False
+    if dialog_frame_score(img_np) >= DIALOG_FRAME_THRESHOLD:
+        return True
+    return _quiz_option_band(items, img_np)
+
+
 def _quiz_session_tick(win, items, img_np):
     """千古一题问答会话跟踪：对话关闭而追踪文案未变 → 补点追踪链接。
 
@@ -1489,13 +1698,12 @@ def _quiz_session_tick(win, items, img_np):
     追踪可能先于对话关闭更新，跟着刷会把「文案已变」误判成「未变」，
     导致 follow 与本函数各点一次新链接。签名未读出时不做判断，等下一轮。
     """
-    if "千古" not in _task_text_from_items(items):
+    if not _quiz_ring(items):
         _QUIZ_SESSION.update(seen=False, sig="", reclicked=False, gone_at=0.0)
         return False
     st = _QUIZ_SESSION
     now = time.time()
-    dialog_open = img_np is not None \
-        and dialog_frame_score(img_np) >= DIALOG_FRAME_THRESHOLD
+    dialog_open = _quiz_dialog_open(items, img_np)
     if dialog_open:
         if not st["seen"] or not st["sig"]:
             st["sig"] = _track_sig_key(items, img_np) or st["sig"]
@@ -1575,11 +1783,40 @@ def _quiz_option_band(qitems, img_np):
                for it in qitems)
 
 
+def _quiz_green_rows(qitems, img_np):
+    """对话文案列的绿字行（按 y 排序）；问题行识别不出时的选项兜底。
+
+    非诗句题（好友好感度问答）的问题行远超诗句行长度上限，问题行判定
+    返回 None，但选项仍是左对齐的绿字纵向列表。只收与最上方绿字行左缘
+    相近（QUIZ_OPTION_DX 内）的成组行：剧情长对话里的行内绿色链接位置
+    参差，不满足对齐时不做兜底点击。少于 2 行返回空（无选项可点）。
+    """
+    rows = []
+    for txt, rect, score in qitems:
+        if score < 0.55 or not task_tracker.is_green_text(img_np, rect):
+            continue
+        if not (task_tracker.PANEL_MAX_X <= rect[0] <= QUIZ_TEXT_X_MAX):
+            continue
+        rows.append((txt, rect, score))
+    rows.sort(key=lambda it: (it[1][1], it[1][0]))
+    if len(rows) < 2:
+        return []
+    anchor = rows[0][1][0]
+    aligned = [it for it in rows if abs(it[1][0] - anchor) <= QUIZ_OPTION_DX]
+    return aligned if len(aligned) >= 2 else []
+
+
+# 兜底点第一个选项的同文案防抖（秒）：点错/未推进时避免每轮询连点
+# （2026-11-29 连点教训；下一题选项文案不同则不受影响）
+QUIZ_FALLBACK_DEBOUNCE = 3.0
+_QUIZ_FALLBACK = {"text": "", "at": 0.0}
+
+
 def _quiz_tick(win, items, img_np):
-    """千古一题处理：开场点开始选项；诗句题点下一句；未收录随机点。"""
-    # 环判定用「千古」宽松匹配（标题「千古一题」+ 目标行「千古谜题」都含，
-    # OCR 误读一个字也不至于让整环卡死在答题对话上；其他环无此词）
-    if "千古" not in _task_text_from_items(items):
+    """千古一题处理：开场点开始选项；诗句题点下一句；未收录点第一个。"""
+    # 环判定见 _quiz_ring：「千古」宽松匹配 + 「千古谜题」单字容错兜底
+    # （半透明面板上「千」被误读成「干/F」，2026-11-30 实机）
+    if not _quiz_ring(items):
         return False
     dlg = [it for it in (items or [])
            if it[2] >= 0.55 and it[1][0] >= task_tracker.PANEL_MAX_X]
@@ -1592,36 +1829,54 @@ def _quiz_tick(win, items, img_np):
         if ok:
             log(f"{TAG}答题（千古一题）：已点击开始答题选项", "SYS")
         return ok
-    # 诗句题：标准对话框在场才做紧裁剪 OCR（行走/空场景零额外开销）
-    if img_np is None \
-            or dialog_frame_score(img_np) < DIALOG_FRAME_THRESHOLD:
+    # 诗句题：对话在场才做紧裁剪 OCR（行走/空场景零额外开销）。无边框
+    # 暗色对话框（好友好感度题）模板分只有 ~0.70，用绿字选项行兜底判定
+    # 在场（见 _quiz_dialog_open）
+    if not _quiz_dialog_open(items, img_np):
         return False
     qitems, _ = game_map.ocr_region(img_np, QUIZ_OCR_REGION)
     qrow = _quiz_question_row(qitems, img_np)
     opts = _quiz_option_rows(qitems, img_np, qrow[1]) if qrow else []
-    if len(opts) < 2:
+    if len(opts) < 2 and (qrow is not None or _quiz_option_band(qitems, img_np)):
         # 主裁剪行检测偶发合并/漏检：有所见（问题行或绿字选项）才换一档
         # 裁剪再试；无选项的剧情长对话（三题后的赵大长对话）不做第二次 OCR
-        if qrow is None and not _quiz_option_band(qitems, img_np):
-            return False
-        qitems, _ = game_map.ocr_region(img_np, QUIZ_OCR_FALLBACK)
-        qrow = _quiz_question_row(qitems, img_np)
-        if qrow is None:
-            return False
-        opts = _quiz_option_rows(qitems, img_np, qrow[1])
-    if len(opts) < 2:
+        alt, _ = game_map.ocr_region(img_np, QUIZ_OCR_FALLBACK)
+        alt_row = _quiz_question_row(alt, img_np)
+        alt_opts = _quiz_option_rows(alt, img_np, alt_row[1]) if alt_row else []
+        if len(alt_opts) > len(opts):
+            qitems, qrow, opts = alt, alt_row, alt_opts
+    if qrow is not None:
+        qtxt = qrow[0]
+        ans = poem_bank.answer_for(qtxt)
+        if ans is not None:
+            # 选项行检测不全时退到绿字行集合找答案，别把已解题当未收录
+            cand = opts if len(opts) >= 2 \
+                else _quiz_green_rows(qitems, img_np)
+            if cand:
+                ok = click_green_option_safe(win, cand, img_np, ans,
+                                             prefix=TAG)
+                if ok:
+                    log(f"{TAG}答题（千古一题）：{qtxt} → {ans}", "SYS")
+                return ok
+    # 兜底（用户 2026-11-30）：题库未收录、或问题行没识别出来（好友好感度
+    # 这类非诗句题超出诗句问题行判定）→ 直接点最上面的第一个绿字选项
+    rows = opts if len(opts) >= 2 else _quiz_green_rows(qitems, img_np)
+    if len(rows) < 2:
         return False
-    qtxt, qrect = qrow
-    ans = poem_bank.answer_for(qtxt)
-    if ans is not None:
-        ok = click_green_option_safe(win, opts, img_np, ans, prefix=TAG)
-        if ok:
-            log(f"{TAG}答题（千古一题）：{qtxt} → {ans}", "SYS")
-        return ok
-    txt = random.choice(opts)[0]
-    log(f"{TAG}答题（千古一题）：诗句「{qtxt}」未收录，随机点选项「{txt}」",
-        "WARN")
-    return _click_green_option_once(win, opts, img_np, txt, prefix=TAG)
+    rows.sort(key=lambda it: (it[1][1], it[1][0]))
+    txt = rows[0][0]
+    now = time.time()
+    if txt == _QUIZ_FALLBACK["text"] \
+            and now - _QUIZ_FALLBACK["at"] < QUIZ_FALLBACK_DEBOUNCE:
+        return True  # 同文案刚点过：本轮不再连点
+    ok = _click_green_option_once(win, rows, img_np, txt, prefix=TAG)
+    if ok:
+        _QUIZ_FALLBACK.update(text=txt, at=now)
+        qdesc = (f"诗句「{qrow[0]}」" if qrow is not None
+                 else "问题行未识别")
+        log(f"{TAG}答题（千古一题）：{qdesc}，题目不在题库，兜底点第一个"
+            f"选项「{txt}」", "WARN")
+    return ok
 
 
 # ---- 捕捉类环：贵人相助（用户 2026-11-27 实机）----
@@ -1995,6 +2250,28 @@ _LAST_GIVE_STRUCT = {"sig": None}
 GIVE_TEXT_ZOOM_REGION = (0, 195, 400, 345)
 
 
+def _give_zoom_items(win):
+    """截帧 → 追踪区 2x 放大重识别 → 映射回原坐标的 OCR 行（失败 []）。"""
+    try:
+        img = win.capture(force_activate=False)
+    except Exception:
+        return []
+    if img is None:
+        return []
+    l, t, r, b = GIVE_TEXT_ZOOM_REGION
+    crop = img.crop((l, t, r, b)).resize(((r - l) * 2, (b - t) * 2),
+                                         Image.LANCZOS)
+    try:
+        items, _ = game_map.ocr_image(crop)
+    except Exception:
+        return []
+    return sorted(
+        ((txt, (rect[0] // 2 + l, rect[1] // 2 + t,
+                rect[2] // 2 + l, rect[3] // 2 + t), s)
+         for txt, rect, s in items),
+        key=lambda x: (x[1][1], x[1][0]))
+
+
 def _give_text_zoom(win):
     """截帧 → 追踪区 2x 放大重识别 → 拼接文本（失败返回空串）。
 
@@ -2002,25 +2279,46 @@ def _give_text_zoom(win):
     五、七、八或九」只读出「天书残卷五、七」，四卷里两卷白丢（用户
     报告「天书八 天书九怎么没了」）。2x 放大后重识别补读。
     """
-    try:
-        img = win.capture(force_activate=False)
-    except Exception:
-        return ""
-    if img is None:
-        return ""
-    l, t, r, b = GIVE_TEXT_ZOOM_REGION
-    crop = img.crop((l, t, r, b)).resize(((r - l) * 2, (b - t) * 2),
-                                         Image.LANCZOS)
-    try:
-        items, _ = game_map.ocr_image(crop)
-    except Exception:
-        return ""
-    mapped = sorted(
-        ((txt, (rect[0] // 2 + l, rect[1] // 2 + t,
-                rect[2] // 2 + l, rect[3] // 2 + t), s)
-         for txt, rect, s in items),
-        key=lambda x: (x[1][1], x[1][0]))
-    return _task_text_from_items(mapped)
+    return _task_text_from_items(_give_zoom_items(win))
+
+
+def _give_target_zoom(win):
+    """追踪区 2x 重识别 → 逐行解析给与目标（NPC 核对不匹配时复核）。
+
+    追踪面板小字行尾截断/末字误读（2026-11-30 实机「山妖头领」读成
+    「山妖之」）时，1x 区域 OCR 已读坏；2x 放大重识别通常能读回完整名
+    （用户 2026-11-30 建议）。逐行解析沿用 parse_give_target_from_items
+    的防世界浮名规则（不拼接整段）。失败返回空串。
+    """
+    return parse_give_target_from_items(_give_zoom_items(win))
+
+
+def _give_npc_guard(win, target, npc):
+    """给与面板 NPC 核对：互含直接过，否则先追踪区 2x 重识别复核一次。
+
+    追踪面板小字会截断/误读目标名（2026-11-30 实机「山妖头领」行尾只
+    读到「山妖之」），1x 解析不匹配不一定是给错对象：先按追踪区 2x
+    重识别补读（用户 2026-11-30 建议），2x 读到与面板一致的名字就采用
+    它（后续日志/缓存键也用复核后的名）；2x 读不到再退 1 字容错规则，
+    仍不匹配才拦截。2x 复读为空不得当作「无可比对」放行——那是复核
+    失败，不是没有目标名。返回 (ok, target)：ok=False 调用方暂不给与。
+    """
+    target = (target or "").strip()
+    npc = (npc or "").strip()
+    if not target or not npc or target in npc or npc in target:
+        return True, target  # 无可比对/已互含：无需复核
+    zoomed = _give_target_zoom(win)
+    if zoomed and give_flow.npc_names_match(zoomed, npc):
+        log(f"{TAG}给与目标 2x 重识别复核：任务目标「{target}」→"
+            f"「{zoomed}」（面板「{npc}」）", "INFO")
+        return True, zoomed
+    if give_flow.npc_names_match(target, npc):
+        log(f"{TAG}给与目标 2x 复读「{zoomed or '无'}」，与面板不一致；"
+            f"按 1 字容错放行（「{target}」≈「{npc}」）", "INFO")
+        return True, target  # 2x 读不到：1 字容错兜底（截断+末字误读）
+    log(f"{TAG}给与面板 NPC 不匹配：任务目标「{target}」"
+        f"（2x 复读「{zoomed}」）/ 面板「{npc}」，暂不给与", "WARN")
+    return False, target
 
 
 def _give_text_complete(text):
@@ -2058,16 +2356,35 @@ def _give_spec_suspect(text):
     return False
 
 
+def _give_attr_name_inexact(text):
+    """属性物品名是否查不到精确登记（类别/物品名都未命中）。
+
+    只作 2x 重识别触发条件：追踪 OCR 掉字（「属性13的武帝袍」→「属性13
+    的武袍」，2026-11-30 实机）时文案看着完整（有点雅誉、有给与目标），
+    原「完整就不重读」逻辑不会发现，掉字一路带到给与关键词/accept，真
+    道具永远匹配不上。名称不精确命中说明可能掉字，先 2x 重识别校正文案
+    （与天书卷号同法），校正不了再由 _resolve_attr_item_name 近似恢复。
+    """
+    attr, cat = parse_required_attr_item(text or "")
+    if attr is None or not cat:
+        return False
+    return not (item_catalog.find_by_category(cat)
+                or item_catalog.find_all_by_name(cat))
+
+
 def _give_text_best(win, text):
     """给与文案取更完整者：原帧文本 vs 追踪区 2x 重识别。
 
-    只在文案缺要素、含天书残卷（卷号列表易丢字）或等级/属性数值读到
-    不可能的值（「11~14」读成「1114」、「9-12属性」读成「912属性」）时
-    重识别，其余环零开销；两份都可用时取卷号更多/数值可信者（2x 实测
+    只在文案缺要素、含天书残卷（卷号列表易丢字）、等级/属性数值读到
+    不可能的值（「11~14」读成「1114」、「9-12属性」读成「912属性」）
+    或属性物品名查不到精确登记（「武帝袍」读成「武袍」）时重识别，其余
+    环零开销；两份都可用时取卷号更多/数值可信/名称可解析者（2x 实测
     能读回分隔符，2026-11-28 实机）。
     """
     suspect = _give_spec_suspect(text)
-    if _give_text_complete(text) and "天书残卷" not in text and not suspect:
+    inexact = _give_attr_name_inexact(text)
+    if _give_text_complete(text) and "天书残卷" not in text \
+            and not suspect and not inexact:
         return text
     alt = _give_text_zoom(win)
     if not alt or alt == text:
@@ -2076,7 +2393,9 @@ def _give_text_best(win, text):
             or (not _give_text_complete(text)
                 and _give_text_complete(alt)) \
             or (suspect and _give_text_complete(alt)
-                and not _give_spec_suspect(alt)):
+                and not _give_spec_suspect(alt)) \
+            or (inexact and _give_text_complete(alt)
+                and not _give_attr_name_inexact(alt)):
         log(f"{TAG}给与文案 2x 重识别补全：{alt[:60]}", "INFO")
         return alt
     return text
@@ -2151,6 +2470,21 @@ def _level_matcher(low, high):
     return accept
 
 
+def _attr_matcher(low, high):
+    """类别型属性候选（炼妖石）：提示框属性行或打造款名称前缀落在区间。
+
+    普通炼妖石读提示框抗性行（「抗水 +9.0%」）；聚灵台打造的任务道具
+    「属性13的<石名>」没有独立抗性行，按名称前缀数值判定（用户
+    2026-11-30：所有类别为炼妖石的都是候选，包括打造款）。
+    """
+    def accept(name, _level, lines=None):
+        attr = give_flow.tooltip_attr_from_lines(lines)
+        if attr is not None:
+            return low <= attr <= high
+        return give_flow.attr_in_name(name, low, high)
+    return accept
+
+
 def _name_matcher(keyword):
     """按提示框物品名匹配（已登记规范名 / 未登记文案名互含兜底在外面）。"""
     def accept(name, _level, _lines=None):
@@ -2186,6 +2520,8 @@ def _choice_matchers(offers):
     matchers = [(label, accept(name, level, lines)), ...]：
     - 等级类别文案（「11~14级装备」）：按提示框【等级】行区间判定——装备
       类别无法逐件登记图标/名称模板（用户 2026-11-28）；
+    - 属性类别文案（「属性13的炼妖石」/「9-12属性的炼妖石」）：提示框
+      抗性行或打造款名称前缀落在要求区间（用户 2026-11-30）；
     - 天书残卷：按提示名卷号（与图标路径同规则）；
     - 任务类名别名（「超级变身卡」）：提示框任意行命中正则（「稀有xx
       变身卡」/「稀有xx属性卡」，2026-11-29 用户口径）；
@@ -2201,6 +2537,12 @@ def _choice_matchers(offers):
         level = parse_required_level_item(offer.name)
         if level is not None:
             matchers.append((offer.label(), _level_matcher(level[0], level[1])))
+            all_registered = False
+            continue
+        spec = _attr_category_spec(offer.name)
+        if spec is not None:
+            _cat, low, high = spec
+            matchers.append((offer.label(), _attr_matcher(low, high)))
             all_registered = False
             continue
         ent = item_catalog.find_by_name(offer.name)
@@ -2220,6 +2562,43 @@ def _choice_matchers(offers):
     return matchers, all_registered
 
 
+def _choice_catalog_possible(offers):
+    """双选一面板逐格悬停前的名称级排除判定（用户 2026-11-30）。
+
+    返回 possible(name) -> bool 或 None（不做排除）：
+    - 已登记物品名仍可能满足任一候选时 True（必须悬停读提示框确认），
+      明确不可能时 False（跳过悬停，如「海蓝石」不可能是稀有变身卡）；
+    - 等级类别候选（「11~14级装备」）任何装备都可能达标 → None 不排除；
+    - 属性类别候选（「属性13的炼妖石」）任何同类物品都可能达标 → None
+      不排除（否则会把真正可交的炼妖石格按名称排除掉）；
+    - 类名别名候选按 items.alias_catalog_possible（名称须含「变身卡/
+      属性卡」等标记）；具体物品名候选要求名称同族（names_related）。
+    """
+    alias_names, name_needs = [], []
+    for offer in offers or ():
+        if parse_required_level_item(offer.name) is not None:
+            return None
+        if _attr_category_spec(offer.name) is not None:
+            return None
+        ent = item_catalog.find_by_name(offer.name)
+        if ent is None:
+            if item_catalog.alias_hover_pattern(offer.name) is not None:
+                alias_names.append(offer.name)
+            else:
+                name_needs.append(offer.name)
+        else:
+            name_needs.append(ent.name)
+    if not alias_names and not name_needs:
+        return None
+
+    def possible(name):
+        if any(item_catalog.alias_catalog_possible(a, name)
+               for a in alias_names):
+            return True
+        return any(give_flow.names_related(n, name) for n in name_needs)
+    return possible
+
+
 def _choice_craft_key(offers, target):
     """缺物时可庭院打造的候选 → (状态键, 打造名)；无 → (None, "")。
 
@@ -2237,6 +2616,13 @@ def _choice_craft_key(offers, target):
         ent = item_catalog.find_craftable(offer.name)
         if ent is not None:
             return ("item", ent.key, norm_text(target)), offer.name
+        # 类别型属性候选（「属性13的炼妖石」）：类别下条目可打造，缺物时
+        # 同样去庭院打造（用户 2026-11-30）
+        spec = _craftable_attr_category(offer.name)
+        if spec is not None:
+            cat, low, high = spec
+            return (("attr", cat, low, high, norm_text(target)),
+                    offer.name)
     return None, ""
 
 
@@ -2300,9 +2686,8 @@ def _choice_give_tick(win, items, img_np):
     target = parse_give_target_from_items(items)
     npc = give_flow.read_give_npc(
         win, region=give_flow.GIVE_CHOICE_NPC_REGION)
-    if not give_flow.npc_names_match(target, npc):
-        log(f"{TAG}给与面板 NPC 不匹配：任务目标「{target}」/ 面板「{npc}」，"
-            f"暂不给与", "WARN")
+    npc_ok, target = _give_npc_guard(win, target, npc)
+    if not npc_ok:
         return True
     key = norm_text(target) or "choice"
     if _give_spec_suspect(text):
@@ -2332,7 +2717,9 @@ def _choice_give_tick(win, items, img_np):
             _choice_give_log(key, False, "双选一给与", f" → {info}")
             return True
         log(f"{TAG}双选一给与图标路径未命中：{info}，改逐格悬停复核", "INFO")
-    status, info = give_flow.pick_choice_by_grid(win, matchers, prefix=TAG)
+    status, info = give_flow.pick_choice_by_grid(
+        win, matchers, prefix=TAG,
+        catalog_possible=_choice_catalog_possible(offers))
     if status == "given":
         _choice_give_log(key, True, "双选一给与（逐格悬停）", f" → {info}")
         return True
@@ -2387,9 +2774,8 @@ def _extra_dialog_handler(win, items, img_np):
     phrase = parse_required_item(text)
     target = parse_give_target_from_items(items)
     npc = give_flow.read_give_npc(win)
-    if not give_flow.npc_names_match(target, npc):
-        log(f"{TAG}给与面板 NPC 不匹配：任务目标「{target}」/ 面板「{npc}」，"
-            f"暂不给与", "WARN")
+    npc_ok, target = _give_npc_guard(win, target, npc)
+    if not npc_ok:
         return True
     if _give_spec_suspect(text):
         # 等级/属性区间丢分隔符（「9-12属性」→「912属性」）：按错区间会
@@ -2406,18 +2792,29 @@ def _extra_dialog_handler(win, items, img_np):
     named_attr_item = False
     if attr_range:
         attr_lo, attr_hi, attr_category = attr_range
-        candidates = item_catalog.find_by_category_range(
-            attr_category, attr_lo, attr_hi)
+        # 类别下全部已登记物品都是候选：登记表 attr_value 只是采集样本
+        # 的属性，同一物品实例可能是 +8/+9/+10/+13；属性由悬停提示框
+        # 复核（用户 2026-11-30：所有类别为炼妖石的都是候选）
+        candidates = item_catalog.find_by_category(attr_category)
     elif attr_category:
         attr_lo = attr_hi = attr_value
-        candidates = item_catalog.find_by_category(attr_category, attr_value)
+        # 同上：不按登记样本属性过滤候选（「属性13的炼妖石」下任意
+        # 炼妖石都可能达标，含聚灵台打造的「属性13的xxx」）
+        candidates = item_catalog.find_by_category(attr_category)
         if not candidates:
             # 「属性13的云罗帐」：属性后的词不是类别而是具体物品名。任务
             # 接受两种形态（用户 2026-11-28 实机确认）：庭院聚灵台打造的
             # 任务道具（名称自带「属性13的」前缀、图标无角标、提示框无
             # 抗性行）或普通同名炼妖石抗性行达标（+13 符合属性13 的要求）。
             # 候选取全部同名条目，给与时按悬停名称/属性行复核
-            # （named_attr_item）
+            # （named_attr_item）。追踪 OCR 掉字（「武袍」→「武帝袍」）
+            # 时按目录近似恢复，否则候选为空、掉进全格悬停真道具给不出
+            # （2026-11-30 实机）。
+            resolved = _resolve_attr_item_name(attr_category)
+            if resolved != attr_category:
+                log(f"{TAG}任务物品名「{attr_category}」按物品目录近似匹配"
+                    f"「{resolved}」", "INFO")
+                attr_category = resolved
             candidates = item_catalog.find_all_by_name(attr_category)
             named_attr_item = bool(candidates)
     elif level_range:
@@ -2436,17 +2833,25 @@ def _extra_dialog_handler(win, items, img_np):
         pairs = [(c.icon, c.name) for c in candidates]
         names = "、".join(c.name for c in candidates)
         if level_range:
+            # family=宝宝装备：同帧认出类别之外的已登记物品（海蓝石等）
+            # 直接跳过悬停（2026-11-30 实机，候选模板弱命中白耗悬停）
             ok, info = give_flow.pick_and_give_level(
-                win, pairs, attr_lo, attr_hi, prefix=TAG)
+                win, pairs, attr_lo, attr_hi, prefix=TAG,
+                family=level_category)
             log(f"{TAG}给与面板：等级类别「{level_category}」{req}级 候选 "
                 f"{names} → {info}", "SYS" if ok else "WARN")
         else:
             # 属性+具体物品名（「属性13的云罗帐」）接受两种形态：庭院打造
             # 任务道具（名称自带「属性N的」前缀、无抗性行）或普通同名
             # 炼妖石抗性行达标（+13 符合属性13 的要求，用户 2026-11-28）
+            # family=类别（炼妖石）：同帧认出类别之外的已登记物品
+            # （修罗玉/夜叉石/海蓝石等）直接跳过悬停（2026-11-30 实机：
+            # 蓝田玉裁角标模板弱命中夜叉石/修罗玉格白耗）；具名候选
+            # （属性13的云罗帐）候选族是名称而非类别，不做目录排除
             ok, info = give_flow.pick_and_give_attr(
                 win, pairs, attr_lo, attr_hi, prefix=TAG,
-                named_attr_item=named_attr_item)
+                named_attr_item=named_attr_item,
+                family="" if named_attr_item else attr_category)
             kind = "物品" if named_attr_item else "类别"
             log(f"{TAG}给与面板：{kind}「{attr_category}」属性{req} 候选 "
                 f"{names} → {info}", "SYS" if ok else "WARN")
@@ -2485,10 +2890,15 @@ def _extra_dialog_handler(win, items, img_np):
         else:  # alias：任务文案类名别名（「超级变身卡」），按提示框正则
             pattern = item_catalog.alias_hover_pattern(name)
             accept = lambda n, p=pattern: p.search(n or "") is not None
+            # 已登记物品名明确不是同类卡（「海蓝石」）跳过悬停；
+            # 「五叶属性卡」等名称仍可能的照常悬停（用户 2026-11-30）
+            possible = lambda n, nm=name: \
+                item_catalog.alias_catalog_possible(nm, n)
             detail = (f"任务类名「{name}」（悬停提示匹配 "
                       f"{pattern.pattern}，全格悬停兜底）")
             ok, info = give_flow.pick_and_give_any(
-                win, accept=accept, keyword=pattern, prefix=TAG)
+                win, accept=accept, keyword=pattern, prefix=TAG,
+                catalog_possible=possible)
         log(f"{TAG}给与面板：{detail} → {info}", "SYS" if ok else "WARN")
         if ok:
             return True

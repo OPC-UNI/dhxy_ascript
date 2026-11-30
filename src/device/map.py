@@ -538,23 +538,37 @@ def best_match_in(img, icon):
 # np.array+BGR 转换（实测 ~7ms）并重新解码模板（~0.3ms）。本接口：
 # 1) 模板灰度缓存（mtime 失效）2) 帧一次灰度转换 3) 可选 ROI 限定
 # （TM_CCOEFF_NORMED 分数在裁剪区内与全图严格一致，无需重标定阈值）。
-_TEMPLATE_CACHE = {}  # icon -> (mtime_ns, 灰度模板数组)
+_TEMPLATE_CACHE = {}  # (icon, crop) -> (mtime_ns, 灰度模板数组)
 
 
-def _load_template(icon):
-    """加载模板灰度数组（磁盘解码一次后缓存，按 mtime 失效）。失败返回 None。"""
+def _load_template(icon, crop=None):
+    """加载模板灰度数组（磁盘解码一次后缓存，按 mtime 失效）。失败返回 None。
+
+    crop=(x0, y0, x1, y1)：可选模板裁剪（模板自身坐标）——整格截图模板
+    （背包物品 48x48 带数量/属性角标）去角标后只匹配中心图标区，角标
+    数字变化不影响分数。越界自动收敛，裁剪后不足 4px 返回 None。
+    """
     path = Path(R.img(icon))
     try:
         mtime = path.stat().st_mtime_ns
     except OSError:
         return None
-    cached = _TEMPLATE_CACHE.get(icon)
+    key = (icon, crop)
+    cached = _TEMPLATE_CACHE.get(key)
     if cached is not None and cached[0] == mtime:
         return cached[1]
     tpl = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
     if tpl is None:
         return None
-    _TEMPLATE_CACHE[icon] = (mtime, tpl)
+    if crop is not None:
+        x0, y0, x1, y1 = (int(v) for v in crop)
+        h, w = tpl.shape[:2]
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(w, x1), min(h, y1)
+        if x1 - x0 < 4 or y1 - y0 < 4:
+            return None
+        tpl = tpl[y0:y1, x0:x1]
+    _TEMPLATE_CACHE[key] = (mtime, tpl)
     return tpl
 
 
@@ -652,13 +666,17 @@ def best_match_multi_np(img_np, icons, region=None):
     return result
 
 
-def match_frame_all(img_np, icon, threshold=0.8, region=None):
+def match_frame_all(img_np, icon, threshold=0.8, region=None, crop=None):
     """在 BGR numpy 帧上取模板全部匹配中心，返回 [(score, x, y), ...]
     按分数降序。多实例场景用（如白龙马任务按钮同屏多处相似图案，
     逐一尝试点击）。同一实例邻域（模板尺寸范围）内取最高分点，
     抑制近重复坐标。无匹配返回空列表。
+
+    crop=(x0, y0, x1, y1)：可选模板裁剪（见 _load_template），返回坐标
+    是裁剪后模板的匹配中心（相对整模板中心有小幅偏移，邻近判定按
+    12px 容差足够）。
     """
-    tpl = _load_template(icon)
+    tpl = _load_template(icon, crop)
     if tpl is None:
         return []
     search = img_np

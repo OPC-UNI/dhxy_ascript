@@ -34,9 +34,22 @@ SHEYAOXIANG_ICON = item_catalog.icon("sheyaoxiang")
 SHEYAOXIANG_THRESHOLD = item_catalog.item("sheyaoxiang").threshold
 # 背包储物格切换按钮模板（res/img/box_one_close.png，26x27）
 BOX_ONE_CLOSE_ICON = "box_one_close.png"
-# 储物格切换的纵向偏移：以 box_one_close 为基准向下 35px 递增，
-# 共 4 个储物格（再往下第 5 个位置已经是任务栏）
-SLOT_OFFSETS = [0, 35, 70, 105]
+# 储物格切换的纵向偏移：以 box_one_close 为基准向下 35px 递增。
+# 最多 5 个储物格（壹～伍，与给与面板同一列）；部分角色只解锁 4 个——
+# 此时第 5 个位置（+140）是任务储物格按钮，不是伍格（box_task 模板在
+# 该位置 1.00 命中，2026-11-30 实机标定）。切格前用 storage_slot_offsets
+# 按任务格按钮位置判定实际格数，绝不把任务格按钮当伍格盲点点击。
+# 4 格偏移的旧行为会漏掉伍格（2026-11-30：属性13炼妖石/五倍武帝袍
+# 都可能在伍格）。
+SLOT_OFFSETS = [0, 35, 70, 105, 140]
+# 任务储物格按钮相对 box_one_close 的纵向搜索带（4 格角色在 +140，
+# 5 格角色在 +175；条带同时覆盖两者，按命中位置区分格数）
+TASK_BOX_SLOT_BAND = (100, 210)
+TASK_BOX_SLOT_SPLIT = 150     # 任务格按钮命中位置 > 此偏移 → 5 个储物格
+# 悬停读提示框后把光标停到面板外（清提示框）。give_flow.park_cursor
+# 复用同一点（背包/给与面板搜索区右缘外）。
+SCAN_PARK_POINT = (1050, 620)
+TOOLTIP_HIDE_WAIT = 0.25
 
 # ---- 任务储物格（任务道具专用格，与普通储物格切换不同）----
 # 各任务模块共用：打开背包 → 打开任务储物格 → 在格内找任务道具。
@@ -221,6 +234,60 @@ def find_box_one_close(win):
     return _match_template(win, BOX_ONE_CLOSE_ICON)
 
 
+def park_cursor(win):
+    """把光标停到面板外空白处并等提示框消失。
+
+    悬停读提示框（find_item_with_slots 的 accept 复核等）后必须调用：
+    提示框会盖住储物格切换列——box_one_close 匹配分从 0.825 掉到
+    0.65（2026-11-30 实机，提示框盖住壹～肆），定位直接失败、切格
+    放弃。静默模式投递消息，非静默模式移动物理鼠标；失败静默忽略
+    （清提示框不是关键动作，不得阻断主流程）。
+    """
+    try:
+        if app_utils.silent_mode_on():
+            from . import silent_click
+            silent_click.send_silent_move(win, *SCAN_PARK_POINT)
+        else:
+            rect = getattr(win, "rect", None)
+            left = int(getattr(rect, "left", 0) or 0)
+            top = int(getattr(rect, "top", 0) or 0)
+            app_utils.human_move(left + SCAN_PARK_POINT[0],
+                                 top + SCAN_PARK_POINT[1])
+    except Exception:  # noqa: BLE001 —— 清提示框失败不阻断主流程
+        pass
+    time.sleep(TOOLTIP_HIDE_WAIT)
+
+
+def storage_slot_offsets(win, base=None):
+    """当前角色可用的储物格切换偏移（4 格或 5 格，见 SLOT_OFFSETS）。
+
+    判据是任务储物格按钮的位置：5 格角色它在伍格下方（相对
+    box_one_close 约 +175），4 格角色它占第 5 位（约 +140）——命中
+    位置超过 TASK_BOX_SLOT_SPLIT 即 5 格。base 为 box_one_close 匹配
+    结果；模板未命中/截帧失败按 4 格保守处理（旧行为，绝不把任务格
+    按钮当伍格盲点点击）。调用前必须清掉悬停提示框（提示框盖住储物
+    格列会让任务格模板匹配不到，退化成 4 格）。
+    """
+    if base is None:
+        return list(SLOT_OFFSETS[:4])
+    img = win.capture(force_activate=False)
+    if img is None:
+        return list(SLOT_OFFSETS[:4])
+    bgr = game_map.bgr_frame(img)
+    y0, y1 = TASK_BOX_SLOT_BAND
+    region = (base.x - 45, base.y + y0, base.x + 45, base.y + y1)
+    for icon in (BOX_TASK_ICON, BOX_TASK_SELECTED_ICON):
+        size = game_map.template_size(icon)
+        if size is None or size[0] > region[2] - region[0] \
+                or size[1] > region[3] - region[1]:
+            continue
+        score, pt = game_map.best_match_np(bgr, icon, region=region)
+        if score >= TASK_BOX_THRESHOLD:
+            return (list(SLOT_OFFSETS) if pt[1] - base.y > TASK_BOX_SLOT_SPLIT
+                    else list(SLOT_OFFSETS[:4]))
+    return list(SLOT_OFFSETS[:4])
+
+
 def open_task_box(win, prefix=""):
     """打开背包并确保任务储物格已打开。返回 (是否成功, 描述)。
 
@@ -296,8 +363,9 @@ def find_item_with_slots(win, icon_name, label, threshold=0.8, accept=None):
        等待 0.5s 复检一次——背包刚打开时物品图标可能尚未渲染完
        （实测摄妖香在储物格 4 上首检漏检，遍历一圈回来才 0.84 命中）
     3. 仍未命中：点击 box_one_close（储物格切换），以 35px 为步长向下
-       点击，最多 4 个储物格；每次操作前等待 100ms，并复检带储物格列
-       的面板（背包或给与面板，见 slot_panel_on_frame）仍在前台
+       点击，覆盖该角色的全部储物格（4 格或 5 格，见 storage_slot_offsets；
+       给与面板同一列最多 5 格）；每次操作前等待 100ms，并复检带储物格
+       列的面板（背包或给与面板，见 slot_panel_on_frame）仍在前台
     返回 (MatchResult 或 None, 过程描述)。
     """
     def _pick(items):
@@ -310,6 +378,10 @@ def find_item_with_slots(win, icon_name, label, threshold=0.8, accept=None):
     hit = _pick(find_item_in_bag(win, icon_name, threshold=threshold))
     if hit is not None:
         return hit, "直接检测到"
+    if accept is not None:
+        # 属性复核悬停留下的提示框会盖住储物格切换列/面板锚点，
+        # 定位 box_one_close 前先清掉（见 park_cursor）
+        park_cursor(win)
 
     # 诊断：低阈值再查，看当前储物格上是否只是匹配度不足（日志可见，便于排查）
     # 并记下最优匹配位置——区分「图标在真实位置但渲染分数低」与
@@ -328,8 +400,9 @@ def find_item_with_slots(win, icon_name, label, threshold=0.8, accept=None):
     base = find_box_one_close(win)
     if base is None:
         return None, "未找到 box_one_close 储物格按钮"
+    offsets = storage_slot_offsets(win, base)
 
-    for i, offset in enumerate(SLOT_OFFSETS):
+    for i, offset in enumerate(offsets):
         time.sleep(0.1)  # 每次操作前等待（识别物品的耗时不计入等待）
         # 点击前复检带储物格列的面板仍在前台（背包或给与面板）：切格
         # 期间可能有别的窗口（地图/面板）被另一线程打开并盖住面板，此
@@ -347,7 +420,7 @@ def find_item_with_slots(win, icon_name, label, threshold=0.8, accept=None):
         hit = _pick(find_item_in_bag(win, icon_name, threshold=threshold))
         if hit is not None:
             return hit, f"切换储物格 {i + 1} 后检测到"
-    return None, f"切换 {len(SLOT_OFFSETS)} 个储物格后仍未检测到{label}"
+    return None, f"切换 {len(offsets)} 个储物格后仍未检测到{label}"
 
 
 def find_sheyaoxiang_with_slots(win):

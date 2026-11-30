@@ -35,8 +35,12 @@
   点一下浮现后同位置检出 1 块（面积 138），点两下后 0；
 - 顶部/底部 OCR：顶部「第 1 次灰尘 剩余 36 秒」置信度 0.90~0.93，
   底部两段提示 0.99~1.00（区域见下方常量）；
-- 两下点击间隔按用户机制 0.2s；不同坐标间隔 0.25s；点后 0.35s 复检
-  残留（浮现态仍检出则补点一次，最多补 2 次，防两下中有一下被吞）。
+- 两下点击间隔按用户机制 0.2s；不同坐标间隔 0.25s。2026-11-30 用户
+  反馈「点得太慢」提速：两击走 rapid_click_burst（每击 ~50ms，含间隔
+  一对 ~0.3s，替代逐击 human_click 一对 ~0.52s），每点只截一帧（下一
+  对点击前的锚点复核帧顺带回查上一对的残留），整批点完 ≥1s 统一复检，
+  确认残留才单点补擦（最多 2 次，防两下中有一下被吞）。估算 ~1.2s/点
+  → ~0.6s/点（原实现点后 0.35s 等待 + 二次截帧是主要开销）。
 
 import 期零副作用；面板内交互全部阻塞在 play() 内，任务侧只做「面板
 在场即调用」（见 tasks/sanbaihuan.py `_wait_handler`）。
@@ -51,7 +55,7 @@ from ascript.windows.hardware.keyboard import Keyboard
 
 from ..core import app_utils
 from ..core import debug_overlay
-from ..core.app_utils import human_click, log
+from ..core.app_utils import human_click, log, rapid_click_burst
 from ..device import map as game_map
 from ..device.map import bgr_frame as _bgr_frame
 
@@ -119,11 +123,12 @@ GAME_TIMEOUT = 120.0          # 总超时（防卡死；一局倒计时实测 36
 START_RETRY = 3               # 「开始」按钮最多点击次数
 START_RETRY_GAP = 1.0         # 「开始」重试间隔
 PAIR_GAP = 0.20               # 同一坐标两下点击间隔（用户机制）
+PAIR_PRESS = 0.02             # 成对点击每击按压时长（游戏 10ms 即注册，20ms 保守折中）
 DOT_GAP = 0.25                # 不同坐标之间点击间隔
-PURIFY_WAIT = 0.35            # 第二下后等待并复检残留（实测 0.4s 已清）
-RETRY_CONFIRM = 0.15          # 补点前二次复检间隔（防消散动画残影误补点）
-RETRY_WAIT = 0.20             # 补点前等待
-RETRY_MAX = 2                 # 浮现态残留的最多补点次数
+PURIFY_WAIT = 0.35            # 最后一对后等待并复检残留（实测 0.4s 已清）
+RETRY_CONFIRM = 0.15          # 补擦前二次复检间隔（防消散动画残影误补点）
+RETRY_WAIT = 0.20             # 补擦前等待
+RETRY_MAX = 2                 # 浮现态残留的最多补擦次数
 VERIFY_HALF = 28              # 残留复检 ROI 半宽（像素）
 VERIFY_MATCH_PX = 16          # 残留黑块质心与目标点最大偏差
 VERIFY_MIN_AREA = 50          # 残留黑块面积下限（实测浮现态 138）
@@ -377,85 +382,141 @@ def _dot_present(bgr, x, y):
 
 
 def _ts(t):
-    """时间戳日志格式（时:分:秒.毫秒）。"""
+    """时间戳日志格式（时:分:秒.毫秒）；0 表示未发生（点击投递失败等）。"""
+    if not t:
+        return "—"
     return time.strftime("%H:%M:%S", time.localtime(t)) \
         + f".{int((t % 1.0) * 1000):03d}"
 
 
-def _purify_dot(win, x, y, profile, prefix):
-    """单个黑点「点两下」：第一下浮现 → 0.2s 第二下擦净 → 复检残留。
+def _capture_bgr(win):
+    """截一帧并转 BGR（点击前锚点复核/残留复检用）；失败返回 None。"""
+    img = win.capture(force_activate=False)
+    return None if img is None else _bgr_frame(img)
 
-    用户 2026-11-11（沙海迷踪）/ 2026-11-28（本面板）机制：两下之间
-    不做截图/识别，保证 0.2s 间隔。第二下后等 PURIFY_WAIT 截帧复检：
-    浮现态残留（两下中有一下被吞）则 200ms 后补点一次，最多 RETRY_MAX
-    次；残留判断用目标点邻域深色连通域（浮现态实测仍检出 138px 斑块）。
-    点击前复核面板仍在场，防倒计时结束/面板关闭后坐标点击落到世界。
+
+def _click_dot(win, x, y, times, prefix, profile):
+    """同一点投递点击：times=2 为浮现+擦净两击（间隔 PAIR_GAP），
+    times=1 为残留补擦。
+
+    单击走 rapid_click_burst（~25ms：一次定位 + 20ms 按压，静默通道无
+    human_click 的 3×50ms 消息填充——原实现逐击实测 ~160ms）。两击
+    分两次调用并在间隔处停在 PAIR_GAP：rapid_click_burst 的 interval
+    在最后一击后也会睡眠，成对使用会白等一个间隔（~200ms/点）。
+    投递失败（静默通道窗口解析失败）记 WARN 并返回 False。
     """
-    rec = {"x": x, "y": y, "t1": 0.0, "t2": 0.0, "retry": 0.0,
-           "cleared": None}
-    time.sleep(DOT_GAP)
-    img = win.capture(force_activate=False)
-    if img is None or not is_ready(_bgr_frame(img), profile):
-        return None  # 面板已关闭：不再点击
-    human_click(win, x, y)
-    rec["t1"] = time.time()
-    time.sleep(PAIR_GAP)
-    human_click(win, x, y)
-    rec["t2"] = time.time()
-    time.sleep(PURIFY_WAIT)
-    img = win.capture(force_activate=False)
-    if img is not None:
-        bgr = _bgr_frame(img)
-        rec["cleared"] = not _dot_present(bgr, x, y)
-        panel_ok = is_ready(bgr, profile)
-    else:
-        panel_ok = True  # 帧不可用按未知处理：不补点
-    tries = 0
-    while rec["cleared"] is False and panel_ok and tries < RETRY_MAX:
-        # 补点前二次复检（同沙海迷踪 RETRY_CONFIRM 教训）：消散动画残影
-        # 会让 0.35s 复检误判残留，再点一下反而把已擦净的灰尘重新点出来
-        time.sleep(RETRY_CONFIRM)
-        img = win.capture(force_activate=False)
-        if img is None:
+    ok = True
+    for i in range(max(1, int(times))):
+        if i:
+            time.sleep(PAIR_GAP)
+        if rapid_click_burst(win, x, y, times=1,
+                             press=PAIR_PRESS) is None:
+            ok = False
             break
-        bgr = _bgr_frame(img)
+    if not ok:
+        log(f"[{prefix}] {profile.phase_name}：静默点击投递失败 "
+            f"@({x},{y})", "WARN")
+    return ok
+
+
+def _retry_dot(win, rec, profile, prefix):
+    """已确认残留（灰尘停在浮现态）单点补擦，最多 RETRY_MAX 次。
+
+    残留 = 两击中有一击被吞，此时再点一下即擦净。补擦前 RETRY_CONFIRM
+    后二次复检（同沙海迷踪教训）：消散动画残影误判残留时，再点一下
+    反而把已擦净的灰尘重新点出来。每次补擦后 PURIFY_WAIT 复检；面板
+    关闭/截帧失败立即停手。
+    """
+    x, y = rec["x"], rec["y"]
+    tries = 0
+    while tries < RETRY_MAX:
+        time.sleep(RETRY_CONFIRM)
+        bgr = _capture_bgr(win)
+        if bgr is None:
+            return rec
         if not _dot_present(bgr, x, y):
             rec["cleared"] = True
-            break
+            return rec
         if not is_ready(bgr, profile):
-            break
+            return rec
         time.sleep(RETRY_WAIT)
-        human_click(win, x, y)
+        if not _click_dot(win, x, y, 1, prefix, profile):
+            return rec
         rec["retry"] = time.time()
         tries += 1
+        log(f"[{prefix}] {profile.phase_name}：@({x},{y}) 补擦一次"
+            f"（第 {tries}/{RETRY_MAX} 次）", "SYS")
         time.sleep(PURIFY_WAIT)
-        img = win.capture(force_activate=False)
-        if img is None:
-            break
-        bgr = _bgr_frame(img)
+        bgr = _capture_bgr(win)
+        if bgr is None:
+            return rec
         rec["cleared"] = not _dot_present(bgr, x, y)
-        panel_ok = is_ready(bgr, profile)
+        if rec["cleared"] or not is_ready(bgr, profile):
+            return rec
     return rec
 
 
 def _purify_dots(win, dots, profile, prefix):
-    """逐点净化本轮黑点；面板中途关闭立即停止（返回已处理记录）。"""
+    """逐点净化本轮黑点：每点同一坐标两击，整批点完统一复检/补擦。
+
+    提速设计（2026-11-30 用户反馈「点得太慢」，原实现 ~1.2s/点）：
+    - 每点只截一帧：下一对点击前的面板锚点复核帧顺带回查上一对的残留
+      （距其擦净点击 ≥DOT_GAP，已过消散动画主要时段）；疑似残留只
+      记账，不打断点击节奏。
+    - 整批点完再统一复检（距各点擦净 ≥1s，动画残影已排除）确认残留
+      才单点补擦（见 _retry_dot），复检比原「0.35s + 0.15s」更充分。
+    - 两击走 rapid_click_burst（一对含间隔 ~0.3s），替代逐击 human_click
+      （一对 ~0.52s）。
+    点击前面板锚点必须用新鲜帧判定；未命中/截帧失败立即停手，绝不在
+    面板可能已关闭时继续点击（防坐标落到世界导致人物走动）。
+    """
     recs = []
+    unverified = []          # 已两击、尚未确认擦净的点（下一帧/终局复检）
     for idx, (x, y) in enumerate(dots, 1):
+        time.sleep(DOT_GAP)
+        bgr = _capture_bgr(win)
+        if bgr is None:
+            log(f"[{prefix}] {profile.phase_name}：截帧失败，停止擦拭"
+                f"（已处理 {len(recs)}/{len(dots)}）", "WARN")
+            break
+        if not is_ready(bgr, profile):
+            log(f"[{prefix}] {profile.phase_name}：面板已关闭，停止擦拭"
+                f"（已处理 {len(recs)}/{len(dots)}）", "WARN")
+            break
+        still = []
+        for rec in unverified:      # 上一对残留回查（同帧复用）
+            if _dot_present(bgr, rec["x"], rec["y"]):
+                still.append(rec)
+            else:
+                rec["cleared"] = True
+        unverified = still
         log(f"[{prefix}] {profile.phase_name}：擦拭第 {idx}/{len(dots)} "
             f"个位置 @({x},{y})", "INFO")
-        rec = _purify_dot(win, x, y, profile, prefix)
-        if rec is None:
-            log(f"[{prefix}] {profile.phase_name}：面板已关闭，"
-                f"停止擦拭（已处理 {len(recs)}/{len(dots)}）", "WARN")
+        rec = {"x": x, "y": y, "t1": time.time(), "t2": 0.0, "retry": 0.0,
+               "cleared": None}
+        if not _click_dot(win, x, y, 2, prefix, profile):
+            recs.append(rec)
             break
+        rec["t2"] = time.time()
         recs.append(rec)
+        unverified.append(rec)
+    # ---- 终局复检 + 补擦（整批点完 ≥1s，动画残影已排除）----
+    if unverified:
+        time.sleep(PURIFY_WAIT)
+        bgr = _capture_bgr(win)
+        if bgr is not None and is_ready(bgr, profile):
+            for rec in unverified:
+                rec["cleared"] = not _dot_present(bgr, rec["x"], rec["y"])
+            for rec in unverified:
+                if rec["cleared"] is False:
+                    _retry_dot(win, rec, profile, prefix)
+        # 帧不可用/面板已关闭：保持未复检，不再点击
+    for rec in recs:
         state = "已擦净" if rec["cleared"] else \
             ("仍有残留" if rec["cleared"] is False else "未复检")
-        retry = f"，补点 {_ts(rec['retry'])}" if rec["retry"] else ""
-        log(f"[{prefix}] {profile.phase_name}：@({x},{y}) 浮现点击 "
-            f"{_ts(rec['t1'])} / 擦净点击 {_ts(rec['t2'])}{retry}，"
-            f"{state}", "SYS")
+        retry = f"，补擦 {_ts(rec['retry'])}" if rec["retry"] else ""
+        log(f"[{prefix}] {profile.phase_name}：@({rec['x']},{rec['y']}) "
+            f"两击 {_ts(rec['t1'])}~{_ts(rec['t2'])}{retry}，{state}", "SYS")
     return recs
 
 

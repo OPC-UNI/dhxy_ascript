@@ -1220,11 +1220,12 @@ def _find_awang_by_ocr(win):
 
     遮挡合并行（2026-11-30，「走近后找不到阿旺」）：走近后人物/队友名
     与「阿旺」标签可能被 OCR 合并成一行（星魂归位 2026-11-24 站在石柱
-    前同款实测），规范化后 >4 字——原短行过滤会整行拒绝，表现为「先找到
-    阿旺、走过去后反而找不到」。合并行长行改取「阿旺」子矩形
-    （_name_sub_rect 按字符位置换算）且子矩形必须是亮金字：追踪面板
-    描述行与任务变化浮字（如「阿旺朝洛阳城比武场方向跑走了」）是白/绿
-    字，金像素检查拒绝，不会误点。
+    前同款实测），规范化后 >2 字（名字本身 2 字；「阿旺可乐」这类只多
+    出 2 字的短合并行同样会整行中心偏向人物名——2026-11-30 比武场实测
+    16:58:49 点 @(582,314) 偏出本体落空）。任何比名字长的行都改取
+    「阿旺」子矩形（_name_sub_rect 按字符位置换算）且子矩形必须是亮金
+    字：追踪面板描述行与任务变化浮字（如「阿旺朝洛阳城比武场方向跑走
+    了」）是白/绿字，金像素检查拒绝，不会误点。
     """
     global _awang_ocr_lines
     img = win.capture(force_activate=False)
@@ -1238,7 +1239,7 @@ def _find_awang_by_ocr(win):
         norm = norm_text(txt)
         if score < AWANG_NAME_SCORE or "阿旺" not in norm:
             continue
-        if len(norm) <= 4:
+        if len(norm) <= 2:
             sub = tuple(rect)
         else:
             idx = txt.find("阿旺")
@@ -1382,35 +1383,41 @@ def _awang_self_click_point(win, walked_right):
     return x, AWANG_SELF_ANCHOR_Y - AWANG_CLICK_OFFSET
 
 
-def _awang_click_took_effect(win):
-    """判定屏幕中间区「直接点交互点」是否生效；False 才改走近重试。
+def _awang_click_result(win):
+    """判定屏幕中间区「直接点交互点」的结果：dialog / moved / none。
 
     2026-11-27 比武场实测：阿旺在屏幕 x 中间区（±180px）内但实际站在
     台阶上、离人物远，直接点 NPC 没有任何响应——人物不走、对话框不出
     （点 NPC 的屏幕像素可能落在 NPC 身后不可达的地砖/建筑上），任务每
     15s 重试空转。屏幕 x 位置不能代表实际距离，须用点击后的直接信号
-    判定生效（任一即 True）：
+    判定：
 
-    1. 标准对话框模板命中（阿旺对话实测点击后 ~1s 弹出、分数 0.989）；
-    2. 人物起步：间隔 1s 两次地图位置读数不同（点击远处 NPC 先走过去）。
-    两次位置都识别失败按生效处理（不确定时不改道——对话框已打开时
-    走近点击可能落到选项上）。
+    1. 标准对话框模板命中（阿旺对话实测点击后 ~1s 弹出、分数 0.989）→
+       dialog（真点到）；
+    2. 间隔 1s 两次地图位置读数不同 → moved：点击落在阿旺脚下的地砖，
+       人物只会起步走过去，**走到位不会自动弹对话**（2026-11-30 比武场
+       寻童归家实测，16:57~17:00 日志每轮导航→点击→走开空转的根因），
+       须等走完重新定位再点一次；旧实现把「起步」当生效，任务永远停在
+       本步；
+    3. 两次位置都识别失败 → dialog（不确定时不改道——对话框已打开时
+       走近点击可能落到选项上）；
+    4. 否则 none（人物未起步、无对话）。
 
-    只用于直接点击的生效校验，不参与走近两段点击链路。
+    只用于直接点击的结果判定，不参与走近两段点击链路。
     """
     time.sleep(AWANG_DIRECT_VERIFY_DELAY)
     img = win.capture(force_activate=False)
     if img is not None and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
-        return True
+        return "dialog"
     pos = game_map.read_map_position(win, img=img)
     time.sleep(AWANG_DIRECT_VERIFY_POLL)
     img2 = win.capture(force_activate=False)
     if img2 is not None and dialog_frame_score(img2) >= DIALOG_FRAME_THRESHOLD:
-        return True
+        return "dialog"
     pos2 = game_map.read_map_position(win, img=img2)
     if pos is None or pos2 is None:
-        return True
-    return pos != pos2
+        return "dialog"
+    return "moved" if pos != pos2 else "none"
 
 
 def _check_awang(win):
@@ -1428,9 +1435,11 @@ def _check_awang(win):
     按相机锚点换算固定交互点兜底点击（_awang_self_click_point，星魂归位
     2026-11-24 遮挡兜底同思路），不再直接判失败。
     屏幕 x 中间区不等于实际距离够近（2026-11-27 比武场实测：阿旺在台阶
-    上、离人物远，直接点 NPC 无任何响应）——直接点击后须经
-    _awang_click_took_effect 校验生效（对话框弹出/人物起步），无响应改
-    走近后重点。返回 (是否成功, 描述)。
+    上、离人物远，直接点 NPC 无任何响应）——直接点击后经
+    _awang_click_result 判定：对话框弹出=真点到；无响应=改走近重点；
+    人物起步（点击落到阿旺脚下地砖）=只是走过去、走到位不会自动弹对话
+    （2026-11-30 比武场寻童归家实测），等走完重新定位后按走近两段链路
+    再点一次。返回 (是否成功, 描述)。
     """
 
     def _locate():
@@ -1464,27 +1473,56 @@ def _check_awang(win):
     if pt is None:
         return False, ("未找到阿旺（模板与 OCR 名字均未命中，Alt+C 后重试仍失败）"
                        f"；世界区 OCR 行 {_awang_ocr_lines[:6] or '(无)'}")
+    side = None
     if ap is None:
         # 阿旺在屏幕中间 ±180px 内：距离已够近，无需走近，直接点交互点
         human_click(win, pt[0], pt[1])
         log(f"[客栈] 阿旺在屏幕中间区域，直接点击 @({pt[0]},{pt[1]})", "SYS")
-        if _awang_click_took_effect(win):
+        state = _awang_click_result(win)
+        if state == "dialog":
             return True, "已点击阿旺"
-        # 点击无响应：屏幕 x 中间区不等于实际距离够近（2026-11-27 比武场
-        # 实测：阿旺在台阶上、离人物远，点 NPC 人物不走也无对话，任务
-        # 每 15s 重试空转）——按屏幕中间一侧走近后再点交互点。
+        if state == "moved":
+            # 点击落在阿旺脚下的地砖（不是 NPC 本体）：人物只会起步走
+            # 过去，走到位不会自动弹对话（2026-11-30 比武场寻童归家
+            # 实测；旧实现把「起步」当生效，任务每 15s 导航→点击→走开
+            # 空转）。等这次寻路走完，再按走近两段链路重新定位、侧移、
+            # 重点——实机走近后点交互点对话框 0.989。
+            log("[客栈] 点击后人物起步（未弹对话），等走完后走近重点", "SYS")
+            _wait_awang_arrival(win)
+        else:
+            # 点击无响应：屏幕 x 中间区不等于实际距离够近（2026-11-27
+            # 比武场实测：阿旺在台阶上、离人物远，点 NPC 人物不走也无
+            # 对话，任务每 15s 重试空转）——按屏幕中间一侧走近后再点。
+            log("[客栈] 直接点击阿旺无响应（人物未起步、无对话），改走近后重点",
+                "WARN")
         img = win.capture(force_activate=False)  # 晚到对话框兜底：有对话不走近
         if img is not None and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
             return True, "已点击阿旺"
         cx = win.rect.width // 2
-        ap = ((pt[0] + AWANG_APPROACH_OFFSET, pt[1]) if pt[0] < cx
-              else (pt[0] - AWANG_APPROACH_OFFSET, pt[1]))
-        log("[客栈] 直接点击阿旺无响应（人物未起步、无对话），改走近后重点",
-            "WARN")
+        if state == "moved":
+            # 相机已随人物走位移动，首次定位坐标已过期——重新定位；
+            # 此刻即使仍在屏幕中间区也强制走两段（直接点地面只会再走一次）
+            new_pt, _ = _locate()
+            if new_pt is not None:
+                pt = new_pt
+                ap = ((pt[0] + AWANG_APPROACH_OFFSET, pt[1]) if pt[0] < cx
+                      else (pt[0] - AWANG_APPROACH_OFFSET, pt[1]))
+            else:
+                # 走到后阿旺被完全遮挡：按相机锚点取一侧步点走开再重点
+                # （与 _awang_self_click_point 的锚点兜底点对称）
+                walked_right = pt[0] < cx
+                ap = ((cx + AWANG_APPROACH_OFFSET, AWANG_SELF_ANCHOR_Y)
+                      if walked_right else
+                      (cx - AWANG_APPROACH_OFFSET, AWANG_SELF_ANCHOR_Y))
+                side = "右" if walked_right else "左"
+        else:
+            ap = ((pt[0] + AWANG_APPROACH_OFFSET, pt[1]) if pt[0] < cx
+                  else (pt[0] - AWANG_APPROACH_OFFSET, pt[1]))
     # 两段点击：先右键点阿旺左/右侧 90px 走近（右键=游戏内走位操作，
     # 2026-11-30 用户规则）；等寻路结束——相机随角色移动，阿旺屏幕位置
     # 会变，须重新定位
-    side = "右" if ap[0] > pt[0] else "左"
+    if side is None:
+        side = "右" if ap[0] > pt[0] else "左"
     human_click(win, ap[0], ap[1], button="secondary")
     log(f"[客栈] 已右键点击阿旺{side}侧 {AWANG_APPROACH_OFFSET}px 走近 @({ap[0]},{ap[1]})", "SYS")
     _wait_awang_arrival(win)

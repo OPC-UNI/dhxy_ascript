@@ -175,7 +175,7 @@ def test_play_records_dots_and_purifies(monkeypatch):
     assert state["purified"] == dots
 
 
-# ---- 两下点击 / 残留复检 ----
+# ---- 两击成对 / 延迟复检 / 补擦 ----
 
 def _dark_dot_frame(x, y):
     frame = _frame(200)
@@ -183,43 +183,51 @@ def _dark_dot_frame(x, y):
     return _pil(frame)
 
 
-def test_purify_dot_two_clicks_then_clean(monkeypatch):
-    clean = _pil(_frame(200))
-    win = _FakeWin([clean, clean])  # 点击前面板帧 + 点后已擦净帧
+def _patch_clicks(monkeypatch):
     clicks = []
-    monkeypatch.setattr(mem, "human_click",
-                        lambda w, x, y: clicks.append((x, y)))
+
+    def fake_burst(win, x, y, times=1, press=0.0, interval=0.0):
+        clicks.append((x, y))
+        return times
+
+    monkeypatch.setattr(mem, "rapid_click_burst", fake_burst)
     monkeypatch.setattr(mem, "is_ready",
                         lambda bgr, profile=mem.CHENAI: True)
     monkeypatch.setattr(mem.time, "sleep", lambda s: None)
-    rec = mem._purify_dot(win, 500, 400, mem.CHENAI, "测试")
+    return clicks
+
+
+def test_purify_dots_pair_clicks_then_verified(monkeypatch):
+    """单点两击成对（同点两击间隔 PAIR_GAP），终局复检确认擦净，无补擦。"""
+    clean = _pil(_frame(200))
+    win = _FakeWin([clean, clean])  # 点前锚点复核帧 + 终局复检帧
+    clicks = _patch_clicks(monkeypatch)
+    recs = mem._purify_dots(win, [(500, 400)], mem.CHENAI, "测试")
     assert clicks == [(500, 400), (500, 400)]
-    assert rec["cleared"] is True and rec["retry"] == 0.0
+    assert recs[0]["cleared"] is True and recs[0]["retry"] == 0.0
 
 
-def test_purify_dot_retries_when_residue(monkeypatch):
+def test_purify_dots_defers_residue_then_retries(monkeypatch):
+    """上一对残留在下一点锚点帧回查发现，整批点完复检确认后单点补擦。"""
     clean = _pil(_frame(200))
-    residue = _dark_dot_frame(500, 400)
-    # 点击前帧 → 点后残留 → 二次确认仍残留 → 补点后干净
-    win = _FakeWin([clean, residue, residue, clean])
-    clicks = []
-    monkeypatch.setattr(mem, "human_click",
-                        lambda w, x, y: clicks.append((x, y)))
-    monkeypatch.setattr(mem, "is_ready",
-                        lambda bgr, profile=mem.CHENAI: True)
-    monkeypatch.setattr(mem.time, "sleep", lambda s: None)
-    rec = mem._purify_dot(win, 500, 400, mem.CHENAI, "测试")
-    assert clicks == [(500, 400)] * 3
-    assert rec["cleared"] is True and rec["retry"] > 0
+    residue = _dark_dot_frame(400, 400)
+    # 帧序：dot1 前锚点 → dot2 前锚点（回查到 dot1 残留）→ 终局复检
+    # （仍残留）→ 补擦前二次复检（仍残留）→ 补擦后复检（已擦净）
+    win = _FakeWin([clean, residue, residue, residue, clean])
+    clicks = _patch_clicks(monkeypatch)
+    recs = mem._purify_dots(win, [(400, 400), (500, 400)],
+                            mem.CHENAI, "测试")
+    assert clicks == [(400, 400), (400, 400), (500, 400), (500, 400),
+                      (400, 400)]  # 最后一击为单点补擦
+    assert recs[0]["cleared"] is True and recs[0]["retry"] > 0
+    assert recs[1]["cleared"] is True
 
 
-def test_purify_dot_stops_when_panel_closed(monkeypatch):
+def test_purify_dots_stops_when_panel_closed(monkeypatch):
+    """面板锚点未命中：一次点击都不发出（防坐标落到世界）。"""
     win = _FakeWin([_pil(_frame(200))])
-    clicks = []
-    monkeypatch.setattr(mem, "human_click",
-                        lambda w, x, y: clicks.append((x, y)))
+    clicks = _patch_clicks(monkeypatch)
     monkeypatch.setattr(mem, "is_ready",
                         lambda bgr, profile=mem.CHENAI: False)
-    monkeypatch.setattr(mem.time, "sleep", lambda s: None)
-    assert mem._purify_dot(win, 500, 400, mem.CHENAI, "测试") is None
-    assert clicks == []
+    recs = mem._purify_dots(win, [(500, 400)], mem.CHENAI, "测试")
+    assert recs == [] and clicks == []

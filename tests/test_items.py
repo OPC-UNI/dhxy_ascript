@@ -85,6 +85,22 @@ def test_task_alias_super_transform_card_matches_rare_cards():
     assert items.alias_hover_pattern("猕猴桃") is None
 
 
+def test_alias_catalog_possible_uses_name_markers():
+    """已登记物品名是否仍可能满足类名别名（给与悬停排除，用户 2026-11-30）。
+
+    「海蓝石」名称无「变身卡/属性卡」标记 → 明确不是稀有卡，可跳过悬停；
+    「五叶属性卡」仍可能 → 必须悬停读提示框复核。未配置标记的别名不排除。
+    """
+    assert items.alias_catalog_possible("超级变身卡", "海蓝石") is False
+    assert items.alias_catalog_possible("超级变身卡", "五叶属性卡") is True
+    assert items.alias_catalog_possible("超级变身卡", "稀有·变身卡") is True
+    # 任务文案带前后缀仍按别名键判定
+    assert items.alias_catalog_possible("找一个超级变身卡", "海蓝石") is False
+    # 非别名/空值：不排除（安全兜底）
+    assert items.alias_catalog_possible("猕猴桃", "海蓝石") is True
+    assert items.alias_catalog_possible("", "海蓝石") is True
+
+
 def test_find_all_by_name_returns_every_same_name_entry():
     """「属性13的云罗帐」按同名取全部条目：同名不同属性各有图标模板。
 
@@ -95,6 +111,22 @@ def test_find_all_by_name_returns_every_same_name_entry():
         "yimengfu", "yimengfu9"}
     assert items.find_all_by_name("炼妖石") == []   # 类别名不是物品名
     assert items.find_all_by_name("") == []
+
+
+def test_find_similar_name_recovers_one_dropped_char_only():
+    """属性给与物品名掉 1 字 → 唯一登记条目；歧义不猜、类别名不命中。
+
+    2026-11-30 实机：追踪 OCR 把「属性13的武帝袍」读成「属性13的武袍」，
+    精确查名落空 → 给与掉进全格悬停，真道具给不出去。「武袍」→
+    「武帝袍」唯一恢复；「灵宝天印」同时像威/诸天印 → None（不瞎猜）。
+    """
+    assert items.find_similar_name("武袍").name == "武帝袍"
+    assert items.find_similar_name("灵宝天印") is None
+    assert items.find_similar_name("炼妖石") is None   # 类别名不是物品名
+    assert items.find_similar_name("武") is None       # 太短不猜
+    assert items.find_similar_name("武帝袍") is None   # 已精确的名字不参与
+    # 错字（等长替换）不走近似恢复：宁可走原兜底，不给错物品
+    assert items.find_similar_name("武帝跑") is None
 
 
 def test_find_by_category_gathers_any_candidates():

@@ -177,18 +177,31 @@ def test_give_panel_category_candidates_any(monkeypatch):
     monkeypatch.setattr(sb.give_flow, "read_give_npc", lambda win: "梅花仙")
     calls = {}
 
-    def _pick(win, pairs, low, high, prefix, named_attr_item=False):
+    def _pick(win, pairs, low, high, prefix, named_attr_item=False,
+              family=""):
         calls["pairs"] = pairs
         calls["range"] = (low, high)
         calls["named"] = named_attr_item
+        calls["family"] = family
         return True, "已给与「辟邪珠」"
 
     monkeypatch.setattr(sb.give_flow, "pick_and_give_attr", _pick)
     assert sb._extra_dialog_handler(object(), items, object()) is True
     assert calls["range"] == (13, 13)
     assert calls["named"] is False           # 类别型按属性行复核
-    assert calls["pairs"] == [("item_pixiezhu.png", "辟邪珠"),
-                              ("item_lieyansha.png", "烈焰砂")]
+    assert calls["family"] == "炼妖石"        # 类别传给候选悬停排除
+    # 用户 2026-11-30：所有类别为炼妖石的都是候选（含聚灵台打造的
+    # 「属性13的xxx」），不按登记样本 attr_value 过滤
+    assert calls["pairs"] == [
+        ("item_pixiezhu.png", "辟邪珠"),
+        ("item_lieyansha.png", "烈焰砂"),
+        ("item_canghaizhu.png", "沧海珠"),
+        ("item_lantianyu.png", "蓝田玉"),
+        ("item_lingxijiao.png", "灵犀角"),
+        ("item_xiaohanding.png", "霄汉鼎"),
+        ("item_yimengfu9.png", "忆梦符"),
+        ("item_yunluozhang.png", "云罗帐"),
+        ("item_wudipao.png", "武帝袍")]
 
 
 # ---- 给与类（区间型：9-12属性的炼妖石，2026-11-27 可乐可口实机）----
@@ -236,18 +249,24 @@ def test_give_panel_range_candidates_any(monkeypatch):
                         lambda win: "乌鸡国御林军")
     calls = {}
 
-    def _pick(win, pairs, low, high, prefix, named_attr_item=False):
+    def _pick(win, pairs, low, high, prefix, named_attr_item=False,
+              family=""):
         calls["pairs"] = pairs
         calls["range"] = (low, high)
         calls["named"] = named_attr_item
+        calls["family"] = family
         return True, "已给与「蓝田玉」"
 
     monkeypatch.setattr(sb.give_flow, "pick_and_give_attr", _pick)
     assert sb._extra_dialog_handler(object(), items, object()) is True
     assert calls["range"] == (9, 12)
     assert calls["named"] is False           # 区间型按属性行复核
+    assert calls["family"] == "炼妖石"        # 类别传给候选悬停排除
+    # 区间型同样取类别全部成员（+13 款实例也可能是 +9~+12，属性由悬停
+    # 复核；用户 2026-11-30）
     assert [p[1] for p in calls["pairs"]] == [
-        "沧海珠", "蓝田玉", "灵犀角", "霄汉鼎", "忆梦符", "云罗帐", "武帝袍"]
+        "辟邪珠", "烈焰砂", "沧海珠", "蓝田玉", "灵犀角", "霄汉鼎",
+        "忆梦符", "云罗帐", "武帝袍"]
 
 
 def test_give_panel_named_attr_item_requires_task_item(monkeypatch):
@@ -267,15 +286,50 @@ def test_give_panel_named_attr_item_requires_task_item(monkeypatch):
                         lambda win: "太白金星")
     calls = {}
 
-    def _pick(win, pairs, low, high, prefix, named_attr_item=False):
-        calls.update(pairs=pairs, rng=(low, high), req=named_attr_item)
+    def _pick(win, pairs, low, high, prefix, named_attr_item=False,
+              family=""):
+        calls.update(pairs=pairs, rng=(low, high), req=named_attr_item,
+                     family=family)
         return True, "已给与「属性13的云罗帐」"
 
     monkeypatch.setattr(sb.give_flow, "pick_and_give_attr", _pick)
     assert sb._extra_dialog_handler(object(), items, object()) is True
     assert calls["rng"] == (13, 13)
     assert calls["req"] is True
+    assert calls["family"] == ""   # 具名候选不做目录排除（同族模板互命中）
     assert calls["pairs"] == [("item_yunluozhang.png", "云罗帐")]
+
+
+def test_give_panel_named_attr_recovers_dropped_name(monkeypatch):
+    """追踪 OCR 掉「帝」：仍按具名属性给与找武帝袍，不落全格悬停。
+
+    2026-11-30 实机：文案「属性13的武袍」→ 类别/精确名都落空 → 掉进
+    未登记全格悬停，真道具「属性13的武帝袍」悬停到了也匹配不上关键词
+    「属性13的武袍」，给不出去。按目录近似恢复后回到具名属性给与链路。
+    """
+    text = ("急人所急江湖历练任务快去找到一个属性13的武袍(9点雅誉)，"
+            "并将其交给山鬼")
+    items = [(text, (10, 260, 300, 280), 0.99)]
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    monkeypatch.setattr(sb, "_give_text_zoom", lambda win: text)
+    monkeypatch.setattr(sb.give_flow, "give_choice_panel_in_items",
+                        lambda items: False)
+    monkeypatch.setattr(sb.give_flow, "give_panel_open", lambda img: True)
+    monkeypatch.setattr(sb.give_flow, "read_give_npc", lambda win: "山鬼")
+    calls = {}
+
+    def _pick(win, pairs, low, high, prefix, named_attr_item=False,
+              family=""):
+        calls.update(pairs=pairs, rng=(low, high), named=named_attr_item,
+                     family=family)
+        return True, "已给与「属性13的武帝袍」"
+
+    monkeypatch.setattr(sb.give_flow, "pick_and_give_attr", _pick)
+    assert sb._extra_dialog_handler(object(), items, object()) is True
+    assert calls["rng"] == (13, 13)
+    assert calls["named"] is True     # 具名属性给与：图标定位 + 名称前缀复核
+    assert calls["family"] == ""      # 具名候选不做目录排除
+    assert calls["pairs"] == [("item_wudipao.png", "武帝袍")]
 
 
 # ---- 给与类（等级类别型：1级或2级宝宝装备，2026-11-27 实机）----
@@ -298,6 +352,31 @@ def test_parse_level_item_give_text():
     assert sb.parse_required_level_item("找到一个猕猴桃(4点雅)") is None
 
 
+def test_task_text_merges_overlapping_ocr_rows():
+    """同一行被 OCR 拆成重叠两框：拼接去重，等级区间不被打成 2-11。
+
+    2026-11-30 用户实机：追踪「找到一个1级或2级宝宝装备」被读成
+    「快去找到一个1」+「1级或2级宝宝」两框（重叠 9px），直接拼接成
+    「11级或2级」→ 区间 2-11、候选清空、掉进全格悬停。
+    """
+    items = [
+        ("任务追踪", (84, 204, 167, 226), 1.0),
+        ("急人所急[江湖历练任务]", (22, 231, 189, 252), 1.0),
+        ("快去找到一个1", (22, 250, 129, 271), 1.0),
+        ("1级或2级宝宝", (120, 251, 219, 269), 1.0),
+        ("装备（4点雅誉），并将其交给", (21, 266, 223, 288), 0.97),
+        ("采星仙女", (21, 286, 86, 307), 1.0),
+    ]
+    text = sb._task_text_from_items(items)
+    assert "找到一个1级或2级宝宝装备" in text
+    assert sb.parse_required_level_item(text) == (1, 2, "宝宝装备")
+    # 不同行/不重叠的框不受影响
+    assert sb._task_text_from_items([
+        ("宝", (10, 10, 30, 30), 1.0),
+        ("宝", (40, 10, 60, 30), 1.0),
+    ]) == "宝宝"
+
+
 def test_give_panel_level_candidates_any(monkeypatch):
     """给与面板：宝宝装备按 1-2 级收集候选并交给 pick_and_give_level。"""
     text = ("急人所急江湖历练任务快去找到一个1级或2级宝宝装备(4点雅誉)，"
@@ -310,14 +389,16 @@ def test_give_panel_level_candidates_any(monkeypatch):
     monkeypatch.setattr(sb.give_flow, "read_give_npc", lambda win: "村长")
     calls = {}
 
-    def _pick(win, pairs, low, high, prefix):
+    def _pick(win, pairs, low, high, prefix, family=""):
         calls["pairs"] = pairs
         calls["range"] = (low, high)
+        calls["family"] = family
         return True, "已给与「庄子」"
 
     monkeypatch.setattr(sb.give_flow, "pick_and_give_level", _pick)
     assert sb._extra_dialog_handler(object(), items, object()) is True
     assert calls["range"] == (1, 2)
+    assert calls["family"] == "宝宝装备"   # 类别传给候选悬停排除
     # 2026-11-29 追加可乐可口背包采集的 7 件 1 级宝宝装备（用户口径：
     # 孩子的装备，等级给与环需要），候选按登记顺序逐个尝试。
     assert calls["pairs"] == [
@@ -468,16 +549,20 @@ def test_super_transform_card_alias_full_grid_hover(monkeypatch):
     monkeypatch.setattr(sb.give_flow, "read_give_npc", lambda win: "殷夫人")
     calls = {}
 
-    def _any(win, accept, keyword, prefix):
+    def _any(win, accept, keyword, prefix, catalog_possible=None):
         calls["keyword"] = keyword
         calls["rare"] = accept("稀有五行属性卡！")
         calls["title"] = accept("五叶属性卡")
+        calls["possible_stone"] = catalog_possible("海蓝石")
+        calls["possible_card"] = catalog_possible("五叶属性卡")
         return True, "已给与「稀有五行属性卡！」"
 
     monkeypatch.setattr(sb.give_flow, "pick_and_give_any", _any)
     assert sb._extra_dialog_handler(object(), ocr_items, object()) is True
     assert hasattr(calls["keyword"], "search")   # 正则关键词，不是原文
     assert calls["rare"] is True and calls["title"] is False
+    # 名称级排除：海蓝石明确不是稀有卡（不悬停），五叶属性卡仍可能
+    assert calls["possible_stone"] is False and calls["possible_card"] is True
     attempts, _vols = sb._give_plan(text, "超级变身卡", None)
     assert attempts[0][0] == "alias" and attempts[0][1] == "超级变身卡"
 
@@ -490,6 +575,27 @@ def test_choice_alias_matcher_uses_all_tooltip_lines():
     assert matcher("五叶属性卡", None, lines) is True
     assert matcher("五叶属性卡", None, ["五叶属性卡"]) is False
     assert matcher("稀有五行属性卡！", None) is True  # 无行时退回名称行
+
+
+def test_choice_catalog_possible_excludes_only_impossible_names():
+    """双选一逐格悬停前的名称级排除（用户 2026-11-30）。
+
+    已登记物品名明确不是目标（海蓝石≠稀有变身卡）→ 跳过悬停；
+    同类卡（五叶属性卡）仍可能 → 必须悬停读提示框确认。
+    """
+    possible = sb._choice_catalog_possible(
+        [sb.task_info.GiveOffer("超级变身卡", 5)])
+    assert possible("海蓝石") is False
+    assert possible("五叶属性卡") is True
+    assert possible("玄铁晶石") is False
+    # 具体物品名候选：名称不相关的不悬停，同族/同名保留
+    possible = sb._choice_catalog_possible(
+        [sb.task_info.GiveOffer("猕猴桃", 4)])
+    assert possible("海蓝石") is False
+    assert possible("猕猴桃") is True
+    # 等级类别候选：任何装备都可能达标，不做名称排除
+    assert sb._choice_catalog_possible(
+        [sb.task_info.GiveOffer("11~14级装备", 30)]) is None
 
 
 def test_unregistered_phrase_still_uses_full_grid_hover(monkeypatch):
@@ -506,7 +612,7 @@ def test_unregistered_phrase_still_uses_full_grid_hover(monkeypatch):
     monkeypatch.setattr(sb.give_flow, "read_give_npc", lambda win: "梅花仙")
     calls = {}
 
-    def _any(win, accept, keyword, prefix):
+    def _any(win, accept, keyword, prefix, **kw):
         calls["keyword"] = keyword
         calls["accept"] = accept("玄铁令")
         return True, "已给与「玄铁令」"
@@ -544,6 +650,59 @@ def test_give_text_best_uses_zoom_when_truncated(monkeypatch):
                "(3点雅誉)，并将其交给彩翼仙子")
     assert sb._give_text_best(object(), tianshu) == zoom
     assert len(calls) == 2
+
+
+def test_give_text_best_zooms_when_attr_name_dropped(monkeypatch):
+    """属性物品名掉字（武袍/武帝袍）触发 2x 重识别；精确登记名不重读。
+
+    2026-11-30 实机：文案看着完整（有点雅誉、有给与目标）但物品名
+    掉了「帝」，旧逻辑不重读，给与关键词永远匹配不上提示框
+    「属性13的武帝袍」。名称查不到精确登记 → 先 2x 校正文案。
+    """
+    dropped = ("急人所急[江湖历练任务]快去找到一个属性13的武袍(9点雅誉)，"
+               "并将其交给山鬼")
+    fixed = ("急人所急[江湖历练任务]快去找到一个属性13的武帝袍(9点雅誉)，"
+             "并将其交给山鬼")
+    calls = []
+    monkeypatch.setattr(sb, "_give_text_zoom",
+                        lambda win: (calls.append(1), fixed)[1])
+    assert sb._give_text_best(object(), dropped) == fixed
+    assert len(calls) == 1
+    # 精确登记名：文案完整，零额外 OCR
+    assert sb._give_text_best(object(), fixed) == fixed
+    assert len(calls) == 1
+
+
+def test_give_npc_guard_zoom_retry_on_truncated_target(monkeypatch):
+    """目标名与面板不匹配时先用追踪区 2x 重识别复核（2026-11-30 实机）。
+
+    追踪行尾「山妖头领」只读到误读的「山妖之」：2x 读回全名且与面板
+    一致 → 放行；2x 读不到再退 1 字容错兜底；真正不同的 NPC 仍拦截；
+    1x 已互含时不付 2x OCR。
+    """
+    calls = []
+
+    def _zoom(win):
+        calls.append(1)
+        return "山妖头领"
+
+    monkeypatch.setattr(sb, "_give_target_zoom", _zoom)
+    # 1x 截断+末字误读：2x 复核读回全名，采用复核结果
+    assert sb._give_npc_guard(
+        object(), "山妖之", "山妖头领") == (True, "山妖头领")
+    assert len(calls) == 1
+    # 1x 已互含（截断）：不付 2x OCR
+    assert sb._give_npc_guard(
+        object(), "山妖头", "山妖头领") == (True, "山妖头")
+    assert len(calls) == 1
+    # 2x 也读不到：1 字容错兜底仍放行
+    monkeypatch.setattr(sb, "_give_target_zoom", lambda win: "")
+    assert sb._give_npc_guard(
+        object(), "山妖之", "山妖头领") == (True, "山妖之")
+    # 真正不同的 NPC：2x 读不到/仍不同 → 拦截
+    monkeypatch.setattr(sb, "_give_target_zoom", lambda win: "黑熊精")
+    assert sb._give_npc_guard(
+        object(), "黑熊精", "梅花仙") == (False, "黑熊精")
 
 
 def test_give_plan_uses_canonical_name_for_ocr_alias():
@@ -810,16 +969,17 @@ def _quiz_qitems(question):
     ]
 
 
-def _patch_quiz(monkeypatch, qitems):
+def _patch_quiz(monkeypatch, qitems, green=None):
     calls = {"safe": [], "once": []}
-    option_txts = {t for t, _r, _s in qitems if t.startswith(("都尉", "青云",
-                                                              "银鞍", "扶摇"))}
+    if green is None:
+        green = {t for t, _r, _s in qitems
+                 if t.startswith(("都尉", "青云", "银鞍", "扶摇"))}
     monkeypatch.setattr(sb, "dialog_frame_score", lambda _img: 0.99)
     monkeypatch.setattr(sb.game_map, "ocr_region",
                         lambda _img, _region: (qitems, None))
     monkeypatch.setattr(sb.task_tracker, "is_green_text",
                         lambda _img, _rect: any(
-                            t in option_txts and _rect == r
+                            t in green and _rect == r
                             for t, r, _s in qitems))
     monkeypatch.setattr(sb, "click_green_option_safe",
                         lambda _w, _its, _img, text, prefix="":
@@ -839,8 +999,8 @@ def test_quiz_tick_answers_known_poem(monkeypatch):
     assert calls == {"safe": ["扶摇直上九万里"], "once": []}
 
 
-def test_quiz_tick_starts_intro_and_random_fallback(monkeypatch):
-    """开场白点开始选项；诗句未收录时随机点一个绿色选项。"""
+def test_quiz_tick_starts_intro_and_first_option_fallback(monkeypatch):
+    """开场白点开始选项；题库未收录时兜底点第一个（最上方）绿色选项。"""
     calls = _patch_quiz(monkeypatch, _quiz_qitems("甲乙丙丁戊己庚"))
     intro = [
         ("·千古一题[江湖历练任务]", [9, 230, 191, 252], 0.997),
@@ -852,11 +1012,90 @@ def test_quiz_tick_starts_intro_and_random_fallback(monkeypatch):
     assert sb._quiz_tick(None, intro, object()) is True
     assert calls["safe"] == ["这人到底靠谱不"]
 
-    monkeypatch.setattr(sb.random, "choice", lambda seq: seq[1])
+    sb._QUIZ_FALLBACK.update(text="", at=0.0)
     items = [("·千古一题[江湖历练任务]", [9, 230, 191, 252], 0.997)] \
         + _quiz_qitems("甲乙丙丁戊己庚")
     assert sb._quiz_tick(None, items, object()) is True
-    assert calls["once"] == ["青云之交不可攀"]
+    assert calls["once"] == ["都尉朝天跃马归"]  # 第一个选项，不再随机
+
+
+def test_quiz_tick_long_question_options_fallback(monkeypatch):
+    """非诗句题（好友好感度问答）问题行识别不出时仍兜底点第一个选项。
+
+    2026-11-30 用户实机：问题「你对以下哪位好友的友好度已达到5000」不在
+    题库、长度也超出诗句问题行判定，旧实现一次都不点、答题永久卡住。
+    """
+    friend = [
+        ("你对以下哪位好友的友好度已达到5000", [433, 350, 695, 366], 0.99),
+        ("清梦曜星河", [435, 371, 527, 388], 1.0),
+        ("星爵风神", [435, 388, 500, 405], 1.0),
+        ("【乾坤借速】", [433, 495, 540, 512], 0.9),
+    ]
+    green = {"清梦曜星河", "星爵风神", "【乾坤借速】"}
+    calls = _patch_quiz(monkeypatch, friend, green=green)
+    sb._QUIZ_FALLBACK.update(text="", at=0.0)
+    items = [("·千古一题[江湖历练任务]", [9, 230, 191, 252], 0.997)] + friend
+    assert sb._quiz_tick(None, items, object()) is True
+    assert calls["once"] == ["清梦曜星河"] and calls["safe"] == []
+    # 同文案 3s 内不连点（防点错后每轮询连点）
+    assert sb._quiz_tick(None, items, object()) is True
+    assert calls["once"] == ["清梦曜星河"]
+
+
+def test_quiz_ring_tolerates_misread_and_rejects_others():
+    """环判定容错：「千」被误读成「干/F」仍认千古一题；其他环不命中。"""
+    assert sb._quiz_ring(
+        [("·千古一题[江湖历练任务]", (9, 230, 191, 252), 0.99)])
+    assert sb._quiz_ring([
+        ("题[江湖历练任务]", (66, 231, 190, 252), 1.0),
+        ("F古", (31, 234, 57, 250), 0.94),
+        ("正到处找饱学之士回答他的干古谜题，前往一试吧",
+         (21, 266, 222, 289), 0.98),
+    ])
+    assert not sb._quiz_ring([
+        ("见多识广[江湖历练任务]", (9, 230, 191, 252), 0.99),
+        ("找到狮驼岭的嬷嬷并与其对话。", (9, 250, 190, 271), 0.99),
+    ])
+
+
+def test_quiz_tick_frameless_dialog_misread_ring_fallback(monkeypatch):
+    """「千」误读 + 无边框暗色对话框（模板分 0.70）：仍兜底点第一个选项。
+
+    2026-11-30 用户实机：追踪标题读成「题[江湖历练任务]」「F古」、描述
+    读成「他的干古谜题」，好友好感度题的暗色无边框框标准对话框模板分
+    仅 0.704——旧判定（「千古」+ 模板门 0.79）双重失配，答题无人点击。
+    """
+    friend = [
+        ("你对以下哪位好友的友好度已达到5000", [438, 348, 707, 366], 1.0),
+        ("清梦曜星河", [436, 367, 515, 389], 1.0),
+        ("星爵风神", [435, 381, 502, 406], 1.0),
+        ("【乾坤借速】", [440, 503, 526, 524], 1.0),
+    ]
+    green = {"清梦曜星河", "星爵风神", "【乾坤借速】"}
+    calls = _patch_quiz(monkeypatch, friend, green=green)
+    monkeypatch.setattr(sb, "dialog_frame_score", lambda _img: 0.70)
+    sb._QUIZ_FALLBACK.update(text="", at=0.0)
+    items = [
+        ("题[江湖历练任务]", [66, 231, 190, 252], 1.0),
+        ("F古", [31, 234, 57, 250], 0.94),
+        ("正到处找饱学之士回答他的干古谜题，前往一试吧",
+         [21, 266, 222, 289], 0.98),
+    ] + friend
+    assert sb._quiz_tick(None, items, object()) is True
+    assert calls["once"] == ["清梦曜星河"]
+
+
+def test_quiz_tick_long_dialog_without_options_does_not_click(monkeypatch):
+    """三题后的收尾长对话（无绿字选项）不兜底点屏/点选项。"""
+    dialog = [
+        ("·千古一题[江湖历练任务]", [9, 230, 191, 252], 0.997),
+        ("好！果然英雄出少年，这千古谜题也算是难不倒你",
+         [435, 381, 940, 401], 0.999),
+    ]
+    calls = _patch_quiz(monkeypatch, dialog, green=set())
+    sb._QUIZ_FALLBACK.update(text="", at=0.0)
+    assert sb._quiz_tick(None, dialog, object()) is False
+    assert calls == {"safe": [], "once": []}
 
 
 # ---- 千古一题问答会话结束补点（2026-11-28 用户反馈） ----
@@ -986,6 +1225,30 @@ def _give_track_items(first, second):
             (second, (30, 268, 199, 289), 0.966)]
 
 
+def test_courtyard_craft_key_recovers_dropped_item_name():
+    """追踪 OCR 掉字（属性13的武袍）仍识别为可打造武帝袍，先查背包。
+
+    2026-11-30 实机：17:30 背包预检读到「属性13的武帝袍」跳过打造；
+    17:31 给与读成「属性13的武袍」掉进全格悬停。掉字文本也必须走
+    同一背包预检/打造触发。
+    """
+    key, item, target = sb._courtyard_craft_key(_give_track_items(
+        "快去找到一个属性13的武袍(9", "点雅誉），并将其交给山鬼"))
+    assert item == "属性13的武袍" and target == "山鬼"
+    assert key == (sb.norm_text("武帝袍"), sb.norm_text("山鬼"))
+    assert sb._courtyard_craft_item_name(
+        "属性13的武袍", "属性13的武袍(9点雅誉)") == "武帝袍"
+
+
+def test_resolve_attr_item_name_recovers_ocr_dropout():
+    """「武袍」→「武帝袍」唯一恢复；类别/精确名/歧义名保持原样。"""
+    assert sb._resolve_attr_item_name("武袍") == "武帝袍"
+    assert sb._resolve_attr_item_name("武帝袍") == "武帝袍"
+    assert sb._resolve_attr_item_name("炼妖石") == "炼妖石"
+    assert sb._resolve_attr_item_name("灵宝天印") == "灵宝天印"
+    assert sb._resolve_attr_item_name("") == ""
+
+
 def test_courtyard_craft_key_craftable_give():
     """可打造给与环解析出（物品, 目标）；非可打造/非给与不触发。"""
     # 灵宝前缀：未登记灵宝物品也去打造
@@ -1011,9 +1274,17 @@ def test_courtyard_craft_key_craftable_give():
     # 非可打造物品（天书残卷）不触发
     assert sb._courtyard_craft_key(_give_track_items(
         "快去找到一个天书残卷三(3", "点雅誉），并将其交给高小姐"))[0] is None
-    # 类别型属性给与（炼妖石）不在目录登记 craftable，不触发
-    assert sb._courtyard_craft_key(_give_track_items(
-        "快去找到一个属性13的炼妖石(2", "点雅誉），并将其交给梅花仙"))[0] is None
+    # 类别型属性给与（炼妖石）：类别内条目可打造，同样触发（用户
+    # 2026-11-30：先查背包，没有就去打造）；键带类别与属性区间
+    key5, item5, target5 = sb._courtyard_craft_key(_give_track_items(
+        "快去找到一个属性13的炼妖石(2", "点雅誉），并将其交给梅花仙"))
+    assert item5 == "属性13的炼妖石" and target5 == "梅花仙"
+    assert key5 == (sb.norm_text("炼妖石"), 13, 13, sb.norm_text("梅花仙"))
+    key6, item6, _target6 = sb._courtyard_craft_key(_give_track_items(
+        "快去找到一个9-12属性的炼妖石(2", "点雅誉），并将其交给乌鸡国御林军"))
+    assert item6 == "9-12属性的炼妖石"
+    assert key6 == (sb.norm_text("炼妖石"), 9, 12,
+                    sb.norm_text("乌鸡国御林军"))
     # 灵宝物品但没有给与目标（非给与环）不触发
     assert sb._courtyard_craft_key(_give_track_items(
         "去长安看看灵宝天威印", "这宝贝真不错"))[0] is None
@@ -1068,6 +1339,40 @@ def test_courtyard_craft_guard_bag_hit_skips_craft(monkeypatch):
     # 同一键再次进入：不再查背包（背检也只做一次）
     sb._courtyard_craft_guard(None, items, None)
     assert checks == ["灵宝天威印"]
+
+
+def test_courtyard_craft_guard_category_checks_bag_then_crafts(monkeypatch):
+    """类别型属性给与（属性13的炼妖石）：先查背包类别全部候选，缺物打造。
+
+    用户 2026-11-30：遇到这个任务先检查背包里有没有，没有就去打造。
+    背包已有达标物品（普通款属性行/打造款名称前缀）则跳过打造。
+    """
+    checks, crafts = [], []
+    state = {"found": False}
+
+    def _bag_cat(win, cat, low, high, prefix=""):
+        checks.append((cat, low, high))
+        return state["found"], "背包类别检索"
+
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_category_item", _bag_cat)
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda win, item, prefix="":
+                        crafts.append(item) or (True, "已打造"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    items = _give_track_items("快去找到一个属性13的炼妖石(2",
+                              "点雅誉），并将其交给梅花仙")
+    sb._courtyard_craft_guard(None, items, None)
+    assert checks == [("炼妖石", 13, 13)]
+    assert crafts == ["属性13的炼妖石"]
+    # 同一环已打造：不再查背包、不再打造
+    sb._courtyard_craft_guard(None, items, None)
+    assert len(checks) == 1 and len(crafts) == 1
+    # 下一环（目标变化）：背包已有达标物品 → 跳过打造
+    state["found"] = True
+    sb._courtyard_craft_guard(None, _give_track_items(
+        "快去找到一个属性13的炼妖石(2", "点雅誉），并将其交给灵儿"), None)
+    assert checks[-1] == ("炼妖石", 13, 13)
+    assert len(crafts) == 1
 
 
 def test_courtyard_craft_guard_passes_attr_for_named_attr_item(monkeypatch):
@@ -1189,6 +1494,58 @@ def test_give_link_picker_target_wrapped_to_next_row():
         ("彩翼仙子", [24, 291, 120, 310], 0.99),
     ]
     assert sb._give_link_picker(items, img) == (72, 306)
+
+
+def test_give_link_picker_recovers_target_missed_by_region_ocr(monkeypatch):
+    """目标名行被区域 OCR 漏检：子句行条带补读后点目标名（2026-11-30）。
+
+    实机「…9-12属性的炼 / 妖石(2点雅誉)，并将其交给 / 山贼之灵」：整块
+    追踪区 OCR 漏读「山贼之灵」整行，行级兜底只能点到物品名行
+    (187,276)，点击不触发寻路。补读条带（子句行行顶起 + 下方 30px）检出
+    目标行后按 green_text_center 点下划线 (61,311)。
+    """
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[280:292, 30:229:4] = (0, 255, 0)    # 子句行笔画
+    img[296:310, 30:92:4] = (0, 255, 0)     # 目标名「山贼之灵」笔画
+    img[313, 30:93] = (0, 255, 0)           # 目标名下划线
+    items = [
+        ("急人所急[江湖历练任务]", [22, 241, 197, 262], 0.99),
+        ("快去找到一个9-12属性的炼", [29, 260, 228, 280], 0.99),
+        ("妖石(2点雅誉)，并将其交给", [30, 276, 229, 297], 0.96),
+    ]
+
+    def _strip_ocr(img_, region=None):
+        # 条带 OCR（坐标相对裁剪；裁剪 l=12、t=274）补读出目标行
+        return [("山贼之灵", [18, 20, 80, 42], 0.99)], None
+
+    monkeypatch.setattr(sb.game_map, "ocr_region", _strip_ocr)
+    assert sb._give_link_picker(items, img) == (61, 311)
+    # 补读也失败：返回 None（与旧行为一致，交回行级选择）
+    monkeypatch.setattr(sb.game_map, "ocr_region",
+                        lambda img_, region=None: ([], None))
+    assert sb._give_link_picker(items, img) is None
+
+
+def test_give_target_line_below_filters_fragments_titles_and_far_rows(monkeypatch):
+    """补读条带只认纵向紧邻的亮绿目标行：子句碎片/下一任务块标题/
+    远处行都不点击（防点错链接漫游）。"""
+    img = np.zeros((500, 400, 3), dtype=np.uint8)
+    img[296:310, 30:92:4] = (0, 255, 0)     # 目标名笔画
+    img[313, 30:93] = (0, 255, 0)           # 目标名下划线
+    clause = [30, 276, 229, 297]
+
+    def _ocr(crop, region=None):
+        return [
+            ("并将其交给", [10, 2, 120, 22], 0.99),          # 子句碎片
+            ("挖宝[江湖历练任务]", [15, 46, 180, 66], 0.99),  # 下一任务块标题
+            ("将挖出来的宝藏送给青龙长老", [12, 50, 220, 70], 0.99),  # 过远
+            ("山贼之灵", [18, 20, 80, 42], 0.99),            # 目标名
+        ], None
+
+    monkeypatch.setattr(sb.game_map, "ocr_region", _ocr)
+    assert sb._give_target_line_below(
+        img, clause, 12, 202, "妖石(2点雅誉)，并将其交给") \
+        == [30, 294, 92, 316]
 
 
 def test_give_link_picker_none_for_non_give_ring():
@@ -1635,12 +1992,14 @@ def test_choice_give_level_offer_uses_grid_hover(monkeypatch):
                         {"key": None, "fails": 0, "alerted": False})
     calls = {}
 
-    def _grid(win, matchers, prefix):
+    def _grid(win, matchers, prefix, **kw):
         calls["matchers"] = matchers
+        calls["possible"] = kw.get("catalog_possible")
         return "given", "已给与「天魔爪」"
 
     monkeypatch.setattr(sb.give_flow, "pick_choice_by_grid", _grid)
     assert sb._extra_dialog_handler(object(), items, object()) is True
+    assert calls["possible"] is None   # 等级类别：任何装备都可能，不排除
     matchers = calls["matchers"]
     assert [label for label, _accept in matchers] == [
         "11~14级装备(30雅誉)", "猕猴桃(4雅誉)"]
@@ -1682,7 +2041,7 @@ def test_choice_give_empty_panel_crafts_once(monkeypatch):
 
 
 def test_choice_craft_key_only_for_craftable_offers():
-    """庭院打造仅限等级类别装备 / 目录 craftable 物品（天书不触发）。"""
+    """庭院打造仅限等级类别装备 / 目录 craftable / 类别型属性候选。"""
     key, name = sb._choice_craft_key(
         [sb.task_info.GiveOffer("11~14级装备", 30)], "空慈方丈")
     assert key == ("level", 11, 14, "空慈方丈") and name == "11~14级装备"
@@ -1692,6 +2051,26 @@ def test_choice_craft_key_only_for_craftable_offers():
     key, name = sb._choice_craft_key(
         [sb.task_info.GiveOffer("灵宝天威印", 7)], "莽汉")
     assert name == "灵宝天威印"
+    # 类别型属性候选（属性13的炼妖石）：缺物同样去庭院打造（2026-11-30）
+    key, name = sb._choice_craft_key(
+        [sb.task_info.GiveOffer("属性13的炼妖石", 5)], "梅花仙")
+    assert key == ("attr", "炼妖石", 13, 13, "梅花仙")
+    assert name == "属性13的炼妖石"
+
+
+def test_choice_attr_matcher_and_no_catalog_exclusion():
+    """双选一面板类别型属性候选：抗性行/打造款名称前缀判区间，不做名称排除。"""
+    matcher = sb._attr_matcher(13, 13)
+    assert matcher("辟邪珠", None, ["辟邪珠", "抗鬼火 +13.0%"]) is True
+    assert matcher("辟邪珠", None, ["辟邪珠", "抗鬼火 +9.0%"]) is False
+    assert matcher("属性13的沧海珠", None,
+                   ["属性13的沧海珠", "任务道具"]) is True
+    assert matcher("属性9的沧海珠", None, ["属性9的沧海珠"]) is False
+    # 区间型：打造款名称前缀数值落在 9-12（属性10）同样可交
+    assert sb._attr_matcher(9, 12)("属性10的忆梦符", None, []) is True
+    # 类别候选任何同类物品都可能达标：不做名称级排除
+    assert sb._choice_catalog_possible(
+        [sb.task_info.GiveOffer("属性13的炼妖石", 5)]) is None
 
 
 def test_give_spec_suspect_and_zoom_fix(monkeypatch):

@@ -2718,7 +2718,8 @@ def test_minimap_quick_navigate_stops_when_filter_fails(monkeypatch):
 
 
 def test_navigate_to_claim_by_map_label_success(monkeypatch):
-    """新路线：调用下沉到 map 的快捷导航（传入种族绝对坐标）。"""
+    """新路线：调用下沉到 map 的快捷导航（传入种族绝对坐标）；点击黄字
+    后取消「任务」筛选再关闭小地图（同 300环，2026-11-30 用户规则）。"""
     claim = mingwang.CLAIM_POINTS["魔族"]
     win = _FakeWin([_pil(_noise_bgr(seed=6))])
     calls = []
@@ -2730,10 +2731,50 @@ def test_navigate_to_claim_by_map_label_success(monkeypatch):
                         lambda w, map_name, fpos, lpos:
                         calls.append(("quick", map_name, fpos, lpos))
                         or (True, "已点击小地图固定点"))
+    monkeypatch.setattr(mingwang.game_map, "uncheck_minimap_task_filter",
+                        lambda w, img=None:
+                        calls.append(("uncheck",))
+                        or (True, "「任务」筛选已取消勾选"))
+    monkeypatch.setattr(mingwang.game_map, "close_mini_map",
+                        lambda w, quiet=False:
+                        calls.append(("close_mini", quiet))
+                        or (True, "小地图已关闭"))
     ok, info = mingwang.navigate_to_claim_by_map_label(win, claim)
     assert ok and "已点击" in info
-    assert ("quick", claim["map"],
-            claim["map_filter_pos"], claim["map_label_pos"]) in calls
+    assert calls == [
+        ("close", False),
+        ("quick", claim["map"],
+         claim["map_filter_pos"], claim["map_label_pos"]),
+        ("uncheck",),
+        ("close_mini", True),
+    ]
+
+
+def test_navigate_to_claim_by_map_label_reopens_map_to_uncheck(monkeypatch):
+    """点黄字后游戏已自动关图（筛选行未识别）：重开小地图取消筛选再关图。"""
+    claim = mingwang.CLAIM_POINTS["魔族"]
+    win = _FakeWin([_pil(_noise_bgr(seed=8))])
+    unchecks, opened, closed = [], [], []
+
+    def _uncheck(w, img=None):
+        unchecks.append(1)
+        if len(unchecks) == 1:
+            return False, "筛选行未识别（地图可能未打开）"
+        return True, "「任务」筛选已取消勾选"
+
+    monkeypatch.setattr(mingwang, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(mingwang, "close_scene_panels",
+                        lambda w, p="", quiet=False: None)
+    monkeypatch.setattr(mingwang.game_map, "minimap_quick_navigate",
+                        lambda *a, **k: (True, "已点击小地图固定点"))
+    monkeypatch.setattr(mingwang.game_map,
+                        "uncheck_minimap_task_filter", _uncheck)
+    monkeypatch.setattr(mingwang.game_map, "open_mini_map",
+                        lambda w: opened.append(1) or (True, "小地图已打开"))
+    monkeypatch.setattr(mingwang.game_map, "close_mini_map",
+                        lambda w, quiet=False: closed.append(1) or (True, "ok"))
+    ok, _info = mingwang.navigate_to_claim_by_map_label(win, claim)
+    assert ok and len(unchecks) == 2 and opened == [1] and closed == [1]
 
 
 def test_navigate_to_claim_by_map_label_failure_closes_map(monkeypatch):

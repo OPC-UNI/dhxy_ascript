@@ -585,33 +585,65 @@ def _click_juling(win):
 
 
 # ---- 打造前背包预检（用户 2026-11-28）----
-def _attr_accept(win, name, attr_value, tag):
-    """背包图标命中后的属性复核回调（属性类任务，如属性13的云罗帐）。
+# 背包提示框的名称行读取规则（2026-11-30 实机标定）：提示框画在背包
+# 面板左缘，标题行右缘可低至 ~300（蓝田玉标题 (348,569)-(415,593)，
+# 左列格子按同一位移 → ~313），给与面板的右缘过滤
+# （give_flow.TOOLTIP_LINE_MIN_RIGHT=400）会把标题误删；但左缘的
+# 「任务追踪」文字也可能含物品名（「属性13的云罗帐」），不过滤会把
+# 追踪行当物品名。改用纵向距离：提示框标题实测在悬停点上方 ~140px，
+# 追踪文字（y≤345）与物品格（y≥585）相距 ≥260px——名称行只认悬停点
+# 纵向 ±260px 内的匹配行，追踪文案自然出局。
+BAG_TOOLTIP_MAX_DY = 260
 
-    任务接受两种形态（用户 2026-11-28 实机确认真实形态）：
+
+def _attr_verify(win, pt, name, low, high, tag, category=""):
+    """悬停背包格 → 读出物品名/属性行，判定是否满足任务属性要求。
+
+    任务接受两种形态（用户 2026-11-28 实机确认真实形态；2026-11-30
+    类别型给与同样适用）：
     - 庭院聚灵台打造的任务道具「属性13的<石名>」：图标无角标、名称自带
-      「属性13的」前缀、提示框无独立抗性行（背包内实测提示名「封装好的
+      「属性N的」前缀、提示框无独立抗性行（背包内实测提示名「封装好的
       属性13的云罗帐」，同样含前缀）；
-    - 普通同名炼妖石：提示框抗性行等于要求值（+13 符合属性13 的要求），
+    - 普通同名炼妖石：提示框抗性行落在要求区间（+13 符合属性13 的要求），
       名称不含前缀。
+    属性行在场时以属性行为准（名称前缀与属性行矛盾按不符合处理）。
     名称/属性都读不到按未拥有处理——宁可多跑一趟庭院（游戏侧「已经打造
     过需要的任务品了」兜底，不会重复消耗灵气），也不能把属性不符（+8/+9）
     的普通款当成已有去给与。
+
+    category：类别型给与的类别名（如「炼妖石」）。聚灵台打造的任务
+    道具可能直接以「属性13的炼妖石」命名（2026-11-30 实机背包：打造款
+    标题就是类别名，不是具体石名），且其图标可能命中任一候选模板——
+    按模板对应石名读名会漏认（实机辟邪珠模板命中的格子提示名是
+    「属性13的炼妖石」，读名关键词对不上被当成未读到）。类别名并入
+    读名关键词，打造款名称前缀照常由 attr_in_name 判定。
+    """
+    keyword = name
+    if category and category not in (name or ""):
+        keyword = re.compile(f"(?:{re.escape(name)}|{re.escape(category)})")
+    seen, attr = give_flow.read_tooltip(win, pt, keyword, min_right=0,
+                                        max_dy=BAG_TOOLTIP_MAX_DY)
+    give_flow.park_cursor(win)  # 提示框可能遮挡其它格/面板锚点
+    if seen is None:
+        log(f"{tag}背包「{name}」悬停未读到物品名，按未拥有处理", "INFO")
+        return False
+    matched = (attr is not None and low <= attr <= high) \
+        or (attr is None and give_flow.attr_in_name(seen, low, high))
+    req = f"属性{low}" if low == high else f"属性{low}-{high}"
+    extra = f"，提示框属性 {attr}" if attr is not None else ""
+    log(f"{tag}背包「{seen}」{'符合' if matched else '不符合'}"
+        f"{req} 的要求{extra}", "INFO")
+    return matched
+
+
+def _attr_accept(win, name, low, high, tag):
+    """背包图标命中后的属性复核回调（bag.find_item_with_slots 的 accept）。
+
+    MatchResult → _attr_verify；low/high 为属性要求（定值 high=low）。
     """
     def accept(match):
         pt = (int(getattr(match, "x", 0)), int(getattr(match, "y", 0)))
-        seen, attr = give_flow.read_tooltip(win, pt, name)
-        give_flow.park_cursor(win)  # 提示框可能遮挡其它格/面板锚点
-        if seen is None:
-            log(f"{tag}背包「{name}」悬停未读到物品名，按未拥有处理", "INFO")
-            return False
-        matched = (attr == attr_value
-                   or (attr is None
-                       and give_flow.attr_in_name(seen, attr_value)))
-        extra = f"，提示框属性 {attr}" if attr is not None else ""
-        log(f"{tag}背包「{seen}」{'符合' if matched else '不符合'}"
-            f"属性{attr_value} 的要求{extra}", "INFO")
-        return matched
+        return _attr_verify(win, pt, name, low, high, tag)
     return accept
 
 
@@ -636,7 +668,7 @@ def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
     ok, info = bag.open_bag(win)
     if not ok:
         return None, f"打开背包失败：{info}"
-    accept = _attr_accept(win, entry.name, attr_value, tag) \
+    accept = _attr_accept(win, entry.name, attr_value, attr_value, tag) \
         if attr_value is not None else None
     try:
         found, desc = bag.find_item_with_slots(win, entry.icon, entry.name,
@@ -648,6 +680,158 @@ def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
     if found is not None:
         return True, f"背包已有「{entry.name}」（{desc}）"
     return False, f"背包未找到「{entry.name}」（{desc}）"
+
+
+# ---- 类别型属性给与的背包预检（用户 2026-11-30）----
+# 「属性13的炼妖石」/「9-12属性的炼妖石」：类别下所有已登记物品都是
+# 候选（登记表 attr_value 只是采集样本的属性），背包里任意一件达标物品
+# ——普通款抗性行落在要求区间、或聚灵台打造的「属性N的<石名>」任务道具
+# 名称前缀落在区间——都算已有，缺物才去庭院打造。
+# 物品格搜索带：相对 bag_box 面板标志中心（6×4 格、51px 格距，
+# 2026-11-29 长相思实机标定，见 bag-item-register skill），格子图标
+# 48x48，带区四周留 ≥5px 余量；bag_box 被遮挡时含 None（全帧兜底，
+# 同 bag 物品检索路径）。
+BAG_ITEM_GRID_REL = (26, 145, 338, 356)
+CATEGORY_BAG_THRESHOLD = 0.8
+CATEGORY_BAG_DEDUPE = 12    # 同格近似模板互命中（忆梦符两款同图）去重
+
+
+def _bag_grid_region(base):
+    """bag_box 面板标志中心 → 背包物品格搜索带；锚点缺失返回 None（全帧）。"""
+    if base is None:
+        return None
+    bx, by = base
+    l, t, r, b = BAG_ITEM_GRID_REL
+    return (bx + l, by + t, bx + r, by + b)
+
+
+def _category_covered(x, y, score, cover):
+    """类别命中点是否被同帧高置信认作已登记非目标物品（分数更高者胜）。
+
+    cover 为 give_flow.bag_cover_points 的 [(score, x, y), ...]。仅当
+    非目标物品的识别分数**高于**该类别命中分数才跳过悬停——相似模板
+    互匹配按双模板比分数判定（CLAUDE.md 规则），宁可多悬停。
+    """
+    return any(cs > score and abs(x - cx) <= give_flow.CATALOG_CELL_TOLERANCE
+               and abs(y - cy) <= give_flow.CATALOG_CELL_TOLERANCE
+               for cs, cx, cy in cover)
+
+
+def _scan_category_frame(win, img, icons, names, region, low, high, tag,
+                         family=""):
+    """一帧内批量匹配类别全部图标 → 逐命中悬停复核属性。
+
+    icons/names：候选图标与对应物品名（悬停读提示名的关键词，同图异名
+    条目共用一个图标）。同一格附近多个模板命中只悬停一次。悬停前先用
+    同帧物品目录高置信识别非候选类别已登记物品（如修罗玉/夜叉石格），
+    识别分数更高者直接跳过悬停（2026-11-30：蓝田玉裁角标模板 0.933
+    弱命中这两类格，逐格悬停 40s 空耗）。返回 (found, 命中名称)。
+    """
+    if img is None:
+        return False, ""
+    bgr = game_map.bgr_frame(img)
+    hits = []
+    for icon in icons:
+        threshold = item_catalog.threshold_for_icon(icon) \
+            or CATEGORY_BAG_THRESHOLD
+        for score, x, y in game_map.match_frame_all(
+                bgr, icon, threshold=threshold, region=region):
+            hits.append((float(score), int(x), int(y), icon))
+    if not hits:
+        return False, ""
+    cover = give_flow.bag_cover_points(bgr, family, set(names.values()),
+                                       region=region)
+    hits.sort(key=lambda h: h[0], reverse=True)
+    seen_pts = []
+    skipped = 0
+    for score, x, y, icon in hits:
+        if any(abs(x - px) <= CATEGORY_BAG_DEDUPE
+               and abs(y - py) <= CATEGORY_BAG_DEDUPE
+               for px, py in seen_pts):
+            continue
+        seen_pts.append((x, y))
+        if cover and _category_covered(x, y, score, cover):
+            skipped += 1
+            continue
+        if _attr_verify(win, (x, y), names[icon], low, high, tag,
+                        category=family):
+            return True, names[icon]
+    if skipped:
+        log(f"{tag}背包类别扫描跳过 {skipped} 格已登记非目标物品"
+            f"（不悬停）", "INFO")
+    return False, ""
+
+
+def _scan_category_slots(win, entries, low, high, tag):
+    """背包逐储物格扫描类别图标（当前格优先，再按页签切换重扫）。
+
+    与 bag.find_item_with_slots 同一储物格切换节奏（35px 步长），覆盖
+    该角色的全部储物格（4 格或 5 格，见 bag.storage_slot_offsets）——
+    只扫 4 格会漏掉伍格（2026-11-30 实机：属性13炼妖石在伍格，预检
+    空跑一趟庭院）。定位储物格按钮前先清悬停提示框：提示框会盖住
+    储物格列，box_one_close 0.825→0.65 定位失败（实机 16:27 预检
+    只扫当前格就放弃）。切格前复检带储物格列的面板在前台，绝不对
+    未知窗口盲点。返回 (found, 过程描述)。
+    """
+    family = entries[0].category if entries else ""
+    names = {}
+    for entry in entries:
+        names.setdefault(entry.icon, entry.name)
+    icons = list(names)
+    region = _bag_grid_region(bag.find_bag_box(win))
+    give_flow.park_cursor(win)  # 清掉上一次悬停残留的提示框
+    img = win.capture(force_activate=False)
+    if _scan_category_frame(win, img, icons, names, region, low, high,
+                            tag, family)[0]:
+        return True, "当前储物格"
+    give_flow.park_cursor(win)  # 首格悬停复核可能留下提示框，盖住储物格列
+    box = bag.find_box_one_close(win)
+    if box is None:
+        return False, "未找到储物格切换按钮（只扫当前储物格）"
+    offsets = bag.storage_slot_offsets(win, box)
+    for i, offset in enumerate(offsets):
+        give_flow.park_cursor(win)
+        if not bag.is_slot_panel_open(win):
+            return False, (f"背包面板不在前台（第 {i + 1} 格前检测丢失，"
+                           f"可能被遮挡），中止储物格切换")
+        human_click(win, box.x, box.y + offset)
+        time.sleep(0.1)
+        img = win.capture(force_activate=False)
+        if _scan_category_frame(win, img, icons, names, region, low, high,
+                                tag, family)[0]:
+            return True, f"储物格 {i + 1}"
+    return False, f"已扫当前格与 {len(offsets)} 个储物格"
+
+
+def bag_has_category_item(win, category, low, high, prefix=TAG):
+    """类别型属性给与：背包里是否已有属性达标的同类物品（用户 2026-11-30）。
+
+    300环「属性13的炼妖石」/「9-12属性的炼妖石」接到时先查背包、缺物
+    才去庭院打造。类别下所有已登记物品都是候选——attr_value 只是采集
+    样本的属性，同一物品实例可能是 +8/+9/+10/+13；聚灵台打造款名称带
+    「属性N的」前缀且无抗性行。检索走 _scan_category_slots（每储物格
+    一帧批量匹配类别全部图标，命中后悬停复核，见 _attr_verify）。
+    返回 (found, info)：True=已有；False=没有；None=无法判定（类别无
+    登记图标/开包失败），调用方按需要打造继续。打开背包后无论结果都
+    关闭，防面板残留挡住后续任务链接点击。
+    """
+    tag = prefix or TAG
+    entries = [e for e in item_catalog.find_by_category(category) if e.icon]
+    if not entries:
+        return None, f"类别「{category}」未登记图标模板，跳过背包检查"
+    ok, info = bag.open_bag(win)
+    if not ok:
+        return None, f"打开背包失败：{info}"
+    try:
+        found, desc = _scan_category_slots(win, entries, low, high, tag)
+    finally:
+        closed, cinfo = bag.close_bag(win)
+        if not closed:
+            log(f"{tag}关闭背包失败：{cinfo}", "WARN")
+    req = f"属性{low}" if low == high else f"属性{low}-{high}"
+    if found:
+        return True, f"背包已有{req}的{category}（{desc}）"
+    return False, f"背包未找到{req}的{category}（{desc}）"
 
 
 def craft_item(win, item_name="", prefix=TAG):

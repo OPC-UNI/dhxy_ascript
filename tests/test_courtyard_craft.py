@@ -161,7 +161,7 @@ def test_bag_has_item_attr_verify_accepts_task_item_or_matching_attr(monkeypatch
 
     def _found(name_line, attr):
         monkeypatch.setattr(cc.give_flow, "read_tooltip",
-                            lambda win, pt, kw: (name_line, attr))
+                            lambda win, pt, kw, **k: (name_line, attr))
         found, info = cc.bag_has_item(_Win(), "云罗帐", attr_value=13)
         return found, info
 
@@ -174,6 +174,149 @@ def test_bag_has_item_attr_verify_accepts_task_item_or_matching_attr(monkeypatch
     assert _found("属性13的云罗帐", 13)[0] is True
     # 实机背包提示名另一种写法（2026-11-28 22:06 日志）同样命中前缀
     assert _found("封装好的属性13的云罗帐", None)[0] is True
+
+
+def test_bag_has_category_item_matches_any_member_attr(monkeypatch):
+    """类别型背包预检（属性13的炼妖石）：类别任一成员图标命中 + 属性达标。
+
+    用户 2026-11-30：所有类别为炼妖石的都是候选，包括聚灵台打造的
+    「属性13的xxx」；普通款抗性行 +9 不符不算已有，+13 或打造款名称
+    前缀算已有；区间型按 [low, high] 判定。类别无登记图标 → None。
+    """
+    monkeypatch.setattr(cc.bag, "open_bag", lambda win: (True, "ok"))
+    monkeypatch.setattr(cc.bag, "close_bag", lambda win: (True, "ok"))
+    monkeypatch.setattr(cc.bag, "find_bag_box", lambda win: None)
+    monkeypatch.setattr(cc.bag, "find_box_one_close", lambda win: None)
+    monkeypatch.setattr(cc.give_flow, "park_cursor", lambda win: None)
+    monkeypatch.setattr(cc.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(cc.time, "sleep", lambda s: None)
+
+    class _W:
+        def capture(self, force_activate=False):
+            return object()
+
+    monkeypatch.setattr(
+        cc.game_map, "match_frame_all",
+        lambda bgr, icon, threshold=0.8, region=None, **k:
+        ([(0.99, 600, 320)] if icon == "item_canghaizhu.png" else []))
+    reads = {(600, 320): ("沧海珠", 9)}
+    monkeypatch.setattr(
+        cc.give_flow, "read_tooltip",
+        lambda win, pt, kw, **k: reads[(pt[0], pt[1])])
+    # 普通款 +9 不符合属性13 → 未拥有（继续打造）
+    assert cc.bag_has_category_item(_W(), "炼妖石", 13, 13)[0] is False
+    # 普通款 +13 → 已有
+    reads[(600, 320)] = ("沧海珠", 13)
+    assert cc.bag_has_category_item(_W(), "炼妖石", 13, 13)[0] is True
+    # 打造款「属性13的沧海珠」（无抗性行）→ 已有
+    reads[(600, 320)] = ("属性13的沧海珠", None)
+    assert cc.bag_has_category_item(_W(), "炼妖石", 13, 13)[0] is True
+    # 区间型：属性 10 落在 9-12 → 已有；打造款属性 8 不符
+    reads[(600, 320)] = ("沧海珠", 10)
+    assert cc.bag_has_category_item(_W(), "炼妖石", 9, 12)[0] is True
+    reads[(600, 320)] = ("属性8的沧海珠", None)
+    assert cc.bag_has_category_item(_W(), "炼妖石", 9, 12)[0] is False
+    # 类别无登记图标：无法判定（调用方按需要打造继续）
+    assert cc.bag_has_category_item(_W(), "不存在类别", 1, 2)[0] is None
+
+
+def test_attr_verify_accepts_crafted_category_named_task_item(monkeypatch):
+    """打造款「属性13的炼妖石」（标题即类别名）按类别关键词读名后接受。
+
+    2026-11-30 实机背包：聚灵台打造的任务道具提示名就是「属性13的炼妖石」
+    （不是具体石名），图标还会命中某个候选模板（实机辟邪珠 1.0）；按
+    模板石名读名会把它当成未读到，白跑一趟庭院。
+    """
+    monkeypatch.setattr(cc.give_flow, "park_cursor", lambda win: None)
+    keywords = []
+
+    def _read(win, pt, kw, **k):
+        keywords.append(kw)
+        return ("属性13的炼妖石", None)
+
+    monkeypatch.setattr(cc.give_flow, "read_tooltip", _read)
+    assert cc._attr_verify(None, (170, 700), "辟邪珠", 13, 13, "[300环]",
+                           category="炼妖石") is True
+    assert hasattr(keywords[0], "search")
+    assert keywords[0].search("属性13的炼妖石")
+
+    # 同格读到的普通款属性 9 仍不达标（打造款名称前缀才走 attr_in_name）
+    monkeypatch.setattr(cc.give_flow, "read_tooltip",
+                        lambda win, pt, kw, **k: ("辟邪珠", 9))
+    assert cc._attr_verify(None, (170, 700), "辟邪珠", 13, 13, "[300环]",
+                           category="炼妖石") is False
+
+
+def test_scan_category_frame_skips_registered_non_target_cells(monkeypatch):
+    """同帧认出已登记非目标物品（修罗玉/夜叉石格）→ 跳过悬停读名。
+
+    2026-11-30 实机：蓝田玉裁角标模板 0.933/0.918 弱命中修罗玉/夜叉石
+    格，逐格悬停 40s 白耗；物品目录整格模板去角标后 0.99+ 认出这些格，
+    非目标分数更高才跳过（双模板比分数，宁可多悬停）。
+    """
+    reads = []
+    monkeypatch.setattr(cc.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(
+        cc.game_map, "match_frame_all",
+        lambda bgr, icon, threshold=0.8, region=None, **k:
+        ([(0.93, 221, 701), (0.92, 271, 753)]
+         if icon == "item_lantianyu.png" else []))
+    monkeypatch.setattr(
+        cc.give_flow, "bag_cover_points",
+        lambda bgr, family, names=(), region=None:
+        [(0.99, 216, 708), (0.91, 266, 759)])
+    monkeypatch.setattr(
+        cc.give_flow, "read_tooltip",
+        lambda win, pt, kw, **k: reads.append(pt) or ("蓝田玉", 13))
+    monkeypatch.setattr(cc.give_flow, "park_cursor", lambda win: None)
+    found, name = cc._scan_category_frame(
+        _Win(), object(), ["item_lantianyu.png"],
+        {"item_lantianyu.png": "蓝田玉"}, None, 13, 13, "[300环]", "炼妖石")
+    assert (found, name) == (True, "蓝田玉")
+    # 第一个命中被更高分的非目标物品覆盖 → 跳过；第二个分数不低于
+    # 覆盖分 → 照常悬停（弱分不能误跳候选格）
+    assert reads == [(271, 753)]
+
+
+def test_scan_category_slots_scans_all_storage_tabs(monkeypatch):
+    """定位储物格按钮前先清提示框，并按可用储物格数扫描全部页签。
+
+    2026-11-30 实机：首格悬停留下的提示框盖住储物格列，box_one_close
+    0.825→0.65 定位失败，预检只扫当前格就放弃；且旧偏移只有 4 格，
+    伍格里的属性13炼妖石永远找不到。
+    """
+    events = []
+    monkeypatch.setattr(cc.give_flow, "park_cursor",
+                        lambda win: events.append("park"))
+    monkeypatch.setattr(cc.bag, "find_bag_box", lambda win: None)
+    monkeypatch.setattr(cc.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(cc, "_scan_category_frame", lambda *a, **k: (False, ""))
+    base = types.SimpleNamespace(x=414, y=597)
+
+    def _anchor(win):
+        events.append(("anchor", events[-1] if events else None))
+        return base
+
+    monkeypatch.setattr(cc.bag, "find_box_one_close", _anchor)
+    monkeypatch.setattr(cc.bag, "storage_slot_offsets",
+                        lambda win, b: [0, 35, 70, 105, 140])
+    monkeypatch.setattr(cc.bag, "is_slot_panel_open", lambda win: True)
+    clicks = []
+    monkeypatch.setattr(cc, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(cc.time, "sleep", lambda s: None)
+
+    class _W:
+        def capture(self, force_activate=False):
+            return object()
+
+    entry = cc.item_catalog.item("pixiezhu")
+    found, desc = cc._scan_category_slots(_W(), [entry], 13, 13, "[300环]")
+    assert found is False
+    assert ("anchor", "park") in events   # 提示框已清掉才定位储物格按钮
+    assert clicks == [(414, 597), (414, 632), (414, 667), (414, 702),
+                      (414, 737)]
+    assert "5 个储物格" in desc
 
 
 def test_bag_has_item_undeterminable_cases(monkeypatch):

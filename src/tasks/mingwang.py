@@ -1058,7 +1058,7 @@ def detect_race(win):
 
 def navigate_to_claim_by_map_label(win, claim):
     """小地图快捷领取（名望唯一领取路线）：打开种族地图小地图 → 任务
-    筛选 → 点黄色任务 NPC 名。
+    筛选 → 点黄色任务 NPC 名 → 取消任务筛选 → 关闭小地图。
 
     调用 map.minimap_quick_navigate（通用能力已下沉）——已在目标地图时
     直接开小地图，否则经世界地图点种族地图标签；勾选底部「任务」筛选后
@@ -1067,7 +1067,8 @@ def navigate_to_claim_by_map_label(win, claim):
     后续由 _claim_and_open_panel 等待对话框并点绿色选项「开启山河
     名望志」。旧「坐标寻路 + Alt+4 清屏 + NPC 模板点击」路线已移除
     （用户 2026-11-16 规则：名望一律走小地图快捷领取）。
-    返回 (是否成功, 描述)。
+    点击黄字后立即取消「任务」筛选并关闭小地图（2026-11-30 用户规则，
+    同 300环领取逻辑，见下方说明）。返回 (是否成功, 描述)。
     """
     if is_in_battle(win):
         return False, "战斗中，跳过本轮小地图快捷领取"
@@ -1078,6 +1079,25 @@ def navigate_to_claim_by_map_label(win, claim):
     if not ok:
         close_scene_panels(win, "名望", quiet=True)
         return False, info
+    # 点击黄字后取消「任务」筛选并关闭小地图（2026-11-30 用户规则，同
+    # 300环领取逻辑）：筛选勾选状态会跨开图残留——黄色任务名/任务点会
+    # 吃掉后续其它任务开图的普通点位点击，五倍/修罗领取还会因「筛选
+    # 勾选/未知」改变自动对话框判定（2026-11-30 日志：首轮勾选后次轮
+    # ensure 直接命中已勾选、整段残留）。此时人物已开始自动寻路，取消
+    # 勾选/关图不影响寻路；任何失败只告警，不中断领取链。
+    ok_u, uinfo = game_map.uncheck_minimap_task_filter(win)
+    if not ok_u and "筛选行未识别" in uinfo:
+        # 点黄字后游戏可能已自动关图（筛选状态仍残留）：重开一次取消
+        ok_m, minfo = game_map.open_mini_map(win)
+        if ok_m:
+            ok_u, uinfo = game_map.uncheck_minimap_task_filter(win)
+        else:
+            log(f"[名望] 重开小地图取消「任务」筛选失败：{minfo}", "WARN")
+    log(f"[名望] 取消小地图「任务」筛选：{uinfo}",
+        "INFO" if ok_u else "WARN")
+    ok_c, cinfo = game_map.close_mini_map(win, quiet=True)
+    if not ok_c and "关闭失败" in cinfo:
+        log(f"[名望] 关闭小地图失败（忽略）：{cinfo}", "WARN")
     log(f"[名望] 小地图快捷领取：{info}，黄色「{claim['npc_name']}」"
         f"已触发自动寻路（超时 {MAP_CLAIM_ARRIVE_TIMEOUT}s）", "SYS")
     return True, info
@@ -3981,8 +4001,10 @@ def _open_claim_panel(win, race):
     面板已打开时直接返回（重试/诊断时不重复走领取链）。
     名望唯一领取路线（用户 2026-11-16 规则：移除小地图快捷开关，一律
     走小地图快捷领取）：打开种族地图小地图（已在目标地图则直接开小地图，
-    否则经世界地图）→ 勾选任务筛选 → 点固定位置黄色任务 NPC 名 → 等
-    游戏自动寻路到达并自动打开对话框 → 点绿色选项「开启山河名望志」。
+    否则经世界地图）→ 勾选任务筛选 → 点固定位置黄色任务 NPC 名 →
+    取消任务筛选并关闭小地图（2026-11-30 用户规则，见
+    navigate_to_claim_by_map_label）→ 等游戏自动寻路到达并自动打开
+    对话框 → 点绿色选项「开启山河名望志」。
     race：已判定的种族（决定领取点配置）。
     返回 (是否成功, 描述)。
     """

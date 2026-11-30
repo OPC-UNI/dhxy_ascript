@@ -32,7 +32,7 @@ def test_match_icons_uses_catalog_threshold_per_icon(monkeypatch):
     """带数量角标的珍兽丹模板用目录阈值 0.69，其余模板仍用给与默认 0.85。"""
     seen = {}
 
-    def fake_match(bgr, icon, threshold=0.8, region=None):
+    def fake_match(bgr, icon, threshold=0.8, region=None, crop=None):
         seen[icon] = threshold
         return []
 
@@ -43,11 +43,71 @@ def test_match_icons_uses_catalog_threshold_per_icon(monkeypatch):
     assert seen["item_tianwaifeishi.png"] == give_flow.CANDIDATE_THRESHOLD
 
 
+def test_lianyaoshi_cropped_templates_match_any_attribute_badge():
+    """炼妖石模板裁角标：霄汉鼎 +10 款必须被定位（2026-11-30 实机漏交）。
+
+    当日女儿国给与面板真帧：霄汉鼎模板带左上数量角标「2」+右下属性
+    角标「+9」，面板里是 +10 款且无数量角标，整图匹配仅 0.616 < 0.8，
+    从未被悬停读取（日志只读到云罗帐+8，报「属性均不满足 9-12」）。
+    裁掉两个角标区后同一帧 1.000；同帧其它炼妖石模板异品最高 0.855，
+    0.9 阈值下不得误命中。
+    """
+    import cv2
+    import numpy as np
+    from pathlib import Path
+    from src.device import items
+
+    band = cv2.imread(
+        str(Path(__file__).resolve().parent / "fixtures"
+            / "give_panel_lianyaoshi_plus10.png"), cv2.IMREAD_COLOR)
+    assert band is not None
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    l, t, r, b = give_flow.GIVE_PANEL_BAND
+    assert band.shape[:2] == (b - t, r - l)
+    frame[t:b, l:r] = band
+
+    hits = give_flow._match_icons(frame, ["item_xiaohanding.png"])
+    pts = hits.get("item_xiaohanding.png") or []
+    # 霄汉鼎 +10 在 (710,378) 格；裁角标后模板中心偏右上 ~(718,369)
+    assert any(abs(x - 718) <= 8 and abs(y - 369) <= 8 for x, y in pts), pts
+
+    others = [items.icon(k) for k in (
+        "canghaizhu", "lantianyu", "lingxijiao", "yimengfu9",
+        "yunluozhang", "wudipao", "pixiezhu", "lieyansha", "yimengfu")]
+    assert give_flow._match_icons(frame, others) == {}
+
+
+def test_lianyaoshi_target_survives_catalog_exclusion():
+    """真帧 +10 霄汉鼎：类别外已登记物品的排除不得覆盖目标候选格。
+
+    2026-11-30 实机同帧有猕猴桃/天书/珍兽丹等已登记物品，排除点都在
+    其它格子；目标 (718,369) 附近无排除点，悬停照常发生。
+    """
+    import cv2
+    import numpy as np
+    from pathlib import Path
+    from src.device import items
+
+    band = cv2.imread(
+        str(Path(__file__).resolve().parent / "fixtures"
+            / "give_panel_lianyaoshi_plus10.png"), cv2.IMREAD_COLOR)
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    l, t, r, b = give_flow.GIVE_PANEL_BAND
+    frame[t:b, l:r] = band
+    cands = items.find_by_category_range("炼妖石", 9, 12)
+    hits = give_flow._match_icons(frame, [c.icon for c in cands])
+    pts = [pt for ps in hits.values() for pt in ps]
+    assert pts, "真帧应命中霄汉鼎 +10 候选"
+    names = {c.name for c in cands}
+    skip = give_flow._nonfamily_cover_points(frame, "炼妖石", names)
+    assert all(not give_flow._near_grid_point(pt, skip) for pt in pts)
+
+
 def test_pick_and_give_attr_skips_out_of_range(monkeypatch):
     """同款 +8/+9 都命中模板：只递属性落在 9-12 区间的那一件。"""
     monkeypatch.setattr(
         give_flow, "iter_slot_candidates",
-        lambda win, icons, prefix="": iter([
+        lambda win, icons, prefix="", **k: iter([
             ("当前储物格", {"item_lantianyu.png": [(600, 320), (600, 365)]}),
         ]))
     reads = iter([("蓝田玉", 8), ("蓝田玉", 9)])
@@ -67,6 +127,25 @@ def test_pick_and_give_attr_skips_out_of_range(monkeypatch):
     assert "蓝田玉" in info
 
 
+def test_pick_and_give_attr_family_passes_catalog_exclusion(monkeypatch):
+    """属性类别给与：family 触发目录排除，候选名集合传入（同名豁免）。"""
+    seen = {}
+    monkeypatch.setattr(
+        give_flow, "iter_slot_candidates",
+        lambda win, icons, prefix="", skip=None:
+        (seen.update(skip=skip) or iter([("当前储物格", {})])))
+    monkeypatch.setattr(
+        give_flow, "_nonfamily_cover_points",
+        lambda bgr, family, names=(), region=None:
+        (seen.update(family=family, names=set(names)) or []))
+    give_flow.pick_and_give_attr(
+        object(), [("item_lantianyu.png", "蓝田玉")], 9, 12,
+        family="炼妖石")
+    assert callable(seen["skip"])
+    assert seen["skip"]("bgr") == []
+    assert seen["family"] == "炼妖石" and seen["names"] == {"蓝田玉"}
+
+
 def test_pick_and_give_attr_continues_after_bad_slot(monkeypatch):
     """第 1 格只有 +8（图标命中但属性不达标）→ 必须继续扫后续储物格。
 
@@ -75,7 +154,7 @@ def test_pick_and_give_attr_continues_after_bad_slot(monkeypatch):
     """
     monkeypatch.setattr(
         give_flow, "iter_slot_candidates",
-        lambda win, icons, prefix="": iter([
+        lambda win, icons, prefix="", **k: iter([
             ("储物格 1/5", {"item_yunluozhang.png": [(600, 320)]}),
             ("储物格 2/5", {}),
             ("储物格 3/5", {"item_wudipao.png": [(603, 365)]}),
@@ -101,7 +180,7 @@ def test_pick_and_give_attr_requires_attr_line(monkeypatch):
     """属性行未识别时不递（宁可下轮重试，不递错属性）。"""
     monkeypatch.setattr(
         give_flow, "iter_slot_candidates",
-        lambda win, icons, prefix="": iter([
+        lambda win, icons, prefix="", **k: iter([
             ("当前储物格", {"item_canghaizhu.png": [(600, 320)]}),
         ]))
     monkeypatch.setattr(give_flow, "read_tooltip",
@@ -126,7 +205,7 @@ def test_pick_and_give_attr_named_item_accepts_two_forms(monkeypatch):
     """
     monkeypatch.setattr(
         give_flow, "iter_slot_candidates",
-        lambda win, icons, prefix="": iter([
+        lambda win, icons, prefix="", **k: iter([
             ("当前储物格", {"item_yimengfu.png": [(600, 320)]}),
         ]))
     given = []
@@ -159,11 +238,59 @@ def test_pick_and_give_attr_named_item_accepts_two_forms(monkeypatch):
     assert not ok5 and given == ["属性13的忆梦符", "忆梦符"]
 
 
+def test_attr_in_name_supports_fixed_and_range():
+    """打造款名称前缀判定：「属性13的云罗帐」定值/「属性10的忆梦符」区间。"""
+    assert give_flow.attr_in_name("属性13的云罗帐", 13)
+    assert give_flow.attr_in_name("封装好的属性13的云罗帐", 13)
+    assert not give_flow.attr_in_name("属性9的云罗帐", 13)
+    assert not give_flow.attr_in_name("云罗帐", 13)
+    assert give_flow.attr_in_name("属性10的沧海珠", 9, 12)
+    assert not give_flow.attr_in_name("属性8的沧海珠", 9, 12)
+    assert not give_flow.attr_in_name("属性13的沧海珠", 9, 12)
+
+
+def test_pick_and_give_attr_category_accepts_crafted_name_prefix(monkeypatch):
+    """类别型（属性13的炼妖石）接受聚灵台打造款「属性13的xxx」。
+
+    用户 2026-11-30：属性13的炼妖石，所有类别为炼妖石的都可交，包括
+    属性13的xxx 这样打造出来的。打造款提示框无独立抗性行，按名称前缀
+    判定；属性不符的打造款（属性9）与普通款 +9 一样不递。
+    """
+    def _run(required_low, required_high, reads):
+        monkeypatch.setattr(
+            give_flow, "iter_slot_candidates",
+            lambda win, icons, prefix="", **k: iter([
+                ("当前储物格", {"item_canghaizhu.png": list(reads)}),
+            ]))
+        monkeypatch.setattr(give_flow, "read_tooltip",
+                            lambda win, pt, kw: reads[pt])
+        given = []
+        monkeypatch.setattr(
+            give_flow, "_click_and_give",
+            lambda win, pt, name, prefix:
+            given.append(name) or (True, f"已给与「{name}」"))
+        monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+        ok, _info = give_flow.pick_and_give_attr(
+            object(), [("item_canghaizhu.png", "沧海珠")],
+            required_low, required_high)
+        return ok, given
+
+    # 定值 13：打造款「属性13的沧海珠」可交，「属性9的」不递
+    reads = {(600, 320): ("属性9的沧海珠", None),
+             (600, 365): ("属性13的沧海珠", None)}
+    ok, given = _run(13, 13, reads)
+    assert ok and given == ["属性13的沧海珠"]
+    # 区间 9-12：打造款「属性10的忆梦符」同理
+    reads = {(600, 320): ("属性10的沧海珠", None)}
+    ok, given = _run(9, 12, reads)
+    assert ok and given == ["属性10的沧海珠"]
+
+
 def test_pick_and_give_level_skips_other_and_unknown_levels(monkeypatch):
     """宝宝装备等级给与：只递等级落在 1-2 的；3级/等级未识别一律跳过。"""
     monkeypatch.setattr(
         give_flow, "iter_slot_candidates",
-        lambda win, icons, prefix="": iter([
+        lambda win, icons, prefix="", **k: iter([
             ("当前储物格", {"item_zhuangzi.png": [(600, 320), (600, 365)],
                           "item_cubuyi.png": [(650, 320)]}),
         ]))
@@ -186,7 +313,7 @@ def test_pick_and_give_level_reports_miss(monkeypatch):
     """全部候选等级不达标 → 不点给与并报等级区间。"""
     monkeypatch.setattr(
         give_flow, "iter_slot_candidates",
-        lambda win, icons, prefix="": iter([
+        lambda win, icons, prefix="", **k: iter([
             ("当前储物格", {"item_muzheng.png": [(600, 320)]}),
         ]))
     monkeypatch.setattr(give_flow, "read_tooltip_level",
@@ -201,6 +328,49 @@ def test_pick_and_give_level_reports_miss(monkeypatch):
     assert "等级均不满足 1-2 级" in info
 
 
+def test_nonfamily_cover_points_skips_family_and_baby_gear(monkeypatch):
+    """候选类别悬停排除：族外已登记物品命中才排除；宝宝装备不作证据。"""
+    from src.device import items as catalog
+
+    def _entry(pred):
+        return next(e for e in catalog.ITEMS.values() if pred(e))
+
+    hits = {_entry(lambda e: e.name == "海蓝石").icon: [(0.95, 200, 200)],
+            _entry(lambda e: e.name == "木筝").icon: [(0.99, 300, 300)],
+            _entry(lambda e: e.icon == "item_yimengfu9.png").icon:
+                [(0.96, 400, 400)],
+            # 属性13 打造款忆梦符（非炼妖石类别、图标同图）：同款豁免
+            _entry(lambda e: e.icon == "item_yimengfu.png").icon:
+                [(1.0, 500, 500)]}
+    monkeypatch.setattr(give_flow.game_map, "match_frame_all",
+                        lambda bgr, icon, threshold=0.8, region=None,
+                        crop=None: hits.get(icon, []))
+    pts = give_flow._nonfamily_cover_points(
+        "frame", "炼妖石", names={"忆梦符"})
+    assert (200, 200) in pts          # 海蓝石：族外 → 跳过悬停
+    assert (300, 300) not in pts      # 宝宝装备图标相似：不作排除证据
+    assert (400, 400) not in pts      # 忆梦符+9：候选族内 → 保留悬停
+    assert (500, 500) not in pts      # 同名打造款：同图豁免，不能误跳
+
+
+def test_find_candidates_frame_drops_hits_near_exclusion(monkeypatch):
+    """候选命中落在已登记非目标物品上 → 剔除，其余保留（同帧判定）。"""
+    class _Win:
+        def capture(self, force_activate=False):
+            return object()
+
+    monkeypatch.setattr(give_flow.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(give_flow, "_match_icons",
+                        lambda bgr, icons, threshold:
+                        {"a.png": [(600, 320), (700, 400)]})
+    win = _Win()
+    hits, dropped = give_flow._find_candidates_frame(
+        win, ["a.png"], 0.8, skip=lambda bgr: [(601, 321)])
+    assert hits == {"a.png": [(700, 400)]} and dropped == 1
+    hits, dropped = give_flow._find_candidates_frame(win, ["a.png"], 0.8)
+    assert hits == {"a.png": [(600, 320), (700, 400)]} and dropped == 0
+
+
 def test_pick_and_give_reports_hover_name_miss_separately(monkeypatch):
     """图标命中但悬停名读不到 → 报「命中未读到名称」，不误报「未找到图标」。
 
@@ -209,7 +379,7 @@ def test_pick_and_give_reports_hover_name_miss_separately(monkeypatch):
     """
     monkeypatch.setattr(
         give_flow, "iter_slot_candidates",
-        lambda win, icons, prefix="": iter([
+        lambda win, icons, prefix="", **k: iter([
             ("当前储物格", {"item_sanjipeishihezi.png": [(557, 479)]}),
         ]))
     monkeypatch.setattr(give_flow, "hover_item_name",
@@ -238,9 +408,9 @@ def test_read_tooltip_full_accepts_regex_keyword(monkeypatch):
     monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
     monkeypatch.setattr(give_flow.game_map, "ocr_region",
                         lambda img, band: ([
-                            ("五叶属性卡", (0, 0, 10, 10), 1.0),
-                            ("稀有五行属性卡！", (0, 0, 10, 10), 1.0),
-                            ("气血：+10%", (0, 0, 10, 10), 1.0),
+                            ("五叶属性卡", (250, 340, 470, 370), 1.0),
+                            ("稀有五行属性卡！", (250, 340, 520, 370), 1.0),
+                            ("气血：+10%", (250, 380, 470, 400), 1.0),
                         ], None))
     pattern = re.compile(r"稀有.{0,10}?(?:变身卡|属性卡)")
     name, _attr, _level = give_flow.read_tooltip_full(
@@ -248,11 +418,43 @@ def test_read_tooltip_full_accepts_regex_keyword(monkeypatch):
     assert name == "稀有五行属性卡！"
 
 
+def test_read_tooltip_full_ignores_task_tracker_lines(monkeypatch):
+    """带区扫进追踪面板文字时，追踪行不得被当成物品名（2026-11-30 实机）。
+
+    实机悬停「天书残卷 第七卷」：带区左缘（-430）把追踪行「天书残卷
+    一或」扫进来，它比标题行短被 min(key=len) 选成物品名，卷号 accept
+    在追踪文案上判定通过 → 给了第七卷，NPC 拒收「给我东西干嘛。」。
+    追踪行（x<400）按右缘过滤，只认提示框标题。
+    """
+    class _Win:
+        def capture(self, force_activate=False):
+            return "frame"
+
+    monkeypatch.setattr(give_flow, "_hover", lambda win, x, y: True)
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    monkeypatch.setattr(give_flow.game_map, "ocr_region",
+                        lambda img, band: ([
+                            # 追踪面板行（带区裁切后起点 x=128，右缘 < 400）
+                            ("找到一个天书残卷一或", (128, 250, 300, 270), 0.97),
+                            # 提示框标题行（画在光标左侧，右缘 ≥ 470）
+                            ("天书残卷 第七卷", (250, 345, 450, 372), 0.99),
+                            # 提示框描述行（也含关键词，但更长不参与取名）
+                            ("天书残卷（残缺的天书，收集全部可获经文力量）",
+                             (250, 380, 520, 400), 0.90),
+                        ], None))
+    name, _attr, _level = give_flow.read_tooltip_full(
+        _Win(), (558, 480), "天书残卷", band=(0, 0, 900, 600))
+    assert name == "天书残卷 第七卷"
+
+
 def test_pick_and_give_any_scans_storage_slots(monkeypatch):
-    """当前储物格没有目标 → 切格后继续全格悬停（未登记物品可能在任意格）。"""
+    """第 1 格没有目标 → 切格后继续全格悬停（未登记物品可能在任意格）。"""
     monkeypatch.setattr(give_flow, "park_cursor", lambda win: None)
     monkeypatch.setattr(give_flow, "_grid_skip_state",
-                        lambda win, use_catalog, keyword=None: ((850, 300), [], ()))
+                        lambda win, keyword=None, possible=None:
+                        ((850, 300), [], ()))
+    monkeypatch.setattr(give_flow.bag, "find_box_one_close",
+                        lambda win: _BoxBase())
     monkeypatch.setattr(give_flow.bag, "is_slot_panel_open", lambda win: True)
     monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
     state = {"slot": 0}
@@ -266,7 +468,7 @@ def test_pick_and_give_any_scans_storage_slots(monkeypatch):
 
     def _hover(win, pt, keyword, band=None):
         # 第 2 个储物格（切格一次后）的某格才出现目标提示行
-        if state["slot"] == 1 and pt == (648, 410):
+        if state["slot"] == 2 and pt == (658, 429):
             return "稀有五行属性卡！"
         return None
 
@@ -277,7 +479,7 @@ def test_pick_and_give_any_scans_storage_slots(monkeypatch):
     ok, info = give_flow.pick_and_give_any(
         object(), accept=lambda n: "稀有" in n, keyword="稀有", prefix="[300环] ")
     assert ok and "稀有五行属性卡" in info
-    assert clicks == [(850, 300 + give_flow.GIVE_SLOT_OFFSETS[0])]
+    assert clicks == [(850, 300 + off) for off in give_flow.GIVE_SLOT_OFFSETS[:2]]
 
 
 def test_empty_grid_points_detects_only_blank_cells():
@@ -285,7 +487,7 @@ def test_empty_grid_points_detects_only_blank_cells():
     import numpy as np
 
     img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    empty_cell = (648, 410)
+    empty_cell = (658, 429)
     for pt in give_flow._grid_points():
         x, y = pt
         img[y - 16:y + 16, x - 16:x + 16] = give_flow.GIVE_CELL_BG
@@ -302,21 +504,21 @@ def test_scan_grid_hover_skips_registered_and_empty_cells(monkeypatch):
     hovered = []
     monkeypatch.setattr(give_flow, "hover_item_name",
                         lambda win, pt, kw, band=None:
-                        hovered.append(pt) or ("目标物品" if pt == (648, 410)
+                        hovered.append(pt) or ("目标物品" if pt == (658, 429)
                                                else None))
     monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
     monkeypatch.setattr(give_flow, "_click_and_give",
                         lambda win, pt, name, prefix:
                         (True, f"已给与「{name}」"))
-    cover = [(603, 320)]
-    empty = ((783, 455),)
+    cover = [(607, 327)]
+    empty = ((811, 480),)
     ok, _info = give_flow._scan_grid_hover(
         object(), accept=lambda n: n == "目标物品", keyword="目标物品",
         tried=[], skip_pts=cover, empty_pts=empty)
     assert ok
-    assert (603, 320) not in hovered       # 已登记物品：明确不是目标
-    assert (783, 455) not in hovered       # 空格
-    assert hovered[-1] == (648, 410)
+    assert (607, 327) not in hovered       # 已登记物品：明确不是目标
+    assert (811, 480) not in hovered       # 空格
+    assert hovered[-1] == (658, 429)
 
 
 def test_catalog_cover_points_keeps_related_names(monkeypatch):
@@ -332,35 +534,99 @@ def test_catalog_cover_points_keeps_related_names(monkeypatch):
             _entry("木筝").icon: [(0.99, 300, 300)]}
 
     monkeypatch.setattr(give_flow.game_map, "match_frame_all",
-                        lambda bgr, icon, threshold=0.8, region=None:
-                        hits.get(icon, []))
+                        lambda bgr, icon, threshold=0.8, region=None,
+                        crop=None: hits.get(icon, []))
     pts = give_flow._catalog_cover_points("frame", keyword="玄铁令")
     assert (200, 200) in pts          # 名称不相关：可跳过悬停
     assert (100, 100) not in pts      # 名称同族：保留悬停（可能是目标）
     assert (300, 300) not in pts      # 宝宝装备：同族图标不参与排除
 
 
-def test_pick_and_give_any_alias_keeps_registered_cells(monkeypatch):
-    """正则别名（超级变身卡）不做已登记图标排除：同类卡也可能可交。"""
+def test_names_related_strips_attr_prefix_and_tolerates_one_dropout():
+    """「属性13的武袍」与登记名「武帝袍」：剥属性前缀 + 1 字掉字容差。
+
+    2026-11-30 实机：追踪 OCR 掉「帝」，给与关键词「属性13的武袍」不得
+    把已登记的武帝袍格子当成「明确不是目标」排除（宁可多悬停一格）。
+    """
+    assert give_flow.names_related("属性13的武袍", "武帝袍") is True
+    assert give_flow.names_related("属性13的武帝袍", "武帝袍") is True
+    assert give_flow.names_related("属性13的云罗帐", "武帝袍") is False
+
+
+def test_catalog_cover_points_crops_bag_cell_templates(monkeypatch):
+    """item_bag_* 整格模板按中心图标区 +0.95 匹配，普通图标保持原口径。
+
+    2026-11-30 给与面板真帧：自动录入的 48x48 整格模板（神行符）原图
+    匹配 best 0.54、一帧都命不中，裁中心区后 0.994——不裁这类已登记
+    物品永远排除不掉，逐格悬停 ~2s/格白耗。
+    """
+    from src.device import items as catalog
+
+    def _entry(name):
+        return next(e for e in catalog.ITEMS.values() if e.name == name)
+
+    calls = {}
+
+    def _match(bgr, icon, threshold=0.8, region=None, crop=None):
+        calls[icon] = (threshold, crop)
+        return []
+
+    monkeypatch.setattr(give_flow.game_map, "match_frame_all", _match)
+    give_flow._catalog_cover_points("frame")
+    assert calls[_entry("神行符").icon] == (
+        give_flow.BAG_CELL_COVER_THRESHOLD, give_flow.BAG_CELL_CROP)
+    assert calls[_entry("武帝袍").icon] == (
+        give_flow.CATALOG_EXCLUDE_THRESHOLD, None)
+
+
+def test_catalog_cover_points_alias_possible_excludes_impossible(monkeypatch):
+    """类名别名按名称必要条件排除：海蓝石明确不是稀有卡→跳过悬停；
+    五叶属性卡仍可能→保留悬停；宝宝装备同族图标不参与排除。"""
+    from src.device import items as catalog
+
+    def _entry(name):
+        return next(e for e in catalog.ITEMS.values() if e.name == name)
+
+    hits = {_entry("海蓝石").icon: [(0.95, 200, 200)],
+            _entry("五叶属性卡").icon: [(0.95, 300, 300)],
+            _entry("木筝").icon: [(0.99, 400, 400)]}
+    monkeypatch.setattr(give_flow.game_map, "match_frame_all",
+                        lambda bgr, icon, threshold=0.8, region=None,
+                        crop=None: hits.get(icon, []))
+    possible = lambda name: catalog.alias_catalog_possible("超级变身卡", name)
+    pts = give_flow._catalog_cover_points("frame", possible=possible)
+    assert (200, 200) in pts          # 海蓝石：不可能是变身卡 → 跳过
+    assert (300, 300) not in pts      # 五叶属性卡：仍可能 → 照常悬停
+    assert (400, 400) not in pts      # 宝宝装备：不参与排除
+
+
+def test_pick_and_give_any_alias_passes_name_possible(monkeypatch):
+    """正则别名把名称级可能判定传给模板排除（不再整段放弃排除）。"""
     import re
 
     calls = []
     monkeypatch.setattr(give_flow, "park_cursor", lambda win: None)
     monkeypatch.setattr(give_flow, "_grid_skip_state",
-                        lambda win, use_catalog, keyword=None:
-                        (calls.append(use_catalog) or (850, 300),
-                         [], ()))
+                        lambda win, keyword=None, possible=None:
+                        (calls.append((keyword, possible)) or (850, 300),
+                         [(556, 327)], ()))
+    monkeypatch.setattr(give_flow.bag, "find_box_one_close",
+                        lambda win: _BoxBase())
     monkeypatch.setattr(give_flow.bag, "is_slot_panel_open", lambda win: False)
     monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
     hovered = []
     monkeypatch.setattr(give_flow, "hover_item_name",
                         lambda win, pt, kw, band=None:
                         hovered.append(pt) or None)
+    possible = lambda name: name == "五叶属性卡"
     give_flow.pick_and_give_any(
         object(), accept=lambda n: False,
-        keyword=re.compile("稀有.*(?:变身卡|属性卡)"))
-    assert calls == [False]                # 别名场景不计算目录排除
-    assert (558, 320) in hovered           # 已登记物品的格子仍要悬停
+        keyword=re.compile("稀有.*(?:变身卡|属性卡)"),
+        catalog_possible=possible)
+    assert calls and calls[0][0] is None   # 正则关键词不按字符串名排除
+    assert calls[0][1] is possible         # 名称级判定透传
+    assert (556, 327) not in hovered       # 模板命中的非目标格不悬停
+    assert (607, 327) in hovered           # 其余格照常悬停
 
 
 # ---- 储物格切换（给与面板一次只显示一个储物格） ----
@@ -369,12 +635,16 @@ class _BoxBase:
     x, y = 850, 300
 
 
-def test_iter_slot_candidates_yields_all_slots(monkeypatch):
-    """当前格 + 5 个储物格逐一产出；格内无候选产出空 hits。"""
-    scans = iter([{}, {},
-                  {"item_wudipao.png": [(600, 320)]}, {}, {}, {}])
-    monkeypatch.setattr(give_flow, "find_candidates_multi",
-                        lambda win, icons, threshold=0.85: next(scans))
+def test_iter_slot_candidates_scans_each_slot_once(monkeypatch):
+    """从第 1 格按钮起逐格点击扫描：5 格各扫一次，不再单独扫当前格。
+
+    2026-11-30 用户实机：面板打开时显示的格被「当前格扫描 + 点第 1 格」
+    重复扫描，同一格悬停两遍。固定顺序逐格扫描不存在重复格。
+    """
+    scans = iter([{}, {"item_wudipao.png": [(600, 320)]}, {}, {}, {}])
+    monkeypatch.setattr(give_flow, "_find_candidates_frame",
+                        lambda win, icons, threshold, skip=None:
+                        (next(scans), 0))
     monkeypatch.setattr(give_flow, "_hover", lambda *a, **k: True)
     monkeypatch.setattr(give_flow.bag, "find_box_one_close",
                         lambda win: _BoxBase())
@@ -384,15 +654,15 @@ def test_iter_slot_candidates_yields_all_slots(monkeypatch):
                         lambda win, x, y: clicks.append((x, y)))
     monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
     slots = list(give_flow.iter_slot_candidates(object(), ["x"]))
-    assert len(slots) == 6  # 当前格 + 5 格
+    assert len(slots) == 5  # 每格恰好一次
     assert clicks == [(850, 300 + off) for off in give_flow.GIVE_SLOT_OFFSETS]
-    assert slots[2][1] == {"item_wudipao.png": [(600, 320)]}
+    assert slots[1][1] == {"item_wudipao.png": [(600, 320)]}
 
 
 def test_iter_slot_candidates_aborts_when_panel_gone(monkeypatch):
     """切格前面板丢失（被地图/其它面板遮挡）→ 立即中止，绝不盲点。"""
-    monkeypatch.setattr(give_flow, "find_candidates_multi",
-                        lambda *a, **k: {})
+    monkeypatch.setattr(give_flow, "_find_candidates_frame",
+                        lambda *a, **k: ({}, 0))
     monkeypatch.setattr(give_flow, "_hover", lambda *a, **k: True)
     monkeypatch.setattr(give_flow.bag, "find_box_one_close",
                         lambda win: _BoxBase())
@@ -401,7 +671,7 @@ def test_iter_slot_candidates_aborts_when_panel_gone(monkeypatch):
     monkeypatch.setattr(give_flow, "human_click",
                         lambda *a, **k: clicks.append(1))
     slots = list(give_flow.iter_slot_candidates(object(), ["x"]))
-    assert len(slots) == 1 and clicks == []  # 只有当前格，未盲点
+    assert len(slots) == 0 and clicks == []  # 前台复检失败，不点击
 
 
 # ---- 双选一给与面板（2026-11-27 实机「千年魂石或天书残卷一或二」） ----
@@ -479,12 +749,16 @@ def test_choice_panel_detected_from_dialog_items():
 def test_npc_names_match_tolerates_one_char_ocr_error():
     """追踪面板 NPC 名 1 字 OCR 误读不得拦截给与（2026-11-27 实机）。
 
-    「彩翼仙子」读成「彩算仙子」；短名/差异大仍严格拦截防给错。
+    「彩翼仙子」读成「彩算仙子」；2026-11-30 实机「山妖头领」行尾只读到
+    误读的「山妖之」（末字「头」读成「之」且截断），短名/差异大仍严格
+    拦截防给错。
     """
     assert give_flow.npc_names_match("彩算仙子", "彩翼仙子") is True
     assert give_flow.npc_names_match("彩翼仙子", "彩翼仙子") is True
     assert give_flow.npc_names_match("彩翼", "彩翼仙子") is True   # 截断
+    assert give_flow.npc_names_match("山妖之", "山妖头领") is True  # 截断+末字误读
     assert give_flow.npc_names_match("黑熊精", "梅花仙") is False
+    assert give_flow.npc_names_match("山妖之", "梅花仙子") is False
     assert give_flow.npc_names_match("阿旺", "阿王") is False     # 短名严格
     assert give_flow.npc_names_match("", "彩翼仙子") is True      # 无可比对
     assert give_flow.npc_names_match("彩翼仙子", "") is True
@@ -630,3 +904,42 @@ def test_pick_choice_by_grid_read_failed_never_crafts(monkeypatch):
         win, [("11~14级装备(30雅誉)",
                lambda n, lv: n is not None or lv is not None)])
     assert status == "read_failed" and clicks == []
+
+
+def test_pick_choice_by_grid_skips_impossible_catalog_cells(monkeypatch):
+    """双选一面板：已登记且名称明确不是目标的格子不悬停（海蓝石）。"""
+    cells = [(563, 515), (614, 515)]
+    reads = {cells[1]: ("五叶属性卡", None,
+                        ["五叶属性卡", "稀有五行属性卡！"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state)
+    seen = {}
+
+    def _cover(*a, **k):
+        seen.update(k)
+        return [cells[0]]
+
+    monkeypatch.setattr(give_flow, "_catalog_cover_points", _cover)
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("超级变身卡(5雅誉)",
+               lambda n, lv, lines=None: any("属性卡" in t
+                                             for t in (lines or ())))],
+        catalog_possible=lambda n: n == "五叶属性卡")
+    assert status == "given" and "五叶属性卡" in info
+    assert clicks == [cells[1], (700, 470)]   # 海蓝石格未被悬停/点选
+    # 双选一面板图标略小，排除用本面板 0.80 阈值与物品格搜索带
+    assert seen["region"] == give_flow.GIVE_CHOICE_GRID_BAND
+    assert seen["threshold"] == give_flow.CHOICE_CATALOG_EXCLUDE_THRESHOLD
+
+
+def test_pick_choice_by_grid_all_cells_excluded_is_no_match(monkeypatch):
+    """占用格全部按已登记图标排除 → no_match（可交物品确定不存在）。"""
+    cells = [(563, 515)]
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, {}, state)
+    monkeypatch.setattr(give_flow, "_catalog_cover_points",
+                        lambda *a, **k: [cells[0]])
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("超级变身卡(5雅誉)", lambda n, lv, lines=None: True)],
+        catalog_possible=lambda n: False)
+    assert status == "no_match" and clicks == []
