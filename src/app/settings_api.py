@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """设置保存 API（自 control_window.py 抽出的 mixin）。
 
-53 个 `save_*` 为纯转发 `core.settings` 的薄方法；`save_task_modes` /
+59 个 `save_*` 为纯转发 `core.settings` 的薄方法；`save_task_modes` /
 `save_task_count` 带「任务运行中拒绝修改」守卫。`save_message_config`
 属消息服务编排，在 message_api.py。
 
@@ -56,6 +56,11 @@ class SettingsApiMixin(ControlHost):
         """「显示与调试」卡片解锁（关于页连点版本号 6 次）：保存
         解锁标记，解锁后下次启动直接展示该卡片。"""
         return settings_module.save_debug_ui_unlocked(on)
+
+    def save_kicked_detect(self, on):
+        """通用设置变更：保存多开窗口顶号检测开关状态（画面检测，
+        默认关闭；关闭后不截窗/不 OCR，登录态只按标题判定）。"""
+        return settings_module.save_kicked_detect(on)
 
     def save_high_perf(self, on):
         """通用设置变更：保存高性能模式开关状态。"""

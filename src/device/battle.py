@@ -280,11 +280,13 @@ WUYI_CACHE_GREEN_RATIO = 0.02  # 缓存直点的绿字校验：条带内亮绿�
                                # 亮绿在无对话框时不参与——校验仅在文案命中后）
 
 # ---- 修理装备对话框（洛阳城；文案/选项规格由 repair 模块提供） ----
-# 修理弹窗只会在任务侧点击修理 NPC 之后出现——战斗线程只做「点击 NPC
-# 后的预期窗口」检查（不做空闲轮询，修理弹窗不会自己弹出，空闲检查纯耗
-# CPU）。点击 NPC 前任务侧置 repair_expected_at，战斗线程窗口内 2s 节奏
-# 检查并点选项；点击成功记录 last_repair_option_at 供任务侧轮询（内存读，
-# 零截图零 OCR——与巫医同一套信号机制）。
+# 修理弹窗由任务侧点击修理 NPC 触发（队伍共享：队长触发后各窗口各自点
+# 选项）。任务侧点击 NPC 前置 repair_expected_at，战斗线程在预期窗口内
+# 2s 节奏检查并点选项；点击成功记录 last_repair_option_at 供任务侧轮询
+# （内存读，零截图零 OCR——与巫医同一套信号机制）。
+# 仅战斗等无任务流程的窗口不设预期窗口（用户 2026-12-01 规则）：靠下
+# 方洛阳城兜底——位置缓存（归队轮询顺带写入，零额外 OCR）确认在洛阳城
+# 时按 2s 节奏检查修理弹窗，抢在队长离开前点掉选项。
 repair_expected_at = 0.0     # 主流程点击修理 NPC 的时刻（任务侧设置、战斗线程读取）
 last_repair_option_pos = None  # 最近一次修理选项点击位置（组号队员 pass 直点复用）
 last_repair_option_at = 0.0    # 最近一次修理选项点击时间（任务侧轮询信号）
@@ -300,6 +302,29 @@ REPAIR_EXPECT_WINDOW = 15.0   # 点击修理 NPC 后的高频检查窗口（秒�
 REPAIR_CHECK_INTERVAL = 2.0   # 预期窗口内的检查节奏（秒）
 REPAIR_CLICK_COOLDOWN = 5.0   # 点击选项后的冷却期（对话框未关闭时防重复点击）
 _repair_option_missing_warned = False  # 选项未识别告警去重（对话框消失后复位）
+
+# ---- 洛阳城修理弹窗兜底（2026-12-01 用户规则：修理装备只可能发生在洛阳城） ----
+# 位置缓存由非战斗归队轮询（team._at_lunhuisi 每 3s 读一次坐标）顺带
+# 写入，零额外截图/OCR；城市内不刷战斗，缓存超龄按「未知」处理。仅战斗
+# 窗口关闭自动归队时无人读位置，兜底不生效（预期窗口路径不受影响）。
+LUOYANG_MAP = "洛阳城"      # 与 repair.LUOYANG 保持一致（tests 交叉校验）
+MAP_POS_FRESH = 8.0         # 位置缓存保鲜期（归队轮询 3s 的约 2.5 倍）
+_last_map_name = None       # 最近一次读到的地图名（note_map_position 写入）
+_last_map_at = 0.0
+
+
+def note_map_position(pos):
+    """记录最近一次读到的地图位置（read_map_position 结果，None 忽略）。"""
+    global _last_map_name, _last_map_at
+    if pos:
+        _last_map_name = str(pos[0])
+        _last_map_at = time.time()
+
+
+def in_luoyang_recent(max_age=MAP_POS_FRESH):
+    """最近读取的地图位置是否在洛阳城（缓存超龄/未读过按否处理）。"""
+    return (_last_map_name == LUOYANG_MAP
+            and time.time() - _last_map_at <= max_age)
 
 # ---- 巫医空闲 OCR 自适应降级（2026-11-04 实测） ----
 # 差分门校准假设被实测推翻：非队长站立场景 2s 间隔噪声差分 2.5~66
@@ -1962,6 +1987,18 @@ def watch_loop(win):
                         status_bars.check_all_bars(win)
                         debug_overlay.set_bars(status_bars.last_summary())
                 now = time.time()
+                # 洛阳城修理弹窗兜底（2026-12-01 用户规则：修理只可能发生
+                # 在洛阳城）：城市内不刷战斗、无巫医弹窗，仅战斗等无任务
+                # 流程的窗口没有 repair_expected_at，靠归队轮询写入的位置
+                # 缓存识别洛阳城后按 2s 节奏检查修理弹窗，抢在队长离开
+                # （队员跟走即关框）前点掉选项。
+                luoyang = in_luoyang_recent()
+                if luoyang \
+                        and now - last_repair_check >= REPAIR_CHECK_INTERVAL:
+                    last_repair_check = now
+                    if now - repair_click_at >= REPAIR_CLICK_COOLDOWN \
+                            and _handle_repair_dialog(win, img=img):
+                        repair_click_at = now
                 # 巫医检查节奏：战斗结束后高发窗口内 2s（5s 教训：弹窗等
                 # 久人物走远即关闭），主流程点 NPC 后预期窗口内同样 2s，
                 # 窗口外 10s 兜底（弹窗仅在战斗结束/巫医 NPC 对话出现，
@@ -1984,9 +2021,11 @@ def watch_loop(win):
                     if now - hezi_click_at >= XIULUO_HEZI_RETRY_COOLDOWN \
                             and _handle_hezi(win, bgr=bgr):
                         hezi_click_at = now
-                # 修理对话框：只在任务侧点击修理 NPC 后的预期窗口内检查
-                # （修理弹窗不会自行出现，窗口外保持零 OCR 成本）
-                if now - repair_expected_at < REPAIR_EXPECT_WINDOW \
+                # 修理对话框：任务侧点击修理 NPC 后的预期窗口内检查（洛阳
+                # 城分支已按 2s 节奏覆盖时跳过，避免同帧重复 OCR；位置缓存
+                # 过期/非洛阳场景仍走本兜底窗口）
+                if not luoyang \
+                        and now - repair_expected_at < REPAIR_EXPECT_WINDOW \
                         and now - last_repair_check >= REPAIR_CHECK_INTERVAL:
                     last_repair_check = now
                     if now - repair_click_at >= REPAIR_CLICK_COOLDOWN \

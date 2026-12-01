@@ -1714,9 +1714,18 @@ def _at_lunhuisi(win):
 
     每轮询只截一帧，位置 OCR 同帧复用。第一轮未命中即返回（热路径
     免第二轮空转——不在轮回司是常态）。返回 (是否在轮回司, 描述)。
+    读到位置顺带写 battle 位置缓存（零额外 OCR）：战斗线程据此判断
+    是否在洛阳城，做修理弹窗兜底（2026-12-01）。
     """
     img = win.capture(force_activate=False)
-    if img is None or not is_in_lunhuisi(game_map.read_map_position(win, img=img)):
+    pos = (game_map.read_map_position(win, img=img)
+           if img is not None else None)
+    try:
+        from . import battle  # 函数内导入：battle 顶层依赖本模块（防循环）
+        battle.note_map_position(pos)
+    except Exception:
+        pass
+    if img is None or not is_in_lunhuisi(pos):
         return False, "不在轮回司"
     for _ in range(REJOIN_POS_POLLS - 1):
         time.sleep(REJOIN_POS_INTERVAL)

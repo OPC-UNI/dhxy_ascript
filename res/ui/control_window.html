@@ -1892,6 +1892,11 @@
                     <span class="switch-track"></span>
                     <span>静默操作（点击走窗口消息，不占用鼠标/不抢前台，默认开启；关闭恢复物理鼠标方案）</span>
                 </label>
+                <label class="switch-row">
+                    <input type="checkbox" id="kicked-detect">
+                    <span class="switch-track"></span>
+                    <span>顶号检测（画面检测「其它玩家已经用这个账号登录」弹窗，默认关闭；开启后窗口挂着任意标准对话框都会周期截窗+OCR，登录态仍可仅按标题判定）</span>
+                </label>
             </div>
             <div class="group-box">
                 <div class="group-title">血量蓝量阈值（步进 5%）</div>
@@ -2713,6 +2718,7 @@
     const autoRefill = document.getElementById('auto-refill');
     const clearScreen = document.getElementById('clear-screen');
     const silentMode = document.getElementById('silent-mode');
+    const kickedDetect = document.getElementById('kicked-detect');
     const autoFamen = document.getElementById('auto-famen');
     const autoFamenRow = document.getElementById('auto-famen-row');
     const xiuluoWuyiIntervalEl = document.getElementById('xiuluo-wuyi-interval');
@@ -3594,7 +3600,7 @@
 
     async function pollFleetTick(force) {
         if (document.visibilityState === 'hidden') return;
-        // 性能规则：非看板/多开管理页不每秒枚举窗口/读角色文件；启停由
+        // 性能规则：非看板/多开管理页不周期枚举窗口/读角色文件；启停由
         // onFleetStatus/syncStatus 事件即时驱动，切回看板由 switchPage 补拉。
         // force=true 用于一次性事件（切窗口/启停），跨页也要立即刷新 Tab 高亮。
         if (!force && !pageIsActive('page-dash') && !pageIsActive('page-manage')) return;
@@ -3626,7 +3632,7 @@
                 renderFleet(s);
             }
             // 只有运行/选中/启动中变化才重渲染任务页与方案锁；阶段/进度
-            // 变化仅刷新队列与行，避免每秒搬动任务卡打断编辑
+            // 变化仅刷新队列与行，避免频繁搬动任务卡打断编辑
             if (lockSig !== fleetLockSig) {
                 fleetLockSig = lockSig;
                 update();
@@ -4724,7 +4730,7 @@
         refreshGroupState();  // 导航入口全局可见，慢节奏兜底（启停已即时刷新）
         refreshRoleInfo();    // 换号检测：绑定窗口关闭后自动跟随实际窗口
     }
-    setInterval(pollFleetTick, 1000);      // 舰队行状态 1s（签名不变不重建 DOM）
+    setInterval(pollFleetTick, 5000);      // 舰队行状态 5s（签名不变不重建 DOM；2026-12-01 由 1s 放慢，启停/切窗仍即时刷新）
     setInterval(pollStatusTick, 1500);     // 成就页 1.5s
     setInterval(pollProgressTick, 2500);   // 看板进度 2.5s
     setInterval(pollGroupTick, 5000);      // 组号入口 5s
@@ -5177,6 +5183,9 @@
     silentMode.addEventListener('change', () => {
         callPython('save_silent_mode', silentMode.checked);
     });
+    kickedDetect.addEventListener('change', () => {
+        callPython('save_kicked_detect', kickedDetect.checked);
+    });
     autoFamen.addEventListener('change', () => {
         callPython('save_auto_famen', autoFamen.checked);
     });
@@ -5599,6 +5608,7 @@
         autoRefill.checked = !!info.auto_refill;
         clearScreen.checked = !!info.clear_screen;
         silentMode.checked = !!info.silent_mode;
+        kickedDetect.checked = !!info.kicked_detect;
         autoFamen.checked = !!info.auto_famen;
         applyLicense(info.license || {});
         const env = info.env || {};

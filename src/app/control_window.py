@@ -59,7 +59,7 @@ from ..core.settings import (
     ENV_ADAPT_RES, ENV_THEME, _GROUP_DETECTED_KEY, _as_bool,
     build_group_last_scan_payload, load_auto_famen, load_auto_refill, load_battle_actions,
     load_battle_only_auto_rejoin, load_battle_only_hezi, load_clear_screen, load_debug_overlay,
-    load_debug_ui_unlocked, load_high_perf, load_selected_modes, load_silent_mode,
+    load_debug_ui_unlocked, load_high_perf, load_kicked_detect, load_selected_modes, load_silent_mode,
     load_task_counts, load_thresholds, load_ui_theme, load_update_auto_check, load_update_feed_url,
     load_give_honor_high_first,
     load_update_last_check, load_update_skipped_version, load_use_sheyaoxiang,
@@ -296,6 +296,7 @@ class ControlWindow(DiagnosticsMixin, SettingsApiMixin, MessageApiMixin,
         self.expose(self.save_auto_refill)
         self.expose(self.save_clear_screen)
         self.expose(self.save_silent_mode)
+        self.expose(self.save_kicked_detect)
         self.expose(self.save_wubei_hezi)
         self.expose(self.save_wubei_check_team)
         self.expose(self.save_wubei_auto_create_team)
@@ -807,6 +808,7 @@ class ControlWindow(DiagnosticsMixin, SettingsApiMixin, MessageApiMixin,
                 "auto_refill": load_auto_refill(),
                 "clear_screen": load_clear_screen(),
                 "silent_mode": load_silent_mode(),
+                "kicked_detect": load_kicked_detect(),
                 "wubei": {"hezi": load_wubei_hezi(),
                           "check_team": load_wubei_check_team(),
                           "auto_create_team": load_wubei_auto_create_team(),

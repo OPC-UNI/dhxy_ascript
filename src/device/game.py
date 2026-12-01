@@ -92,8 +92,9 @@ def _target_window(wins):
 # 见 dialog_common.kicked_dialog_in_items）；每窗口结果缓存复检间隔，
 # 启动前由调用方 fresh 强制复检（防缓存窗口内拉起已顶号窗口）。
 # 同窗口画面复检间隔（秒）：2026-11-22 由 3s 调为 5s——主进程看板成本
-# （每窗口一次截图+模板匹配，实测 ~50ms）降 40%，检测延迟 ≤6s；启动前
-# resolve_target 的 fresh 复检不受影响，正确性不降
+# （每窗口一次截图+模板匹配，实测 ~50ms）降 40%；2026-12-01 看板轮询
+# 1s→5s 后检测延迟 ≤10s（启动前 resolve_target 的 fresh 复检不受影响）。
+# 顶号检测总开关默认关闭时本间隔不生效（见 kicked_dialog_visible）
 KICKED_CHECK_INTERVAL = 5.0
 _KICKED_CACHE = {}           # hwnd -> (checked_at, kicked)
 _KICKED_LOCK = threading.RLock()
@@ -124,10 +125,17 @@ def _detect_kicked_dialog(win):
 def kicked_dialog_visible(win, fresh=False):
     """窗口画面是否显示「账号在别处登录」提示对话框。
 
-    结果按窗口句柄缓存 KICKED_CHECK_INTERVAL 秒（多开看板 1s 轮询，
-    每个已登录窗口 5s 最多一次截图/模板匹配，无对话框零 OCR 开销）；
+    顶号画面检测总开关（全局设置，默认关闭，2026-12-01 用户要求）：
+    关闭时直接返回 False——零截图/零模板/零 OCR，登录态只按标题账号
+    ID 判定；等专用顶号对话框模板到位后再开启。
+    开启时结果按窗口句柄缓存 KICKED_CHECK_INTERVAL 秒（多开看板 5s
+    轮询，每个已登录窗口最多一次截图/模板匹配，无对话框零 OCR 开销）；
     fresh=True 跳过缓存强制复检（启动前守卫）。
     """
+    from ..core import settings as core_settings  # 函数内导入：device 顶层
+    # 依赖 core 虽合法，但 game 被 core 侧多处延迟导入，保持既有风格
+    if not core_settings.load_kicked_detect():
+        return False
     hwnd = int(getattr(win, "hwnd", 0) or 0)
     now = time.time()
     with _KICKED_LOCK:
@@ -154,7 +162,8 @@ def window_logged_in(win, fresh=False):
     """窗口是否已登录：标题含账号 ID，且画面无顶号提示对话框。
 
     被顶号（标题仍带 ID、画面弹出「其它玩家已经用这个账号登录」标准
-    对话框）一律按未登录处理（2026-11-22 用户规则）。
+    对话框）一律按未登录处理（2026-11-22 用户规则）；顶号画面检测
+    开关关闭时（默认，2026-12-01）只按标题判定、不做画面检测。
     """
     if win is None or role_id_from_title(getattr(win, "title", "")) is None:
         return False

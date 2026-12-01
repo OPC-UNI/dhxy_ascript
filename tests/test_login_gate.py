@@ -36,6 +36,10 @@ def _clean_cache(monkeypatch):
     game.reset_kicked_cache()
     app_utils.reset_session_abort()
     monkeypatch.setattr(app_utils, "log", lambda *a, **k: None)
+    # 顶号画面检测开关默认关闭；本文件测的是检测逻辑本身，统一打开，
+    # 开关关闭的零检测行为由 test_switch_off_skips_screen_check 单独覆盖
+    from src.core import settings as core_settings
+    monkeypatch.setattr(core_settings, "load_kicked_detect", lambda: True)
     yield
     game.reset_kicked_cache()
     app_utils.reset_session_abort()
@@ -89,6 +93,24 @@ def test_detect_capture_failure_is_not_kicked(monkeypatch):
     win = _Win("大话西游2经典版 - 一生所爱 - 甲（ID：111）")
     win.capture = lambda force_activate=False: None
     assert game._detect_kicked_dialog(win) is False
+
+
+def test_switch_off_skips_screen_check(monkeypatch):
+    """顶号画面检测开关关闭（默认，2026-12-01）：零截窗/零 OCR。
+
+    关闭时 window_logged_in 只按标题账号 ID 判定；启动前 fresh 复检
+    同样跳过画面检测（开关是总开关，不是缓存开关）。
+    """
+    from src.core import settings as core_settings
+    monkeypatch.setattr(core_settings, "load_kicked_detect", lambda: False)
+    win = _Win("大话西游2经典版 - 一生所爱 - 甲（ID：111）")
+    calls = []
+    monkeypatch.setattr(game, "_detect_kicked_dialog",
+                        lambda w: calls.append(w) or True)
+    assert game.kicked_dialog_visible(win) is False
+    assert game.kicked_dialog_visible(win, fresh=True) is False
+    assert game.window_logged_in(win) is True   # 标题已登录 = 已登录
+    assert calls == []
 
 
 def test_window_logged_in_cached_and_fresh(monkeypatch):

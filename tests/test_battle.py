@@ -881,3 +881,73 @@ def test_handle_hezi_battle_only_switch_gate(monkeypatch):
     state["on"] = True
     assert battle._handle_hezi(object(), bgr=make_bgr_frame()) is False
     assert calls  # 开关打开：进入盒子识别
+
+
+# ---- 洛阳城修理弹窗兜底（2026-12-01 用户规则） ----
+
+def test_luoyang_position_cache():
+    """位置缓存：洛阳城判定、超龄失效、None 不清除；与 repair 地名一致。"""
+    from src.device import repair
+    assert battle.LUOYANG_MAP == repair.LUOYANG
+    battle.note_map_position(("洛阳城", 321, 110))
+    assert battle.in_luoyang_recent()
+    battle.note_map_position(("长安城", 1, 1))
+    assert not battle.in_luoyang_recent()
+    battle.note_map_position(None)  # 读取失败不清除最近已知位置
+    assert not battle.in_luoyang_recent()
+    battle.note_map_position(("洛阳城", 1, 1))
+    assert battle.in_luoyang_recent(max_age=60)
+    assert not battle.in_luoyang_recent(max_age=-1)  # 缓存超龄按未知
+    battle._last_map_name = None
+    battle._last_map_at = 0.0
+
+
+def test_at_lunhuisi_notes_position_cache(monkeypatch):
+    """归队轮询读到的位置顺带写入 battle 缓存（零额外 OCR 的喂数点）。"""
+    from src.device import team
+    frame = Image.new("RGB", (1378, 831))
+    win = type("_Win", (), {
+        "capture": staticmethod(lambda force_activate=False: frame)})
+    monkeypatch.setattr(team.game_map, "read_map_position",
+                        lambda w, img=None: ("洛阳城", 321, 110))
+    battle._last_map_name = None
+    battle._last_map_at = 0.0
+    ok, _info = team._at_lunhuisi(win())
+    assert ok is False                      # 洛阳城不在轮回司
+    assert battle.in_luoyang_recent()       # 但位置缓存已写入
+    battle._last_map_name = None
+    battle._last_map_at = 0.0
+
+
+def test_watch_loop_luoyang_repair_fallback(monkeypatch):
+    """洛阳城非战斗分支：按 2s 节奏跑修理兜底，复用轮询帧（无任务流程
+    的仅战斗窗口也能点掉队伍共享修理弹窗）。"""
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    polls = {"n": 0}
+
+    def _abort_after_first():
+        polls["n"] += 1
+        return None if polls["n"] == 1 else "test-abort"
+
+    repair_calls = []
+
+    def _repair(win, img=None):
+        repair_calls.append(img is frame)
+        return False
+
+    monkeypatch.setattr(battle, "session_abort_reason", _abort_after_first)
+    monkeypatch.setattr(battle, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(battle, "load_auto_refill", lambda: False)
+    monkeypatch.setattr(battle, "_handle_wuyi_dialog", lambda *a, **k: False)
+    monkeypatch.setattr(battle, "_handle_hezi", lambda *a, **k: False)
+    monkeypatch.setattr(battle, "_handle_repair_dialog", _repair)
+    monkeypatch.setattr(battle.tab_group, "pass_active", False)
+    monkeypatch.setattr(battle.tab_group, "on_leader_screen", lambda win: True)
+    monkeypatch.setattr(battle, "log", lambda *a, **k: None)
+    battle.note_map_position(("洛阳城", 321, 110))
+    win = type("_Win", (), {
+        "capture": staticmethod(lambda force_activate=False: frame)})
+    battle.watch_loop(win())
+    assert repair_calls == [True]  # 复用轮询帧、恰好一次
+    battle._last_map_name = None
+    battle._last_map_at = 0.0

@@ -154,6 +154,28 @@ def save_debug_ui_unlocked(on):
     return {"status": "success"}
 
 
+# ---- 多开窗口顶号检测（UI 开关，全局设置，KeyValue 持久化，默认关闭；
+#      2026-12-01 用户要求先关掉：当前实现用通用「标准对话框」模板门控 +
+#      对话区 OCR 文案判定，窗口上只要挂着任意标准对话框（战斗/任务对话）
+#      主进程就每 5s（KICKED_CHECK_INTERVAL）截窗+OCR 一次，白烧 CPU。
+#      等专用顶号对话框模板到位后再开启。关闭时登录态只按标题账号 ID
+#      判定、不做画面检测——实现见 device/game.kicked_dialog_visible；
+#      任务进程内基于已有对话区 OCR 的顶号中止（abort_if_kicked）是零
+#      额外开销的兜底，不受本开关影响） ----
+_KICKED_DETECT_KEY = "kicked_detect"
+
+
+def load_kicked_detect():
+    """读取多开窗口顶号检测开关（首次默认关闭）。"""
+    return bool(KeyValue.get(_KICKED_DETECT_KEY, False))
+
+
+def save_kicked_detect(on):
+    """保存多开窗口顶号检测开关，返回操作结果。"""
+    _kv_save(_KICKED_DETECT_KEY, bool(on))
+    return {"status": "success"}
+
+
 # ---- 软件更新（系统页「关于」；config.json 持久化，覆盖升级保留） ----
 _UPDATE_AUTO_CHECK_KEY = "update_auto_check"
 _UPDATE_LAST_CHECK_KEY = "update_last_check_ts"
