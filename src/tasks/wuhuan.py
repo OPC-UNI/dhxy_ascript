@@ -2,21 +2,23 @@
 
 流程：
 0. 任务追踪中已有「五环[五环]」任务（续跑）→ 跳过准备与领取，直接跟踪
-1. 准备（任务开始一次）：打开背包检查是否已有项链，有则跳过购买；
-   没有则确保在长安（不在则世界地图点击长安）
+1. 准备（任务开始一次）：按还需完成的次数准备可交装备——水晶珠链 /
+   夜魔斗篷 / 神行靴任意组合、可重复，件数 = 还需完成的五环次数（用户
+   2026-12-02）。打开背包逐储物格统计已有件数，已达到需求则跳过购买；
+   不足的差额确保在长安（不在则世界地图点击长安）
    → 坐标化寻路到布店门口（长安 130,128 附近）
    → 到达门口先确保降落（飞行中无法点击进店：开飞行驭器面板识别飞行
      状态、飞行中自动点降落，检查失败不阻断）→ 进入服装店 →
      点老板（牛记布店固定坐标 643,463）→ 对话框点「我想买点东西」
-   → 轮询等待商店面板打开（项链图标出现）→ 匹配项链图标后鼠标移过去
-     左键点击两次 → 点购买（购买 2 件 2 级装备）
+   → 轮询等待商店面板打开（水晶珠链图标出现）→ 匹配图标后鼠标移过去
+     点击差额次数 → 点购买（差额件数 2 级装备；服装店可买到的即水晶珠链）
 2. 任务循环（次数按通用设置-任务次数）：
    - 到云游大师：坐标化寻路到长安 95,175 附近
      → 点击领取任务按钮 → 对话框点绿色选项「我可以帮助这些人」→ 任务出现在追踪面板
    - 点击五环任务追踪绿字 → 战斗（战斗线程自动处理）或提交装备
-     （对话点「刚好我这里有，送你啦」→ 给与面板检索项链并点击选中
-     → 点给与按钮完成；未找到则切换背包储物格再找，
-     全部切换后仍未找到即终止任务）
+     （对话点「刚好我这里有，送你啦」→ 给与面板按 300环同款链路
+     ——逐储物格图标定位 + 悬停提示名复核——提交水晶珠链/夜魔斗篷/
+     神行靴任意一件 → 点给与按钮完成；图标全部未命中判定缺装备并终止）
      → 继续点击绿字 → 任务从追踪消失即完成一次
 3. 完成后回到云游大师领取下一次；达到次数上限、领取时出现活力值不足
    对话框（按五环设置分流：开关开启点「不差那点小钱，快给我任务吧。」
@@ -52,6 +54,7 @@ from ..core.settings import (load_task_counts,                # 任务次数上�
                              load_wuhuan_vitality_continue)   # 活力不足继续任务开关（五环设置）
 from ..workflows.follow import (follow_task,
                                DEFAULT_DIALOG_OPTION_MAP as DIALOG_OPTION_MAP)  # 共享跟踪引擎/默认对话表
+from ..workflows import give_flow  # 300环同款给与链路（图标定位+悬停读名）
 from ..device.dialog_common import click_dialog_green_option as _click_dialog_green_option  # 选项缓存点击
 from ..device import zuoqi  # 飞行驭器（进服装店前降落检查：飞行中无法点击进店）
 from ..device.dialog_common import (_dialog_text_present,
@@ -100,7 +103,6 @@ SHOP_OWNER_POS = (643, 463)                         # 牛记布店老板坐标�
 FUZHUANGDIAN_XIANGLIAN_ICON = item_catalog.icon("xianglian")  # 服装店项链（21.png）
 GOUMAI_ICON = "goumai.png"                          # 购买按钮（24.png）
 BUY_DIALOG_OPTION = "我想买点东西"
-EQUIPMENT_COUNT = 2                                 # 购买 2 件 2 级装备
 CLAIM_DIALOG_TEXT = "在我初入江湖时，有幸得到前辈大侠相助"  # 领取对话框文案
 CLAIM_DIALOG_OPTION = "我可以帮助这些人"            # 领取对话框绿色选项
 VITALITY_DIALOG_TEXT = "您的活力值在领取本次五环任务后将不足1800"  # 活力值不足对话框文案
@@ -131,13 +133,44 @@ _congrats_seen_this_follow = False
 # 面板预期窗口内不点」的任务专属抑制。
 _give_expected_until = 0.0   # 给与面板预期截止（此窗口内不做剧情对话点屏，
                              # 防把手持给与流程的 NPC 对话误推进关闭）
+_last_give_try = 0.0         # 提交装备上次尝试时间（瞬态失败限频，见
+                             # GIVE_RETRY_INTERVAL）
 _story_dismisser = StoryDialogDismisser(
     known_texts=DIALOG_OPTION_MAP,  # 已知选项对话：选项未渲染时只等待
     allow_dismiss=lambda: time.time() >= _give_expected_until)
 GIVE_ICON = "give_title.png"          # 给与面板标志（横幅「给与」静态标题区，32x114）
 GIVE_BTN_ICON = "give_btn.png"                      # 给与按钮（28.png，OCR 读作「给子」）
-XIANGLIAN_ICON = item_catalog.icon("xianglian")       # 项链（与商店/给与面板行格式相同，实测给与面板匹配 1.0）
+XIANGLIAN_ICON = item_catalog.icon("xianglian")       # 水晶珠链（服装店 2 级装备，提示名实机复核 2026-12-02；给与面板匹配 1.0）
 MISSING_EQUIPMENT_INFO = "缺少五环装备"              # 终止原因描述
+# ---- 五环可交装备（用户 2026-12-02）----
+# 水晶珠链（服装店 2 级装备，悬停提示首行；「项链」只是它的通用别名，
+# 背包目录名 2026-12-02 实机复核更正）/ 夜魔斗篷 / 神行靴，任意一件
+# 可交、次数可重复（做两轮就交任意两件，两件水晶珠链也行）。需要准备
+# 的件数 = 还需完成的五环次数；背包已有件数不足的差额去服装店购买
+# 水晶珠链（服装店能识别并买到的装备即它）。
+EQUIPMENT_NAMES = ("水晶珠链", "夜魔斗篷", "神行靴")
+# 悬停提示名关键词：名称里可能被 OCR 读错的字不能进关键词（「夜魔斗篷」
+# 实机提示框 OCR 会漏「篷」的竹字头读成「逢」，用稳定前缀「夜魔」；
+# 水晶珠链用「水晶」）——关键词只负责定位名称行，完整名称由
+# EQUIPMENT_ACCEPT_NAMES 复核。
+EQUIPMENT_HOVER_KEYWORDS = {"水晶珠链": "水晶", "夜魔斗篷": "夜魔",
+                            "神行靴": "神行"}
+# 名称复核允许的 OCR 变体（图标命中后悬停读名，防给错；变体只放宽同形字）
+EQUIPMENT_ACCEPT_NAMES = {
+    "水晶珠链": ("水晶珠链",),
+    "夜魔斗篷": ("夜魔斗篷", "夜魔斗逢", "夜魔斗蓬"),
+    "神行靴": ("神行靴",),
+}
+# 背包统计阈值（与 bag-item-register 采集脚本「已登记图标跳过」同 0.9）：
+# 宁可少算多买一件（项链可再买），也不把别的装备弱匹配算成已有导致
+# 提交时缺装备。
+EQUIP_COUNT_THRESHOLD = 0.9
+# 每日五环上限（游戏提示「今天你已经完成过此任务两次」）：次数设置
+# 为 0（不限）时，准备装备按每日上限算件数。
+WUHUAN_DAILY_MAX = 2
+# 提交装备瞬态失败的重试间隔（面板仍在：悬停未读到名称/给与按钮未
+# 定位，不代表缺装备）；缺物判定（图标全未命中）不受限频，立即终止。
+GIVE_RETRY_INTERVAL = 5.0
 # ---- 完成标记 ----
 COMPLETE_DIALOG_TEXT = "恭喜你完成了今天五环任务"    # 今日五环全部完成的对话框文案
 COMPLETE_INFO = "今日五环任务已完成"                 # 结束状态描述
@@ -349,8 +382,8 @@ def _enter_cloth_shop(win, tag="[五环]"):
     close_scene_panels(win, "五环")
     # 飞行中无法点击进入服装店（空中进店点击无效，用户 2026-11-07 确认）：
     # 进店前先确保降落——开飞行驭器面板识别飞行状态（降落按钮在场=飞行中，
-    # 点降落；未飞行空操作），再关面板防遮挡进店点击。仅在任务开始买装备
-    # 时执行一次（_buy_equipments 每任务一次），面板开合开销可接受。
+    # 点降落；未飞行空操作），再关面板防遮挡进店点击。仅在任务开始准备装备
+    # 不足时购买（_buy_equipments 每任务至多一次），面板开合开销可接受。
     # 降落检查失败不阻断：真飞行中进店点击会失败、由 SHOP_ENTER_TIMEOUT
     # 兜底后整轮重试（下轮再查降落），瞬态检查失败不影响正常进店
     ok, info = zuoqi.ensure_landed(win)
@@ -382,25 +415,29 @@ def _enter_cloth_shop(win, tag="[五环]"):
     return False, "进入服装店后未出现购买对话框"
 
 
-def _buy_equipments(win):
-    """进入服装店购买 2 件 2 级装备（项链）。返回 (是否成功, 描述)。"""
+def _buy_equipments(win, count):
+    """进入服装店购买 count 件 2 级装备（水晶珠链）。返回 (是否成功, 描述)。
+
+    count = 背包可交装备与还需完成次数的差额（用户 2026-12-02：做几次
+    五环就备几件，不做固定 2 件）。
+    """
     ok, info = _enter_cloth_shop(win)
     if not ok:
         return False, info
     # 进店成功时面板已确认打开（_enter_cloth_shop 内轮询确认）；此处再取
-    # 一次项链位置直接用于点击（单帧快速断言，非单次判定的成败依据）
+    # 一次水晶珠链位置直接用于点击（单帧快速断言，非单次判定的成败依据）
     ok, pt = _wait_shop_open(win, timeout=0.0)
     if not ok:
-        return False, "商店中未找到服装店项链"
-    precise_click(win, pt[0], pt[1], times=EQUIPMENT_COUNT, interval=0.4)  # 0.4s 间隔避免被识别为双击
-    log(f"[五环] 已点击项链 {EQUIPMENT_COUNT} 次", "SYS")
+        return False, "商店中未找到服装店水晶珠链"
+    precise_click(win, pt[0], pt[1], times=count, interval=0.4)  # 0.4s 间隔避免被识别为双击
+    log(f"[五环] 已点击水晶珠链 {count} 次", "SYS")
     # 点购买完成
     pt = game_map.find_template(win, GOUMAI_ICON)
     if pt is None:
         return False, "未找到购买按钮"
     human_click(win, pt[0], pt[1])
     log("[五环] 已点击购买", "SYS")
-    return True, f"已购买 {EQUIPMENT_COUNT} 件 2 级装备"
+    return True, f"已购买 {count} 件 2 级装备"
 
 
 def verify_cloth_shop_flow(win):
@@ -1047,28 +1084,111 @@ def verify_claim_flow(win):
     return False, "点击领取任务按钮后未出现对话面板"
 
 
-def _prepare(win):
-    """任务开始前准备：先检查背包是否已有项链，没有再去服装店购买。
+def _equipment_entries():
+    """可交五环装备的物品目录条目（水晶珠链/夜魔斗篷/神行靴，用户 2026-12-02）。"""
+    entries = []
+    for name in EQUIPMENT_NAMES:
+        hits = item_catalog.find_all_by_name(name)
+        if not hits:
+            log(f"[五环] 物品目录未登记「{name}」，本次不使用该装备", "WARN")
+            continue
+        entries.append(hits[0])
+    return entries
 
-    返回 (是否成功, 描述)。
+
+def _equip_name_accepted(entry, name):
+    """悬停提示名是否确实是该装备（允许已实机确认的同形字 OCR 变体）。"""
+    if not name:
+        return False
+    allowed = EQUIPMENT_ACCEPT_NAMES.get(entry.name, (entry.name,))
+    return any(a in name for a in allowed)
+
+
+def _count_equipments(win, entries):
+    """背包普通储物格里可交装备的件数（逐储物格高置信图标命中）。
+
+    返回 {名称: 件数}；背包打不开/物品目录为空返回 None（调用方按需求
+    全量购买兜底）。阈值 0.9 与采集脚本「已登记图标跳过」一致：宁可
+    少算多买一件，不把别的装备弱匹配算成已有导致提交缺口。同一储物格
+    内被多个模板命中同一格只计一件；逐格切换统计，普通储物格与给与
+    面板同列（任务储物格不可交，不统计）。
     """
-    # 打开背包检查项链（含储物格切换搜索）
-    ok, info = bag.open_bag(win)
-    if not ok:
-        log(f"[五环] 打开背包失败: {info}，直接前往服装店购买", "WARN")
-        return _buy_equipments(win)
-    item, desc = bag.find_item_with_slots(win, XIANGLIAN_ICON, "项链")
-    if item is not None:
-        log(f"[五环] 背包中已有项链（{desc}，匹配度 {item.confidence:.2f}），跳过购买", "SYS")
-        ok2, info2 = bag.close_bag(win)
-        if not ok2:
-            log(f"[五环] {info2}", "WARN")
-        return True, "背包中已有装备，跳过购买"
-    log(f"[五环] 背包中未找到项链（{desc}），前往服装店购买", "SYS")
+    if not entries:
+        return {}
+    if not bag.is_bag_open(win):
+        ok, info = bag.open_bag(win)
+        if not ok:
+            log(f"[五环] 打开背包统计装备失败: {info}", "WARN")
+            return None
+    anchor = bag.find_bag_box(win)
+    region = None
+    if anchor is not None:
+        bx, by = anchor
+        region = (max(0, bx + bag.BAG_GRID_DX[0] - 34),
+                  max(0, by + bag.BAG_GRID_DY[0] - 34),
+                  bx + bag.BAG_GRID_DX[-1] + 34,
+                  by + bag.BAG_GRID_DY[-1] + 34)
+    base = bag.find_box_one_close(win)
+    if base is None:
+        slots = [None]
+        log("[五环] 未找到储物格切换按钮，只统计当前储物格", "WARN")
+    else:
+        slots = bag.storage_slot_offsets(win, base)
+    counts = {e.name: 0 for e in entries}
+    for i, off in enumerate(slots):
+        if off is not None:
+            if not bag.is_slot_panel_open(win):
+                log(f"[五环] 背包面板不在前台，停止装备统计"
+                    f"（已统计 {i} 个储物格）", "WARN")
+                break
+            human_click(win, base.x, base.y + off)
+            time.sleep(0.1)  # 等待储物格切换
+        img = win.capture(force_activate=False)
+        if img is None:
+            continue
+        bgr = game_map.bgr_frame(img)
+        slot_pts = []
+        for ent in entries:
+            for _score, x, y in game_map.match_frame_all(
+                    bgr, ent.icon, threshold=EQUIP_COUNT_THRESHOLD,
+                    region=region):
+                # 同一格多模板命中只计一件（本格内去重；不同储物格同
+                # 坐标是不同物品，必须分别计）
+                if any(abs(x - px) <= 12 and abs(y - py) <= 12
+                       for px, py in slot_pts):
+                    continue
+                slot_pts.append((x, y))
+                counts[ent.name] += 1
+    return counts
+
+
+def _prepare(win, need):
+    """任务开始前准备：按还需完成的五环次数准备可交装备。
+
+    need：还需完成的次数（= 需要的可交装备件数）。背包已有件数达到
+    需求则跳过购买；不足的差额到服装店购买水晶珠链（服装店可识别并
+    买到的 2 级装备即它）。返回 (是否成功, 描述)。
+    """
+    if need <= 0:
+        return True, "无需准备装备"
+    entries = _equipment_entries()
+    counts = _count_equipments(win, entries)
     ok2, info2 = bag.close_bag(win)
     if not ok2:
         log(f"[五环] {info2}", "WARN")
-    return _buy_equipments(win)
+    if counts is None:
+        log(f"[五环] 无法统计背包装备，按需求购买 {need} 件", "WARN")
+        return _buy_equipments(win, need)
+    have = sum(counts.values())
+    detail = "、".join(f"{n}×{c}" for n, c in counts.items())
+    if have >= need:
+        log(f"[五环] 背包可交装备 {have} 件 ≥ 需要 {need} 件"
+            f"（{detail}），跳过购买", "SYS")
+        return True, f"背包已有 {have} 件可交装备，跳过购买"
+    short = need - have
+    log(f"[五环] 背包可交装备 {have} 件 < 需要 {need} 件（{detail}），"
+        f"还需购买 {short} 件水晶珠链", "SYS")
+    return _buy_equipments(win, short)
 
 
 def _dismiss_story_dialog(win, items, img_np):
@@ -1086,9 +1206,11 @@ def _handle_submit_dialog(win, items, img_np):
     完成标记优先：对话「恭喜你完成了今天五环任务」出现 → 抛 DailyComplete
     结束任务循环（今日五环全部完成）。
     阶段一：对话「我在这里练级…」出现 → 点绿色选项「刚好我这里有，送你啦」；
-    阶段二：给与面板打开 → 检索项链（含储物格切换）→ 点击选中 → 点给与按钮完成。
+    阶段二：给与面板打开 → 按 300环同款链路（逐储物格图标定位 + 悬停
+    提示名复核）提交水晶珠链/夜魔斗篷/神行靴任意一件（用户 2026-12-02）。
     给与面板打开时优先走阶段二（跨轮询续接）；
-    全部储物格切换后仍未找到 → 抛 MissingEquipment 终止任务。
+    三类装备图标全部未命中（判缺物）→ 抛 MissingEquipment 终止任务；
+    瞬态失败（提示名未读到/给与按钮未定位）保留面板下轮重试。
     兜底：无绿字选项的标准对话框（NPC 剧情台词）点屏幕中间推进/关闭
     （见 _dismiss_story_dialog）——不处理会常驻屏幕持续触发对话区 OCR。
     返回是否已处理。
@@ -1140,23 +1262,39 @@ def _handle_submit_dialog(win, items, img_np):
 
 
 def _do_give(win):
-    """给与面板已打开：检索项链 → 点击选中 → 点击给与按钮完成给与。"""
-    global _give_expected_until
-    item, desc = bag.find_item_with_slots(win, XIANGLIAN_ICON, "项链")
-    if item is None:
-        log(f"[五环] {desc}", "WARN")
-        raise MissingEquipment("给与面板中未找到项链（已切换全部储物格）")
-    log(f"[五环] 找到项链（{desc}，匹配度 {item.confidence:.2f}），点击选中", "SYS")
-    human_click(win, item.x, item.y)
-    time.sleep(0.5)  # 等待选中
-    pt = game_map.find_template(win, GIVE_BTN_ICON)
-    if pt is None:
-        log("[五环] 未找到给与按钮，等待下次轮询重试", "WARN")
-        return True  # 面板仍在，下次轮询从阶段二继续
-    human_click(win, pt[0], pt[1])
-    _give_expected_until = 0.0  # 给与完成：剧情对话点屏推进恢复正常
-    log("[五环] 已点击给与按钮，装备给与完成", "SYS")
-    return True
+    """给与面板已打开：提交任意一件可交装备（300环同款链路）。
+
+    give_flow.pick_and_give_any_of：逐储物格**一帧同时匹配**水晶珠链/
+    夜魔斗篷/神行靴三种图标 → 命中格按候选顺序悬停读名复核 → 第一个
+    通过的选中并点给与（用户 2026-12-02：三种都可以提交，不要求特定
+    装备）。每格只扫一次，缺的候选不会各自空扫全部储物格。全部候选
+    图标一个都没命中（判缺物）才抛 MissingEquipment 终止任务；瞬态
+    失败（提示名未读到/给与按钮未定位）保留面板，按 GIVE_RETRY_INTERVAL
+    节流后下一轮重试，不能当缺装备处理。
+    """
+    global _give_expected_until, _last_give_try
+    now = time.time()
+    if now - _last_give_try < GIVE_RETRY_INTERVAL:
+        return True  # 瞬态失败限频：面板仍在，稍后重试
+    _last_give_try = now
+    entries = _equipment_entries()
+    candidates = [
+        (ent.icon, EQUIPMENT_HOVER_KEYWORDS.get(ent.name, ent.name),
+         lambda n, e=ent: _equip_name_accepted(e, n))
+        for ent in entries
+    ]
+    status, info = give_flow.pick_and_give_any_of(
+        win, candidates, prefix="五环")
+    if status == "given":
+        _give_expected_until = 0.0  # 给与完成：剧情对话点屏推进恢复正常
+        _last_give_try = 0.0
+        log(f"[五环] 提交装备：{info}", "SYS")
+        return True
+    if status == "absent":
+        raise MissingEquipment(
+            "给与面板未找到可交装备（水晶珠链/夜魔斗篷/神行靴，已切换全部储物格）")
+    log(f"[五环] 提交装备瞬态失败：{info}，保留面板下一轮重试", "WARN")
+    return True  # 面板仍在，下次轮询从阶段二继续
 
 
 def _wuhuan_progress_key(items, img_np):
@@ -1393,8 +1531,12 @@ def run_loop(win, cycle_interval=3.0):
                 f"先准备装备，随后在云游大师处等待到点领取", "SYS")
     # 续跑场景：任务已在追踪中则跳过购买装备（首次领取时再走完整流程）
     if not tracked:
+        # 准备件数 = 还需完成的次数（用户 2026-12-02：做几次就备几件
+        # 可交装备）；次数设 0=不限时按每日上限算
+        target = max_rounds if max_rounds > 0 else WUHUAN_DAILY_MAX
+        need = max(0, target - done)
         debug_overlay.set_phase("准备阶段")  # 看板阶段
-        ok, info = _prepare(win)
+        ok, info = _prepare(win, need)
         if not ok:
             return f"准备阶段失败：{info}"
         log(f"[五环] {info}", "SYS")

@@ -4,6 +4,7 @@ from difflib import SequenceMatcher
 
 import numpy as np
 
+from src.device import items as item_catalog
 from src.device import task_tracker
 from src.tasks import wuhuan
 
@@ -253,7 +254,7 @@ def test_buy_equipments_lands_before_enter(monkeypatch):
     """到达布店门口后：先清理面板，再做降落检查（ensure_landed → 关面板），
     再点进店入口——顺序不可颠倒（飞行中进店点击无效）。"""
     events, clicks = _buy_env(monkeypatch, land_ok=True)
-    ok, desc = wuhuan._buy_equipments(None)
+    ok, desc = wuhuan._buy_equipments(None, 2)
     assert ok
     assert events == ["arrived", "panels", "landed", "closed"]
     assert wuhuan.CLOTH_SHOP_ENTER_POS in clicks
@@ -263,7 +264,7 @@ def test_buy_equipments_enter_proceeds_when_land_check_fails(monkeypatch):
     """降落检查失败不阻断：照常关面板并尝试进店（真飞行中进店失败由
     SHOP_ENTER_TIMEOUT 兜底后整轮重试，瞬态检查失败不影响正常进店）。"""
     events, clicks = _buy_env(monkeypatch, land_ok=False)
-    ok, desc = wuhuan._buy_equipments(None)
+    ok, desc = wuhuan._buy_equipments(None, 2)
     assert ok
     assert events == ["arrived", "panels", "landed", "closed"]
     assert wuhuan.CLOTH_SHOP_ENTER_POS in clicks
@@ -409,10 +410,123 @@ def test_buy_equipments_waits_shop_panel_render(monkeypatch):
         return base_find(win, icon, threshold)
 
     monkeypatch.setattr(wuhuan.game_map, "find_template", _slow_render)
-    ok, desc = wuhuan._buy_equipments(None)
+    ok, desc = wuhuan._buy_equipments(None, 2)
     assert ok
     assert calls["n"] > 3  # 确实轮询等待了面板渲染
     assert wuhuan.SHOP_OWNER_POS in clicks
+
+
+# ---- 五环可交装备与按次数准备（用户 2026-12-02：项链/夜魔斗篷/神行靴
+#      任意一件可交；准备件数 = 还需完成次数，不足差额才购买） ----
+
+def test_prepare_buys_only_shortfall(monkeypatch):
+    """准备件数=还需完成次数：已有达需求跳过购买，不足只买差额。"""
+    calls = []
+    monkeypatch.setattr(wuhuan, "_equipment_entries", lambda: [])
+    monkeypatch.setattr(wuhuan, "_count_equipments",
+                        lambda win, entries: {"项链": 1, "夜魔斗篷": 0,
+                                              "神行靴": 0})
+    monkeypatch.setattr(wuhuan.bag, "close_bag", lambda win: (True, ""))
+    monkeypatch.setattr(wuhuan, "_buy_equipments",
+                        lambda win, count: calls.append(count)
+                        or (True, f"已购买 {count} 件"))
+    monkeypatch.setattr(wuhuan, "log", lambda msg, level="INFO": None)
+
+    assert wuhuan._prepare(None, 2)[0] is True
+    assert calls == [1]  # 已有 1 件，还需 1 件
+    assert wuhuan._prepare(None, 1)[0] is True
+    assert calls == [1]  # 已有 1 件 ≥ 需要 1 件，不再购买
+    assert wuhuan._prepare(None, 0)[0] is True
+    assert calls == [1]  # 无需准备
+
+    # 一件都没有 → 按需求全量购买；统计失败 → 无法确认已有，也按需求买
+    monkeypatch.setattr(wuhuan, "_count_equipments",
+                        lambda win, entries: {"项链": 0, "夜魔斗篷": 0,
+                                              "神行靴": 0})
+    assert wuhuan._prepare(None, 2)[0] is True
+    assert calls == [1, 2]
+    monkeypatch.setattr(wuhuan, "_count_equipments",
+                        lambda win, entries: None)
+    assert wuhuan._prepare(None, 2)[0] is True
+    assert calls == [1, 2, 2]
+
+
+def test_count_equipments_dedupes_cell_across_icons_per_slot(monkeypatch):
+    """统计：同格多模板命中只计一件；不同储物格同坐标分别计件。"""
+    class _Base:
+        x, y = 100, 200
+
+    frames = iter([object(), object()])
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return next(frames)
+
+    entries = [item_catalog.find_all_by_name(n)[0]
+               for n in ("水晶珠链", "夜魔斗篷", "神行靴")]
+    icons = {e.name: e.icon for e in entries}
+    hits = {icons["水晶珠链"]: [(1.0, 600, 400), (1.0, 700, 400)],
+            icons["夜魔斗篷"]: [(1.0, 600, 400)],  # 与水晶珠链同格 → 去重
+            icons["神行靴"]: []}
+    monkeypatch.setattr(wuhuan.bag, "is_bag_open", lambda win: True)
+    monkeypatch.setattr(wuhuan.bag, "find_bag_box", lambda win: None)
+    monkeypatch.setattr(wuhuan.bag, "find_box_one_close", lambda win: _Base())
+    monkeypatch.setattr(wuhuan.bag, "storage_slot_offsets",
+                        lambda win, base: [0, 35])
+    monkeypatch.setattr(wuhuan.bag, "is_slot_panel_open", lambda win: True)
+    monkeypatch.setattr(wuhuan, "human_click", lambda win, x, y: None)
+    monkeypatch.setattr(wuhuan.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wuhuan.game_map, "bgr_frame", lambda img: "bgr")
+    monkeypatch.setattr(
+        wuhuan.game_map, "match_frame_all",
+        lambda bgr, icon, threshold=0.8, region=None: hits[icon])
+    counts = wuhuan._count_equipments(_Win(), entries)
+    # 每格 2 件（第二件是另一格；同格的斗篷命中不重复计）×2 个储物格
+    assert counts == {"水晶珠链": 4, "夜魔斗篷": 0, "神行靴": 0}
+
+
+def test_do_give_tries_three_candidates_in_order(monkeypatch):
+    """三种装备都可以提交：候选按 水晶珠链→夜魔斗篷→神行靴 传给同一条
+    批量扫描链路（每格一帧匹配全部图标），命中任一即完成并复位给与窗口。"""
+    wuhuan._last_give_try = 0.0
+    wuhuan._give_expected_until = 123.0
+    seen = {}
+
+    def _pick(win, candidates, prefix=""):
+        seen["keywords"] = [keyword for _i, keyword, _a in candidates]
+        accept = {keyword: fn for _i, keyword, fn in candidates}
+        assert accept["水晶"]("水晶珠链")
+        assert not accept["水晶"]("夜魔斗篷")
+        assert accept["夜魔"]("夜魔斗逢")  # 实机 OCR 漏竹字头变体
+        assert not accept["夜魔"]("神行符")  # 名称相近的其它物品不得误给
+        assert accept["神行"]("神行靴")
+        return "given", "已给与「夜魔斗篷」"
+
+    monkeypatch.setattr(wuhuan.give_flow, "pick_and_give_any_of", _pick)
+    monkeypatch.setattr(wuhuan, "log", lambda msg, level="INFO": None)
+    assert wuhuan._do_give(None) is True
+    assert seen["keywords"] == ["水晶", "夜魔", "神行"]
+    assert wuhuan._give_expected_until == 0.0
+    assert wuhuan._last_give_try == 0.0
+
+
+def test_do_give_absent_raises_transient_retries(monkeypatch):
+    """三类图标全未命中=缺装备（终止任务）；瞬态失败保留面板下轮重试。"""
+    monkeypatch.setattr(wuhuan, "log", lambda msg, level="INFO": None)
+    wuhuan._last_give_try = 0.0
+    monkeypatch.setattr(wuhuan.give_flow, "pick_and_give_any_of",
+                        lambda *a, **k: ("absent", "没有图标"))
+    raised = False
+    try:
+        wuhuan._do_give(None)
+    except wuhuan.MissingEquipment:
+        raised = True
+    assert raised, "三类装备都缺物时必须抛 MissingEquipment 终止任务"
+
+    wuhuan._last_give_try = 0.0  # 解除上一轮限频
+    monkeypatch.setattr(wuhuan.give_flow, "pick_and_give_any_of",
+                        lambda *a, **k: ("transient", "悬停未读到名称"))
+    assert wuhuan._do_give(None) is True
 
 
 # ---- 无选项剧情对话点屏推进（2026-11-10：NPC 剧情台词常驻屏幕命中

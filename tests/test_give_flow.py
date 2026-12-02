@@ -396,6 +396,35 @@ def test_pick_and_give_reports_hover_name_miss_separately(monkeypatch):
     assert "三级配饰盒子" in info
 
 
+def test_pick_and_give_any_of_picks_first_accepted_candidate(monkeypatch):
+    """多候选提交：每格一帧匹配全部候选图标，按候选顺序悬停读名，
+    读不到/名称不符继续，第一个复核通过即给与（缺的候选不空转全格）。"""
+    slots = [
+        ("储物格 1/5", {"item_a.png": [(600, 320)],
+                        "item_b.png": [(680, 320)]}),
+        ("储物格 2/5", {"item_b.png": [(600, 365)]}),
+    ]
+    monkeypatch.setattr(
+        give_flow, "iter_slot_candidates",
+        lambda win, icons, prefix="", **k: iter(slots))
+    reads = {("甲", 600): None,          # 甲悬停读不到名称（瞬态）
+             ("乙", 680): "乙",           # 名称不完整 → 复核不通过
+             ("乙", 600): "乙物品"}       # 命中
+    monkeypatch.setattr(give_flow, "hover_item_name",
+                        lambda win, pt, kw: reads.get((kw, pt[0])))
+    given = []
+    monkeypatch.setattr(give_flow, "_click_and_give",
+                        lambda win, pt, name, prefix:
+                        given.append((pt, name)) or (True, f"已给与「{name}」"))
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    status, info = give_flow.pick_and_give_any_of(object(), [
+        ("item_a.png", "甲", lambda n: "甲" in n),
+        ("item_b.png", "乙", lambda n: "乙物品" in n),
+    ])
+    assert status == "given" and "乙物品" in info
+    assert given == [((600, 365), "乙物品")]
+
+
 def test_read_tooltip_full_accepts_regex_keyword(monkeypatch):
     """类名别名用正则取提示行：「五叶属性卡」不中，「稀有五行属性卡！」命中。"""
     import re

@@ -80,9 +80,14 @@ ITEMS = {
         "sheyaoxiang", "摄妖香", "sheyaoxiang.png", BAG,
         "自动使用摄妖香（bag.use_sheyaoxiang）；模板带数量角标",
         threshold=0.69),
+    # 五环可交装备（2026-12-02 实机悬停复核）：提示框首行是「水晶珠链」
+    # （描述行「水晶串起的项链」、装备部位=项链），「项链」只是通用
+    # 别名（沿用任务/日志口径）。图标为服装店商品模板，背包与给与面板
+    # 实测均 1.00。
     "xianglian": ItemDef(
-        "xianglian", "项链", "fuzhuangdian_xianglian.png", BAG,
-        "五环购买/给与（与服装店同一模板）"),
+        "xianglian", "水晶珠链", "fuzhuangdian_xianglian.png", BAG,
+        "五环购买/给与（服装店 2 级装备；背包/给与面板模板 1.00）",
+        aliases=("项链",)),
     "jiuzhuanhuanhuntang": ItemDef(
         "jiuzhuanhuanhuntang", "九转还魂汤",
         "kezhan__jiuzhuanhuanhuntang.png", BAG, "客栈给与-苏巧儿"),

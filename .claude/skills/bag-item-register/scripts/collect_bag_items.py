@@ -5,10 +5,12 @@
 用法（仓库根，项目 venv 的 python）：
 
     python .claude/skills/bag-item-register/scripts/collect_bag_items.py \
-        [--window 角色名] [--slot all|current|1|1-2|1,3] [--overwrite] [--dry-run]
+        [--window 角色名] [--slot all|current|1|1-2|1,3] [--overwrite]
+        [--include-equip] [--dry-run]
 
 默认采集 1-5 全部储物格、不重复采集（已登记名称/图标跳过）；--overwrite
 只覆盖自动录入条目（item_bag.py 的 bag_* key）的图标，手写条目不覆盖。
+--include-equip 打开人物装备录入（默认跳过；用户 2026-12-02 要求）。
 所有窗口操作走项目静默通道（不移动物理鼠标、不抢前台）；脚本有界、
 不写 while True。
 """
@@ -408,8 +410,13 @@ def _baby_equip_level(texts):
     return 0
 
 
-def _register(records, role, overwrite, dry_run):
-    """records → 合并/写盘。返回统计 dict。"""
+def _register(records, role, overwrite, dry_run, include_equip=False):
+    """records → 合并/写盘。返回统计 dict。
+
+    include_equip：人物装备也录入（用户 2026-12-02）。默认按 2026-11-29
+    规则跳过人物装备；开启后按普通物品登记（自动条目），并在 note 标注
+    「人物装备」，提示框裁片存预览目录供人工核对规范名。
+    """
     existing = {name: (key, icon, note)
                 for key, name, icon, note in item_bag.BAG_ITEMS}
     hand_names = set()
@@ -443,11 +450,22 @@ def _register(records, role, overwrite, dry_run):
             continue
         seen.add(name)
         texts = rec.get("texts", [])
-        if any(mark in t for t in texts for mark in CHAR_EQUIP_MARKS):
+        char_equip = any(mark in t for t in texts
+                         for mark in CHAR_EQUIP_MARKS)
+        if char_equip:
             stats["equip"] += 1
-            print(f"[SKIP-EQUIP] {name}（{rec['page']} 第{rec['cell'][0] + 1}行"
-                  f"第{rec['cell'][1] + 1}列，人物装备不采集）")
-            continue
+            if not include_equip:
+                print(f"[SKIP-EQUIP] {name}（{rec['page']} 第{rec['cell'][0] + 1}行"
+                      f"第{rec['cell'][1] + 1}列，人物装备不采集）")
+                continue
+            print(f"[EQUIP] {name}（{rec['page']} 第{rec['cell'][0] + 1}行"
+                  f"第{rec['cell'][1] + 1}列，人物装备录入）")
+            # 提示框裁片供人工核对规范名（OCR 可能读错同形字）
+            if rec.get("box") and rec.get("hover_img") is not None:
+                PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+                rec["hover_img"].crop(rec["box"]).save(
+                    PREVIEW_DIR / f"equip_tip_{name}_{rec['page']}.png")
+        note_extra = "，人物装备" if char_equip else ""
         baby_level = _baby_equip_level(texts)
         if baby_level is not None:
             if name in hand_names:
@@ -471,7 +489,7 @@ def _register(records, role, overwrite, dry_run):
                 continue
             key, icon, _old_note = existing[name]
             note = (f"{role}背包 {rec['page']} 第{rec['cell'][0] + 1}行"
-                    f"第{rec['cell'][1] + 1}列（{date} 覆盖采集）")
+                    f"第{rec['cell'][1] + 1}列（{date} 覆盖采集{note_extra}）")
             target = PREVIEW_DIR / f"overwrite_{name}_{rec['page']}.png" \
                 if dry_run else REPO / "res" / "img" / icon
             if dry_run:
@@ -491,7 +509,7 @@ def _register(records, role, overwrite, dry_run):
         key = AUTO_KEY_PREFIX + h
         icon = f"item_bag_{h}.png"
         note = (f"{role}背包 {rec['page']} 第{rec['cell'][0] + 1}行"
-                f"第{rec['cell'][1] + 1}列（{date} 采集）")
+                f"第{rec['cell'][1] + 1}列（{date} 采集{note_extra}）")
         target = PREVIEW_DIR / f"new_{name}_{rec['page']}.png" \
             if dry_run else REPO / "res" / "img" / icon
         if dry_run:
@@ -550,7 +568,8 @@ def _write_item_bag(entries):
 给与面板全格悬停前，先用这些已登记图标做模板排除：格子里的物品已经
 能认出且明确不是本次要交的物品时，不再逐格悬停读提示名（用户 2026-11-29
 提出，逐格 hover 慢且易误读）。模板为 48x48 物品格截图，按用户要求保留
-数量角标与属性角标；装备类（提示框含【装备部位】等）不录入。
+数量角标与属性角标；人物装备默认不录入（提示框含【装备部位】等），
+--include-equip 可按需录入（用户 2026-12-02）。
 格式：(key, name, icon, note)；items.py 启动时合并进 ITEMS。
 """'''
     lines = [header, "", "BAG_ITEMS = ("]
@@ -570,6 +589,8 @@ def main(argv):
                     help="all/current/1/1-2/1,3（默认 all）")
     ap.add_argument("--overwrite", action="store_true",
                     help="覆盖采集已登记的自动条目（刷新数量角标）")
+    ap.add_argument("--include-equip", action="store_true",
+                    help="人物装备也录入（默认跳过；用户 2026-12-02）")
     ap.add_argument("--dry-run", action="store_true",
                     help="只采集出清单，不写仓库")
     ap.add_argument("--anywhere", action="store_true",
@@ -666,12 +687,14 @@ def main(argv):
             icon_img = _crop_icon(cell_base, pt)
             records.append({"page": label, "cell": (r, c), "center": pt,
                             "name": name, "texts": texts, "box": box,
-                            "icon_img": icon_img, "frame_bgr": bgr})
+                            "icon_img": icon_img, "frame_bgr": bgr,
+                            "hover_img": hov})
         print(f"[采集] {label}: 读取 {len(scans)} 格完成")
     _park(win, park)
 
     print(f"\n[结果] 共读取 {len(records)} 格")
-    stats = _register(records, role, args.overwrite, args.dry_run)
+    stats = _register(records, role, args.overwrite, args.dry_run,
+                      include_equip=args.include_equip)
     print(f"[结果] 新增 {stats['new']}，覆盖 {stats['overwrite']}，"
           f"跳过已登记 {stats['skip']}，手写条目不覆盖 {stats['overwrite_skip']}，"
           f"人物装备 {stats['equip']}，宝宝装备待登记 {stats['baby']}，"

@@ -17,6 +17,9 @@
 - read_tooltip(win, pt, keyword)：悬停并读（名称行, 属性值）；
 - read_tooltip_level(win, pt, keyword)：悬停并读（名称行, 装备等级）；
 - pick_and_give(win, icon, accept, keyword, prefix)：选物 + 点给与；
+- pick_and_give_any_of(win, candidates, prefix)：多候选任一提交——每
+  储物格一帧匹配全部候选图标，按候选顺序悬停读名复核，命中即给与
+  （五环三种可交装备：水晶珠链/夜魔斗篷/神行靴，用户 2026-12-02）；
 - pick_and_give_attr(win, candidates, low, high, prefix)：类别/属性给与
   （名称之外再用提示框属性行复核区间，防同类不同属性物品递错）；
 - pick_and_give_level(win, candidates, low, high, prefix)：等级类别给与
@@ -146,12 +149,19 @@ def _icon_threshold(icon, default):
 
 
 def _match_icons(bgr, icons, threshold=CANDIDATE_THRESHOLD):
-    """一帧 BGR 上匹配多个候选图标模板（限定给与面板物品区）。"""
+    """一帧 BGR 上匹配多个候选图标模板（限定给与面板物品区）。
+
+    item_bag_* 整格截图模板（48x48 含数量/属性角标）按中心图标区
+    （BAG_CELL_CROP）匹配：给与面板里原图匹配实测仅 0.54、一个都命不中，
+    裁中心区后 0.994（2026-11-30 真帧；与 _catalog_cover_points 同口径）。
+    五环提交夜魔斗篷/神行靴等自动录入装备（用户 2026-12-02）依赖该裁剪。
+    """
     out = {}
     for icon in icons:
+        crop = BAG_CELL_CROP if str(icon).startswith("item_bag_") else None
         hits = game_map.match_frame_all(
             bgr, icon, threshold=_icon_threshold(icon, threshold),
-            region=GIVE_PANEL_BAND)
+            region=GIVE_PANEL_BAND, crop=crop)
         pts = [(int(x), int(y)) for _s, x, y in hits]
         pts.sort(key=lambda p: (p[1], p[0]))
         if pts:
@@ -805,11 +815,15 @@ def pick_and_give_any(win, accept, keyword, prefix="", catalog_possible=None):
                    f"读到 {tried or '无'}）")
 
 
-def pick_and_give(win, icon, accept, keyword, prefix=""):
-    """在给与面板里选目标物品并点给与。返回 (ok, 描述)。
+def pick_and_give_status(win, icon, accept, keyword, prefix=""):
+    """同 pick_and_give，返回 (status, 描述)，供调用方区分缺物与瞬态失败。
 
-    accept(name) → bool：名称行（含 keyword）是否命中任务要求；
-    icon：候选物品图标模板（只用于定位候选格，名称由提示 OCR 决定）。
+    status：
+    - "given"：已选中物品并点击给与；
+    - "absent"：逐储物格扫描后一个候选图标都没命中——可据此判定面板里
+      没有该物品（五环缺装备终止用）；
+    - "transient"：图标命中但提示名未读到/名称不匹配，或已选中但给与
+      按钮未定位——面板仍在，调用方可下一轮重试，不能当缺物处理。
     """
     tried, hit_pts = [], 0
     scanned = 0
@@ -824,17 +838,69 @@ def pick_and_give(win, icon, accept, keyword, prefix=""):
             tried.append(name)
             if not accept(name):
                 continue
-            return _click_and_give(win, pt, name, prefix)
+            ok, info = _click_and_give(win, pt, name, prefix)
+            return ("given" if ok else "transient"), info
     if not tried:
         if hit_pts:
             # 图标已命中但提示名一行都没读到：通常是 keyword 与游戏提示名
             # 不一致（2026-11-28 实机：规范名「配饰盒子」漏一字读不到，
             # 与「图标没找到」是两种故障，分开报便于直接定位）
-            return False, (f"候选图标命中 {hit_pts} 处但悬停未读到名称"
-                           f"（名称关键词「{keyword}」，扫 {scanned} 个储物格）")
-        return False, (f"给与面板未找到候选物品图标 {icon}"
-                       f"（扫 {scanned} 个储物格）")
-    return False, f"候选物品均不匹配（读到 {tried or '无'}）"
+            return "transient", (f"候选图标命中 {hit_pts} 处但悬停未读到名称"
+                                 f"（名称关键词「{keyword}」，扫 {scanned} 个储物格）")
+        return "absent", (f"给与面板未找到候选物品图标 {icon}"
+                          f"（扫 {scanned} 个储物格）")
+    return "transient", f"候选物品均不匹配（读到 {tried or '无'}）"
+
+
+def pick_and_give(win, icon, accept, keyword, prefix=""):
+    """在给与面板里选目标物品并点给与。返回 (ok, 描述)。
+
+    accept(name) → bool：名称行（含 keyword）是否命中任务要求；
+    icon：候选物品图标模板（只用于定位候选格，名称由提示 OCR 决定）。
+    """
+    status, info = pick_and_give_status(win, icon, accept, keyword, prefix)
+    return status == "given", info
+
+
+def pick_and_give_any_of(win, candidates, prefix=""):
+    """多个候选物品任选其一提交：每储物格一帧匹配全部候选图标。
+
+    五环提交装备（水晶珠链/夜魔斗篷/神行靴任意一件，用户 2026-12-02）
+    用：逐储物格一帧批量匹配三种图标 → 命中格按候选顺序悬停读名 →
+    第一个名称复核通过的即选中并点给与。避免逐候选各扫一遍全部储物格
+    （缺失的候选每轮空扫 ~6s，且缺项日志看起来像失败）。
+
+    candidates：[ (icon, keyword, accept), ... ]，按优先级排序；keyword
+    用于定位提示框名称行（可为稳定前缀），accept(name) → bool 复核完整
+    名称。返回 (status, 描述)，语义同 pick_and_give_status：
+    - "given"：已选中并点击给与；
+    - "absent"：逐储物格扫描后所有候选图标一个都没命中（可判缺物）；
+    - "transient"：图标命中但名称未读到/不匹配，或给与按钮未定位。
+    """
+    icons = [icon for icon, _kw, _acc in candidates]
+    tried, hit_pts = [], 0
+    scanned = 0
+    for _slot, hits in iter_slot_candidates(win, icons, prefix=prefix):
+        scanned += 1
+        for icon, keyword, accept in candidates:
+            for pt in hits.get(icon, []):
+                hit_pts += 1
+                name = hover_item_name(win, pt, keyword)
+                time.sleep(CANDIDATE_GAP)
+                if not name:
+                    continue
+                tried.append(name)
+                if not accept(name):
+                    continue
+                ok, info = _click_and_give(win, pt, name, prefix)
+                return ("given" if ok else "transient"), info
+    if not tried:
+        if hit_pts:
+            return "transient", (f"候选图标命中 {hit_pts} 处但悬停未读到名称"
+                                 f"（{len(candidates)} 个候选，扫 {scanned} 个储物格）")
+        return "absent", (f"给与面板未找到候选物品图标"
+                          f"（{len(candidates)} 个候选，扫 {scanned} 个储物格）")
+    return "transient", f"候选物品均不匹配（读到 {tried or '无'}）"
 
 
 def pick_and_give_attr(win, candidates, low, high, prefix="",

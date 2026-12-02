@@ -21,9 +21,11 @@ description: 遍历运行中游戏的背包，把物品采集进物品目录（�
   不要裁成裸图标；灰度 PNG 在 SDK 1.3.29+ 会崩溃（见 Nuitka 配方记忆）。
 - **规范名 = 悬停提示首行原文**：不要"纠正"用字；OCR 偶尔读错时在汇总里
   人工核对，必要时用 `--overwrite` 重采或手工修正 `item_bag.py`。
-- **人物装备不录**（用户 2026-11-29）：提示框含「【装备部位】/【品质】/
-  【装备角色】/【特技】」的条目跳过；第五格通常是人装装备，只想跳过可传
-  `--slot 1-4`。
+- **人物装备默认不录**（用户 2026-11-29）：提示框含「【装备部位】/【品质】/
+  【装备角色】/【特技】」的条目默认跳过；用户明确要求时传 `--include-equip`
+  按普通物品录入（2026-12-02 改口：夜魔斗逢/神行靴 等也要采）。录入时的
+  `[EQUIP]` 行与预览目录 `equip_tip_<名称>_<页>.png` 提示框裁片用于人工
+  核对规范名（OCR 同形字容易读错，如「篷/逢」）。
 - **宝宝装备（孩子装备）要录**（用户 2026-11-29 修正）：召唤兽装备没有
   装备部位字段，识别标志是描述行的「宝宝的…」或「性别要求：男/女/无」，
   再加「等级：N级」（乐器类如宝螺筝没有性别要求，只有「宝宝的乐器…」）。
@@ -69,6 +71,10 @@ python .claude/skills/bag-item-register/scripts/collect_bag_items.py \
 python .claude/skills/bag-item-register/scripts/collect_bag_items.py \
     --window 长相思 --slot 1-2 --overwrite
 
+# 3b) 人物装备也录入（用户明确要求时，默认跳过）：
+python .claude/skills/bag-item-register/scripts/collect_bag_items.py \
+    --window 长相思 --slot current --include-equip
+
 # 4) 目录完整性测试（模板存在 / RGB / 启动合并）：
 python -m pytest tests/test_items.py -q
 ```
@@ -80,6 +86,7 @@ python -m pytest tests/test_items.py -q
 | `--window <标题片段>` | 目标窗口（如角色名）。默认用项目绑定窗口；多开时建议显式指定。匹配多个/找不到会报错并列窗口。 |
 | `--slot <选择>` | `all`（默认，1-5 页）/ `current`（当前显示的储物格，不翻页）/ `first`（第 1 格）/ `first2`（前两格）/ `1` / `1-2` / `1,3`（可逗号组合或区间，仅 1-5）。 |
 | `--overwrite` | 覆盖采集：已登记名称且属于自动录入条目的，重拍图标替换同 key 模板；手写条目仍跳过。 |
+| `--include-equip` | 人物装备也录入（默认跳过；用户 2026-12-02）。按普通自动条目登记，note 标注「人物装备」。 |
 | `--dry-run` | 只采集与出清单；图标裁片写到系统临时目录 `bag-item-register/preview/` 供抽查，不写仓库。 |
 | `--anywhere` | 跳过「必须在庭院」校验（拥挤场景用深色底过滤兜底，稳定性差一些）。 |
 
