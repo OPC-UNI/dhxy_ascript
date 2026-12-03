@@ -1135,18 +1135,23 @@ def test_manual_template_fight_alt_ocr_name_fallback(monkeypatch):
 
 
 def test_manual_template_fight_alt_restored_on_failure(monkeypatch):
-    """Alt+A + 名字 OCR 均未命中：点屏幕中间释放 Alt+A 后判失败。"""
+    """Alt+A + 名字 OCR 均未命中：右键点屏释放 Alt+A 后判失败。"""
     state, hotkeys, clicked, named = _manual_alt_ocr_env(monkeypatch, points={})
-    centers = []
-    monkeypatch.setattr(wubei, "_click_screen_center",
-                        lambda win, times=1, prefix="": centers.append(times))
-    monkeypatch.setattr(wubei, "dc_last_center_click_at", lambda: 0.0)
+    released = []
+    monkeypatch.setattr(wubei, "human_click",
+                        lambda win, x, y, **k: released.append(
+                            (x, y, k.get("button", "primary"))))
+    phases = []
+    monkeypatch.setattr(wubei, "_manual_phase",
+                        lambda msg: phases.append(msg))
     ok, info, hit = wubei._manual_template_fight(
         _FakeWin(), target_names=("智慧魔尊",))
     assert ok is False and hit is None
     assert "未出现白龙马任务模板" in info and "名字 OCR" in info
     assert hotkeys == ["a"]
-    assert centers == [1]                   # 释放 Alt+A
+    assert released == [(wubei.SCREEN_CENTER_POS[0],
+                         wubei.SCREEN_CENTER_POS[1], "secondary")]  # 右键释放
+    assert any("释放 Alt+A" in m for m in phases)  # 释放动作显式记日志
     assert clicked == []
 
 

@@ -14,6 +14,8 @@ CLAUDE.md「Performance Rules」的详细参考：实测数据、规则由来、
 | 同上，限定 ROI 条带 | 1.5-5.7ms | 最大的杠杆（7 倍） |
 | is_in_battle_frame 4 模板（旧实现） | ~130ms | 匹配占 80% |
 | is_in_battle_frame 条带+限频兜底（现实现） | 17-22ms（命中）/ 20-30ms（空闲） | 兜底 137ms，限频 3s 一次 |
+| is_in_battle_frame 横幅优先短路（2026-12-03） | 命中 ~1ms（PIL 条带裁切） | 免全帧 RGB2BGR（~12 CPU ms，线程池并行、wall 仅 ~0.3ms）与操作条 3 模板匹配；两个轮询线程每轮各一份 |
+| 全帧 cvtColor（RGB2BGR / BGR2GRAY） | wall ~0.3ms / 总 CPU ~12ms | OpenCV 线程池并行：wall 便宜、CPU 贵；match_frame_multi / best_match_multi_np 已改先裁条带再转灰度 |
 | OCR 全帧（ocr_image） | 904-930ms | 21 个检测框 |
 | OCR 区域（region 引擎，cls OFF） | 92-171ms | det_limit_type='max'/736 |
 | 区域 OCR 关闭 use_angle_cls | 再省 50%（277→138ms） | 识别框数不变 |
@@ -79,6 +81,16 @@ BAR_BAND_HEIGHT = 190             # 操作条按钮（实测 y≈677）
 参考 battle.py 的 `FULL_CHECK_INTERVAL=3.0` + `_last_full_check` 时间戳限频。
 
 TM_CCOEFF_NORMED 分数在裁剪区域内与全图严格一致，限定条带**不需要重标定阈值**。
+
+**先裁条带再转灰度**（2026-12-03 py-spy 实测）：`match_frame_np` 一直如此；`match_frame_multi`
+与 `best_match_multi_np` 已改为按条带裁剪后再 `cvtColor`（同一条带的多个模板共享一次转换）。
+裁剪前后灰度像素逐位一致，分数/坐标不变。原因是全帧 `cvtColor` 走 OpenCV 线程池：wall 仅
+~0.3ms 但进程总 CPU ~12ms/次（py-spy 只看到调用线程，容易漏掉），两个轮询线程每轮各付一份。
+
+**横幅优先短路**（2026-12-03 用户确认：战斗中回合横幅可稳定匹配，命中即确定战斗中）：
+`is_in_battle_frame` 先匹配 `ROUND_BANNER_ICON`，命中直接返回；PIL 输入先在 PIL 上裁
+`BANNER_BAND` 再转 BGR，命中时完全免掉全帧转换与操作条 3 模板匹配。横幅未命中（非战斗/
+回合间隙）再走操作条条带 —— OR 语义与旧实现一致，不改变任何判定结论。
 
 ### 4. 相似模板双模板比分数（禁止单模板阈值判定）
 
@@ -278,6 +290,21 @@ OCR 1.4-2.2 CPU 秒。整改后结构（内层循环每轮顺序固定为）：
   已被对话框消费。守卫不变：模板在场、无绿字选项、已知文案、站定
   判定（点屏前仍必需）；同页不变仍保持 2 轮确认。实测预计每页
   6~7s → 1~2s（待 300环实跑复核）。
+- **快速翻页逐页站定复查单读放行（2026-12-03 300环实测）**：11-28
+  修复后页面仍有 2~3s（日志 15:45:36→38→41 三页 6s、21:46:17→19→20
+  两页 3s），成本主体是 WalkGuard 每页重走的**两次坐标 OCR**：位置
+  标签条背后动画让像素差分每页误判「移动」，而两次读数间隔
+  `STORY_MOVE_VERIFY_INTERVAL=1.2s`——上一页验证命中后 1.2s 内还
+  不允许新读数，再等第二次读数又要 1.2s，页均最多烧 2.4s 纯粹在
+  复核。修复：`WalkGuard` 记录本会话已确认的站定坐标
+  （`_standing_pos`，两读一致时写入、坐标变化时作废），
+  `walking_page()` 逐页复查时**单次坐标读数命中该坐标即放行**
+  （真寻路坐标一变立刻回严格两读；读不到按
+  `STORY_FAST_WALK_READ_INTERVAL=0.5s` 重试）。同时两处小项：
+  a) 快速翻页点屏 `settle=0`（换页由 0.12s 轮询直接检测，不再
+  固定 sleep 0.3s）；b) `_wait_stable_page` 复用换页首帧文字区作
+  稳定基线（省一次截图+0.12s 轮询）。日志汇总行附耗时：
+  「连续推进 N 页（X.Xs，页均 Y.Ys）」，供实跑复核。
 - **任务侧战斗等待复用战斗线程状态**（2026-11-25 py-spy 实测）：修罗
   手动寻路回合等战斗结束由 `_wait_manual_battle_end →
   return_flow.wait_battle_end` 自建 0.5s 轮询（截图 + 3 模板条带匹配 +

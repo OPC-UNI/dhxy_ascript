@@ -642,15 +642,22 @@ def best_match_multi_np(img_np, icons, region=None):
     只做一次灰度转换、模板走缓存——供多模板同帧比分数/记录最高匹配度的
     热路径使用（如客栈拍毒虫：15 张毒虫模板逐个匹配小候选框）。region 为
     所有模板共用的搜索条带（未命中不回退全帧，条带由调用方标定）；模板
-    缺失/大于搜索区按 0 分处理。
+    缺失/大于搜索区按 0 分处理。先裁条带再转灰度：全帧 cvtColor 实测
+    ~12 CPU ms/次（OpenCV 线程池并行，wall 仅 ~0.3ms），小条带只付条带
+    面积的转换成本（2026-12-03 py-spy 实测）。
     """
-    gray = cv2.cvtColor(img_np, cv2.COLOR_BGR2GRAY)
     ox = oy = 0
+    search = img_np
     if region is not None:
         l, t, r, b = region
-        gray = gray[max(0, t):min(gray.shape[0], b),
-                    max(0, l):min(gray.shape[1], r)]
+        search = img_np[max(0, t):min(img_np.shape[0], b),
+                        max(0, l):min(img_np.shape[1], r)]
         ox, oy = max(0, l), max(0, t)
+    if search.size == 0:
+        # 条带完全落在帧外（测试小帧/异常帧）：按模板大于搜索区处理，
+        # 全部 0 分（旧实现全帧先转灰度不报错，语义保持一致）
+        return {icon: (0.0, (0, 0)) for icon in icons}
+    gray = cv2.cvtColor(search, cv2.COLOR_BGR2GRAY)
     result = {}
     for icon in icons:
         tpl = _load_template(icon)
@@ -705,27 +712,42 @@ def match_frame_all(img_np, icon, threshold=0.8, region=None, crop=None):
 
 
 def match_frame_multi(img_np, icons, threshold=0.8, regions=None):
-    """同一 BGR 帧上批量匹配多模板（帧只做一次灰度转换）。
+    """同一 BGR 帧上批量匹配多模板（每个条带只做一次灰度转换）。
 
     icons: 模板名列表；regions: 与 icons 一一对应的 region 或 None。
     返回 {icon: (x, y) 或 None}。未命中不回退全帧（调用方自行兜底）。
+    先裁条带再转灰度：全帧 cvtColor 实测 ~12 CPU ms/次（OpenCV 线程池
+    并行，wall 仅 ~0.3ms），同一条带的多模板共享一次条带转换（2026-12-03
+    py-spy 实测，is_in_battle_frame 每轮询省一次全帧转换）。
     """
-    gray = cv2.cvtColor(img_np, cv2.COLOR_BGR2GRAY)
+    gray_cache = {}  # region（None=全帧） -> (灰度图, ox, oy)
     result = {}
     for i, icon in enumerate(icons):
         tpl = _load_template(icon)
         if tpl is None:
             result[icon] = None
             continue
-        search = gray
-        ox = oy = 0
         region = regions[i] if regions else None
-        if region is not None:
-            l, t, r, b = region
-            search = gray[max(0, t):min(gray.shape[0], b),
-                          max(0, l):min(gray.shape[1], r)]
-            ox, oy = max(0, l), max(0, t)
-        res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
+        key = tuple(region) if region is not None else None
+        if key not in gray_cache:
+            if region is None:
+                search = img_np
+                ox = oy = 0
+            else:
+                l, t, r, b = region
+                search = img_np[max(0, t):min(img_np.shape[0], b),
+                                max(0, l):min(img_np.shape[1], r)]
+                ox, oy = max(0, l), max(0, t)
+            # 条带完全落在帧外：缓存空值（按未命中处理），避免 cvtColor
+            # 空数组报错（旧实现全帧先转灰度不报错，语义保持一致）
+            gray_cache[key] = (cv2.cvtColor(search, cv2.COLOR_BGR2GRAY),
+                               ox, oy) if search.size else None
+        cached = gray_cache[key]
+        if cached is None:
+            result[icon] = None
+            continue
+        gray, ox, oy = cached
+        res = cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
         if max_val < threshold:
             result[icon] = None

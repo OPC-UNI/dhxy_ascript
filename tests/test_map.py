@@ -212,6 +212,22 @@ def test_best_match_multi_np_region_and_missing():
     assert res["fashu.png"][0] < 0.9
     res = game_map.best_match_multi_np(frame, ("no_such_icon.png",))
     assert res["no_such_icon.png"] == (0.0, (0, 0))
+    # 条带完全落在帧外（空裁剪）不得抛 cvtColor 断言错误
+    res = game_map.best_match_multi_np(frame, ("fashu.png",),
+                                       region=(2000, 2000, 2100, 2100))
+    assert res["fashu.png"] == (0.0, (0, 0))
+
+
+def test_match_frame_multi_region_offsets():
+    """条带先裁后转灰度：命中坐标仍映射回全帧坐标。"""
+    tpl = _tpl("fashu.png")
+    frame = paste_template(make_bgr_frame(), tpl, 300, 600)
+    res = game_map.match_frame_multi(frame, ("fashu.png", "fangyu.png"),
+                                     regions=((200, 500, 600, 700),
+                                              (200, 500, 600, 700)))
+    cx, cy = 300 + tpl.shape[1] // 2, 600 + tpl.shape[0] // 2
+    assert res["fashu.png"] == (cx, cy)
+    assert res["fangyu.png"] is None  # 同条带共享灰度转换，未命中为 None
 
 
 # ---- 模板缓存 ----

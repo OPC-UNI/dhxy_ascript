@@ -47,7 +47,8 @@ def _dismiss_env(monkeypatch, score=0.99, green=False, known=(),
     check = green if callable(green) else (lambda img, rect: green)
     monkeypatch.setattr(dialog_common.task_tracker, "is_green_text", check)
     monkeypatch.setattr(dialog_common, "_click_screen_center",
-                        lambda win, times=1, prefix="": clicks.append(times))
+                        lambda win, times=1, prefix="", settle=0.3:
+                        clicks.append(times))
     monkeypatch.setattr(dialog_common, "log", lambda msg, level="INFO": None)
     # 寻路保护：默认帧位置区像素不变（站定）+ 从未点过追踪寻路
     monkeypatch.setattr(dialog_common.app_utils, "track_walk_idle_seconds",
@@ -216,7 +217,7 @@ def test_fast_advance_waits_out_walking_then_clicks(monkeypatch):
         def capture(self, force_activate=False):
             return frames["f"]
 
-    def _click(win, times=1, prefix=""):
+    def _click(win, times=1, prefix="", settle=0.3):
         clicks.append(times)
         score["v"] = 0.5  # 点击后对话框关闭（末页）
 
@@ -232,7 +233,8 @@ def test_fast_advance_waits_out_walking_then_clicks(monkeypatch):
     gate = dialog_common.StoryDialogDismisser()
     walks = iter([True, True, False])  # 两次误判「移动」后坐标复核放行
     monkeypatch.setattr(gate, "_walking",
-                        lambda win, img=None, quick_verify=False: next(walks))
+                        lambda win, img=None, quick_verify=False, page=False:
+                        next(walks))
     assert gate._fast_advance(_Win(), prefix="测试", img=old) == 1
     assert clicks == [1]
 
@@ -253,7 +255,8 @@ def test_fast_advance_walking_wait_has_cap(monkeypatch):
     monkeypatch.setattr(dialog_common, "dialog_frame_score",
                         lambda img: score["v"])
     monkeypatch.setattr(dialog_common, "_click_screen_center",
-                        lambda win, times=1, prefix="": clicks.append(times))
+                        lambda win, times=1, prefix="", settle=0.3:
+                        clicks.append(times))
     monkeypatch.setattr(dialog_common, "log", lambda *a, **k: None)
     monkeypatch.setattr(dialog_common.time, "sleep", lambda s: None)
     monkeypatch.setattr(dialog_common, "STORY_FAST_WALK_WAIT", 0.0)
@@ -473,6 +476,41 @@ def test_walking_false_positive_verified_by_position(monkeypatch):
     d._walk._verify_at = 0.0
     d._walk._verify_pos = ("五庄观", 7, 31)
     assert d._walking(None) is False  # 坐标一致 → 站定放行
+    # 记录本会话站定坐标：快速翻页逐页复查的单次读数基准
+    assert d._walk._standing_pos == ("五庄观", 7, 31)
+
+
+def test_walking_page_single_read_after_confirmed_standing(monkeypatch):
+    """快速翻页逐页复查：已确认站定坐标后单次读数命中即放行。
+
+    2026-12-03 300环实测：背景动画每页都误判「移动」，旧实现每页
+    重走两次读数 + 1.2s 间隔，页均 2~3s（15:45:36→38→41 三页 6s）。
+    逐页复查只需一次坐标 OCR 命中本会话已确认的站定坐标。
+    """
+    from src.device import dialog_common as dc
+    d = dc.StoryDialogDismisser()
+    monkeypatch.setattr(d._walk._move, "walking", lambda *a, **k: True)
+    reads = []
+    monkeypatch.setattr(dc.game_map, "read_map_position",
+                        lambda win, img=None:
+                        reads.append(1) or ("五庄观", 7, 31))
+    d._walk._standing_pos = ("五庄观", 7, 31)
+    d._walk._verify_at = 0.0
+    assert d._walk.walking_page(None) is False
+    assert len(reads) == 1  # 单次读数即放行（不等第二次 1.2s 读数）
+
+
+def test_walking_page_position_change_reverts_to_strict(monkeypatch):
+    """逐页复查读到不同坐标：作废站定基准并按移动处理（真寻路不误放行）。"""
+    from src.device import dialog_common as dc
+    d = dc.StoryDialogDismisser()
+    monkeypatch.setattr(d._walk._move, "walking", lambda *a, **k: True)
+    monkeypatch.setattr(dc.game_map, "read_map_position",
+                        lambda win, img=None: ("五庄观", 9, 31))
+    d._walk._standing_pos = ("五庄观", 7, 31)
+    d._walk._verify_at = 0.0
+    assert d._walk.walking_page(None) is True
+    assert d._walk._standing_pos is None
 
 
 def test_walking_still_true_when_position_changes(monkeypatch):

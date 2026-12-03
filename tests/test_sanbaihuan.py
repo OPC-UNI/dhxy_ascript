@@ -652,6 +652,24 @@ def test_give_text_best_uses_zoom_when_truncated(monkeypatch):
     assert len(calls) == 2
 
 
+def test_give_text_best_tianshu_volume_set_correction(monkeypatch):
+    """1x「十」误读成「一」时按 2x 卷号集合更正（2026-12-03 实机截图）。
+
+    跟随链路动态区域 OCR 读「天书残卷三或一」（{1,3}），追踪区 2x 重识别
+    读回「三或十」（{3,10}）：两份都完整、卷号个数相同（2==2），旧逻辑
+    「2x 卷号个数更多才采用」不改用 2x，给与面板按 {1,3} 递出第一卷，
+    被 NPC 退回（用户报告「识别出错，需要给与的是3或10」）。
+    """
+    bad = ("任务追踪·急人所急[江湖历练任务]快去找到一个天书残卷三或一"
+           "(3点雅誉)，并将其交给大小姐")
+    good = ("任务追踪·急人所急[江湖历练任务]快去找到一个天书残卷三或十"
+            "(3点雅誉)，并将其交给大小姐")
+    monkeypatch.setattr(sb, "_give_text_zoom", lambda win: good)
+    best = sb._give_text_best(object(), bad)
+    assert best == good
+    assert sb.parse_required_volumes(best) == {3, 10}
+
+
 def test_give_text_best_zooms_when_attr_name_dropped(monkeypatch):
     """属性物品名掉字（武袍/武帝袍）触发 2x 重识别；精确登记名不重读。
 
@@ -2138,3 +2156,25 @@ def test_choice_give_suspect_level_never_gives_or_crafts(monkeypatch):
                         or (True, ""))
     assert sb._extra_dialog_handler(object(), items, object()) is True
     assert called == []
+
+
+# ---- 整理货物（妙趣横生变体，2026-12-03 实机全流程验证） ----
+
+def test_wait_handler_dispatches_huowu(monkeypatch):
+    """面板锚点在场：wait_handler 交给整理货物模块并占住本帧。"""
+    from PIL import Image
+    monkeypatch.setattr(sb, "_ring_panel_cleanup_tick", lambda win: False)
+    monkeypatch.setattr(sb, "_txwz_tick", lambda *a: False)
+    monkeypatch.setattr(sb, "_jiesuo_tick", lambda *a: False)
+    monkeypatch.setattr(sb.bugua_mini, "is_ready", lambda bgr: False)
+    monkeypatch.setattr(sb.huowu_mini, "is_ready", lambda bgr: True)
+    played = []
+
+    def _play(win, first_img=None, prefix="300环"):
+        played.append(prefix)
+        return True, "ok"
+
+    monkeypatch.setattr(sb.huowu_mini, "play", _play)
+    img = Image.new("RGB", (300, 300))
+    assert sb._wait_handler(object(), [], None, img) is True
+    assert played == [sb.TAG]

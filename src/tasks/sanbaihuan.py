@@ -96,6 +96,7 @@ from ..device.dialog_common import (_click_green_option_once,
 from ..minigames import huafu as huafu_mini
 from ..minigames import memory_dots as chenai_mini
 from ..minigames import sanbaihuan_bugua as bugua_mini
+from ..minigames import sanbaihuan_huowu as huowu_mini
 from ..minigames import sanbaihuan_jiesuo as jiesuo_mini
 from ..minigames import sanbaihuan_jigsaw as jigsaw
 from ..minigames import tianxiawuzei as txwz
@@ -2380,6 +2381,14 @@ def _give_text_best(win, text):
     或属性物品名查不到精确登记（「武帝袍」读成「武袍」）时重识别，其余
     环零开销；两份都可用时取卷号更多/数值可信/名称可解析者（2x 实测
     能读回分隔符，2026-11-28 实机）。
+
+    卷号比较用集合差而不是个数（2026-12-03 实机）：动态跟踪区域的 1x
+    读取把「天书残卷三或十」的最后「十」误读成「一」（{1,3}），追踪区
+    2x 重识别读回「三或十」（{3,10}）；两份卷号个数相同，旧「个数更多」
+    判定不改用 2x，给与面板按 {1,3} 递出「天书残卷第一卷」被 NPC 退回
+    （用户报告「识别出错，需要给与的是3或10」）。2x 读出 1x 没有的卷号
+    即说明 1x 丢/误读了该卷，采用 2x 整段（其卷号来自固定区域 2x 放大
+    重识别，本帧实测读取正确）。
     """
     suspect = _give_spec_suspect(text)
     inexact = _give_attr_name_inexact(text)
@@ -2389,14 +2398,19 @@ def _give_text_best(win, text):
     alt = _give_text_zoom(win)
     if not alt or alt == text:
         return text
-    if len(parse_required_volumes(alt)) > len(parse_required_volumes(text)) \
+    vols_text = parse_required_volumes(text)
+    vols_alt = parse_required_volumes(alt)
+    vols_fixed = vols_alt - vols_text
+    if vols_fixed \
             or (not _give_text_complete(text)
                 and _give_text_complete(alt)) \
             or (suspect and _give_text_complete(alt)
                 and not _give_spec_suspect(alt)) \
             or (inexact and _give_text_complete(alt)
                 and not _give_attr_name_inexact(alt)):
-        log(f"{TAG}给与文案 2x 重识别补全：{alt[:60]}", "INFO")
+        fixed = (f"（卷号 {sorted(vols_text)}→{sorted(vols_alt)}）"
+                 if vols_fixed else "")
+        log(f"{TAG}给与文案 2x 重识别补全{fixed}：{alt[:60]}", "INFO")
         return alt
     return text
 
@@ -2927,9 +2941,9 @@ TASK_ACCEPT_OPTIONS = ("一切就交给我吧", "交给我吧",
                        # 选项「拿来让我试试。」同款文案，共用本条目
                        "拿来让我试试",
                        "认真擦拭古籍",
-                       # 整理货物（妙趣横生变体，2026-11-28 用户提供玩法）：
-                       # 入口选项「帮忙整理货物(达到5000即可)」→ 货物整理
-                       # 小游戏面板（实现待实机面板标定）
+                       # 整理货物（妙趣横生变体，2026-12-03 实机全流程
+                       # 验证）：入口选项「帮忙整理货物(达到5000即可)」→
+                       # 货物成山面板（见 minigames/sanbaihuan_huowu.py）
                        "帮忙整理货物",
                        txwz.ENTRY_OPTION_TEXT)
 
@@ -3369,6 +3383,15 @@ def _wait_handler(win, items, img_np, img):
         log(f"{TAG}检测到「卜卦盘」小游戏面板，开始三才归位求解", "SYS")
         ok, info = bugua_mini.play(win, first_img=img, prefix=TAG)
         log(f"{TAG}卜卦盘：{info}", "SYS" if ok else "WARN")
+        return True
+    # 整理货物（妙趣横生变体，2026-12-03 实机全流程验证）：面板在场即
+    # 接管——8×8 同色连通消除，得分 5×n²，前瞻搜索优先合并大组；无解
+    # 时点特殊棋子换车；累计 5000 分面板自动关闭（书脊模板消失=结束）。
+    if huowu_mini.is_ready(bgr):
+        log(f"{TAG}检测到「整理货物」小游戏面板（货物成山），开始自动消除",
+            "SYS")
+        ok, info = huowu_mini.play(win, first_img=img, prefix=TAG)
+        log(f"{TAG}整理货物：{info}", "SYS" if ok else "WARN")
         return True
     # 擦拭古籍（妙趣横生变体，2026-11-28 实机）：面板在场即接管——
     # 规则面板「开始」点击、黑点记忆、逐点两下擦净都在小游戏模块闭环。

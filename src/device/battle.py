@@ -189,7 +189,13 @@ AUTO_PANEL_BAND = (0, 660, 360, 831)  # 自动面板首选搜索条带（1378x83
                                       # 上下/右侧均留 ≥50px 余量）。面板可被
                                       # 拖动到任意位置（2026-11-29 用户提示）：
                                       # 本带只作首选，_cancel_auto_frame 依次
-                                      # 兜底底部操作条带与全帧
+                                      # 兜底底部操作条带与全帧。
+                                      # 2026-12-03 天下无贼（采药丛林图）实机：
+                                      # 条带 y660-831 同时覆盖世界场景，亮绿
+                                      # 植被在纯覆盖率下同样给 1.000，反复点
+                                      # 击战场 (192,670)/(200,670)——条带/全帧
+                                      # 定位一律须走形状校验版匹配，纯覆盖率
+                                      # 只在确定面板在场的帧上可用
 
 # ---- 战斗 UI 搜索条带（快速匹配用，窗口相对坐标，实测 1378x831 布局） ----
 BANNER_BAND = (0, 40, 400, 240)  # 回合横幅带（第1/第2回合横幅实测 x34-121 y88-116）
@@ -422,17 +428,34 @@ _last_full_check = 0.0
 
 
 def is_in_battle_frame(img):
-    """在已捕获帧上判断是否战斗中（模板、阈值与顺序同 is_in_battle）。
+    """在已捕获帧上判断是否战斗中（模板与阈值同 is_in_battle）。
 
     供轮询循环复用本帧已抓的截图（如 follow_task 内层），避免重复截窗。
-    接受 BGR numpy（战斗内部路径）或 PIL 帧（其他模块复用）；
-    条带限定匹配；带区全部未命中时全帧兜底复查——限频（非战斗画面
-    带区每轮询都全未命中，全帧兜底若每轮询都跑反而比旧实现更慢），
-    布局漂移 3 秒内仍能被发现。
+    接受 BGR numpy（战斗内部路径）或 PIL 帧（其他模块复用）。
+    回合横幅优先短路（2026-12-03 用户确认：战斗中横幅可稳定匹配，命中
+    即确定战斗中）：只付一次小条带匹配，PIL 输入先在 PIL 上裁横幅条带
+    再转换——命中时完全跳过全帧 BGR 转换与操作条 3 模板匹配（全帧
+    RGB2BGR 实测 ~12 CPU ms/次，follow 与战斗监控两个线程每轮各一份）。
+    横幅未命中（非战斗/回合间隙）再走操作条条带；带区全部未命中时
+    全帧兜底复查——限频（非战斗画面带区每轮询都全未命中，全帧兜底若
+    每轮询都跑反而比旧实现更慢），布局漂移 3 秒内仍能被发现。
     """
     global _last_full_check
     if isinstance(img, Image.Image):
+        # 先在 PIL 上裁横幅条带（400x200，约为全帧 7%），命中即免全帧转换
+        bl, bt, br, bb = BANNER_BAND
+        banner_pil = img.crop((max(0, bl), max(0, bt),
+                               min(img.width, br), min(img.height, bb)))
+        banner_bgr = cv2.cvtColor(np.asarray(banner_pil), cv2.COLOR_RGB2BGR)
+        if game_map.match_frame_np(banner_bgr, ROUND_BANNER_ICON,
+                                   threshold=ROUND_BANNER_THRESHOLD,
+                                   fallback=False) is not None:
+            return True
         img = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+    elif game_map.match_frame_np(img, ROUND_BANNER_ICON,
+                                 threshold=ROUND_BANNER_THRESHOLD,
+                                 region=BANNER_BAND, fallback=False) is not None:
+        return True
     band = _bar_band(img)
     found = game_map.match_frame_multi(img, (FASHU_ICON, FANGYU_ICON, AUTO_ICON),
                                        threshold=BAR_BUTTON_THRESHOLD,
@@ -440,10 +463,6 @@ def is_in_battle_frame(img):
     for icon in (FASHU_ICON, FANGYU_ICON, AUTO_ICON):
         if found[icon] is not None:
             return True
-    if game_map.match_frame_np(img, ROUND_BANNER_ICON,
-                               threshold=ROUND_BANNER_THRESHOLD,
-                               region=BANNER_BAND, fallback=False) is not None:
-        return True
     now = time.time()
     if now - _last_full_check < FULL_CHECK_INTERVAL:
         return False
@@ -725,7 +744,9 @@ def _cancel_auto_frame(win, img):
        =0.845 差 0.005 未点击，自动战斗抢走捕捉操作。绿字掩码只看
        文字形状（背景不参与），实机帧覆盖率 1.000，异体链接
        （「自动」）交叉 ≤0.61。面板条带优先、底部条带/全帧兜底
-       （面板可被拖动到任意位置，2026-11-29 用户提示）。
+       （面板可被拖动到任意位置，2026-11-29 用户提示）；三个区域
+       一律用形状校验版匹配——不加校验时世界场景的成片亮绿（植被）
+       同样给 1.000，会反复点击战场（2026-12-03 天下无贼实机）。
     2) 灰模板旧路径（异体客户端/非绿字渲染兜底）：取消自动/自动按钮
        两模板任一 ≥0.9 视为自动中，取消模板 ≥0.85 才点击（弱匹配
        坐标不盲点：手动场景操作条「自动」按钮同样在场，只凭它的
@@ -734,19 +755,22 @@ def _cancel_auto_frame(win, img):
     上限与旧固定等待相同）。自动态分数取两变体（auto/auto2）较高者。
     """
     band = _bar_band(img)
-    link_score, link_pt = game_map.match_green_link_np(
+    link_score, link_pt = game_map.match_green_link_shaped_np(
         img, AUTO_CANCEL_ICON, region=AUTO_PANEL_BAND)
     for region in (band, None):
         # 面板可被拖动到任意位置（2026-11-29 用户提示）：条带未命中先
-        # 搜底部操作条带，再全帧兜底，固定条带不作为唯一来源。全帧必须
-        # 用形状校验版匹配——纯覆盖率对实心绿色区域（右上血条）同样给
-        # 1.0，实机已见 0.992 误命中（2026-11-29）。掩码匹配实测条带
-        # ~1.7ms、全帧 ~25ms；本函数按回合/场次调用（非轮询热路径）
+        # 搜底部操作条带，再全帧兜底，固定条带不作为唯一来源。
+        # 条带/全帧定位一律用形状校验版匹配——纯覆盖率对实心/成片绿色
+        # 同样给 1.0：全帧曾误命中右上血条（0.992，2026-11-29），面板
+        # 首选条带也覆盖世界场景，亮绿植被曾误命中 1.000 并反复点击
+        # 战场（天下无贼采药丛林图 2026-12-03 @(192,670)/(200,670)）。
+        # 实机真链接 outside 校验 0.000、植被/血条 0.099~0.9 可区分。
+        # 掩码匹配实测条带 ~1.7ms、全帧 ~25ms；本函数按回合/场次调用
+        # （非轮询热路径），形状校验额外成本可忽略
         if link_score >= AUTO_LINK_THRESHOLD:
             break
-        matcher = (game_map.match_green_link_np if region is not None
-                   else game_map.match_green_link_shaped_np)
-        sub_score, sub_pt = matcher(img, AUTO_CANCEL_ICON, region=region)
+        sub_score, sub_pt = game_map.match_green_link_shaped_np(
+            img, AUTO_CANCEL_ICON, region=region)
         if sub_score > link_score:
             link_score, link_pt = sub_score, sub_pt
     if link_score >= AUTO_LINK_THRESHOLD:

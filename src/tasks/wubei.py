@@ -2408,11 +2408,13 @@ _MANUAL_WALK_GUARD = WalkGuard()  # 手动寻路收尾点屏的站定判定（CL
 
 
 def _manual_release_alt(win):
-    """点屏幕中间释放 Alt+A（先确认人物站定，同修罗 _click_screen_center_safe）。
+    """右键点击屏幕中间释放 Alt+A（先确认人物站定，同修罗 _click_screen_center_safe）。
 
-    隐藏界面状态下位置文字区可能不可读：WalkGuard 返回 None（无法判断）
-    按未寻路放行；超时同样放行——失败收尾的点击即便打断寻路也不影响
-    后续重新寻路，但不主动在行走中取消寻路（规则 13）。
+    用户 2026-12-03：Alt+A 隐藏界面后的释放操作是右键点平面中间
+    （左键点屏不会恢复隐藏界面）。隐藏界面状态下位置文字区可能不可读：
+    WalkGuard 返回 None（无法判断）按未寻路放行；超时同样放行——失败
+    收尾的点击即便打断寻路也不影响后续重新寻路，但不主动在行走中
+    取消寻路（规则 13）。
     """
     deadline = time.time() + 4.0
     frame = win.capture(force_activate=False)
@@ -2424,7 +2426,10 @@ def _manual_release_alt(win):
             break
         time.sleep(0.3)
         frame = win.capture(force_activate=False)
-    _click_screen_center(win, times=1, prefix="五倍")
+    human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1],
+                button="secondary")
+    move_away(win)
+    _manual_phase("已右键点击屏幕中间释放 Alt+A")
 
 
 def _manual_template_fight(win, preferred_pt=None, wait=None,
@@ -2441,8 +2446,8 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
     时 OCR 读不出、任务小牌在地图边缘也不渲染；反查要读 HUD 坐标，必须
     在 Alt+A 之前做）→ 没中再 Alt+A 隐藏界面后短窗复查模板 → 仍无 →
     OCR 世界区目标名兜底（target_names，点击名字上方 40px——名字渲染
-    在角色下方），逐候选点击。全部失败才判失败，且已按过 Alt+A 时点
-    屏幕中间释放（同修罗手动寻路失败路径）。
+    在角色下方），逐候选点击。全部失败才判失败，且已按过 Alt+A 时
+    右键点击屏幕中间释放（用户 2026-12-03；同修罗手动寻路失败路径）。
 
     expect_bailongma：显形镜用镜后的腿。标准对话框在场但未命中白龙马
     文案 = 本处是剧情幌子点（无怪，用户 2026-11-24 13:39 金兜洞实机
@@ -2587,10 +2592,9 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
         else:
             fail_info = ("到达后未出现白龙马任务模板/开打对话"
                          "（名字 OCR 兜底亦未找到目标）")
-    if alt_pressed and time.time() - dc_last_center_click_at() \
-            >= XIANXINGJING_XJ_CLICK_GUARD:
-        # 点屏幕中间释放 Alt+A（同修罗手动寻路失败路径；刚点过屏则
-        # 那次点击已释放，不重复点）；点前用 WalkGuard 确认站定
+    if alt_pressed:
+        # 右键点击屏幕中间释放 Alt+A（用户 2026-12-03；左键点屏不会恢复
+        # 隐藏界面）；点前用 WalkGuard 确认站定
         _manual_release_alt(win)
     return False, fail_info, None
 

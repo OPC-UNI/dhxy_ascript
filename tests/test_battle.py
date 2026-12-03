@@ -58,6 +58,22 @@ def test_is_in_battle_frame_banner_hit(monkeypatch):
     assert battle.is_in_battle_frame(frame)
 
 
+def test_is_in_battle_frame_pil_banner_skips_button_match(monkeypatch):
+    """PIL 帧横幅命中：在 PIL 裁条带上短路，不再跑操作条模板匹配。"""
+    monkeypatch.setattr(battle, "_last_full_check", 0.0)
+    tpl = _tpl("round_banner.png")
+    frame = make_bgr_frame()
+    l, t, r, b = battle.BANNER_BAND
+    frame = paste_template(frame, tpl, (l + r) // 2, (t + b) // 2)
+    pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+
+    def _boom(*a, **k):
+        raise AssertionError("横幅命中后不应再匹配操作条")
+
+    monkeypatch.setattr(battle.game_map, "match_frame_multi", _boom)
+    assert battle.is_in_battle_frame(pil)
+
+
 # ---- 右侧动作栏阶段（8 按钮=人物 / 4 按钮=召唤兽，通用战斗接入） ----
 
 def _paste_center(frame, tpl, center):
@@ -510,7 +526,7 @@ def _cancel_auto_env(monkeypatch, scores, green=(0.0, (0, 0))):
     monkeypatch.setattr(battle.game_map, "best_match_np",
                         lambda img, icon, region=None: scores.get(
                             icon, (0.0, (0, 0))))
-    monkeypatch.setattr(battle.game_map, "match_green_link_np",
+    monkeypatch.setattr(battle.game_map, "match_green_link_shaped_np",
                         lambda img, icon, region=None: green)
     monkeypatch.setattr(battle, "human_click",
                         lambda win, x, y: clicks.append((x, y)))
@@ -597,10 +613,32 @@ def test_cancel_auto_frame_green_link_band_fallback(monkeypatch):
         return (0.2, (0, 0)) if region == battle.AUTO_PANEL_BAND \
             else (0.95, (76, 780))
 
-    monkeypatch.setattr(battle.game_map, "match_green_link_np", fake_match)
+    monkeypatch.setattr(battle.game_map,
+                        "match_green_link_shaped_np", fake_match)
     assert battle._cancel_auto_frame(object(), _battle_frame()) is True
     assert calls[0] == battle.AUTO_PANEL_BAND
     assert clicks == [(76, 780)]
+
+
+def test_cancel_auto_frame_band_green_vegetation_rejected(monkeypatch):
+    """2026-12-03 天下无贼采药丛林图实机回归：面板条带 (0,660,360,831)
+    同时覆盖世界场景，成片亮绿植被让纯覆盖率给 1.000，旧实现反复点击
+    战场 @(192,670)/(200,670)。形状校验须拒绝实心绿块：不点击、不报
+    检测到自动战斗（真实模板 + 合成帧走真实掩码匹配）。"""
+    clicks, logs = [], []
+    monkeypatch.setattr(battle.game_map, "best_match_np",
+                        lambda img, icon, region=None: (0.0, (0, 0)))
+    monkeypatch.setattr(battle, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(battle, "_park_mouse", lambda win: None)
+    monkeypatch.setattr(battle, "_wait_auto_button", lambda win, t: True)
+    monkeypatch.setattr(battle, "log",
+                        lambda msg, level="INFO": logs.append((level, msg)))
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    frame[665:695, 100:260] = (0, 220, 0)  # 条带内成片亮绿（植被）
+    assert battle._cancel_auto_frame(object(), frame) is False
+    assert clicks == []
+    assert not any("检测到自动战斗" in m for _lv, m in logs)
 
 
 def test_cancel_auto_frame_weak_link_logs_unconfirmed(monkeypatch):

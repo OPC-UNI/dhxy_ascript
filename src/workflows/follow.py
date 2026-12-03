@@ -29,7 +29,7 @@ from ..core.app_utils import log
 from ..device.battle import is_in_battle, is_in_battle_frame
 from ..device.battle import watch_in_battle as battle_watch_in_battle
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD, DIALOG_LOSE_TEXTS,
-                             PositionStillness, StoryDialogDismisser,
+                             MoveWatch, PositionStillness, StoryDialogDismisser,
                              _click_dialog_option_by_index,
                              _click_screen_center, _dialog_text_present,
                              abort_if_kicked, click_first_green_option,
@@ -1089,6 +1089,10 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         battle_reclick_at = None
         battle_reclicks = 0
         reclick_watch = PositionStillness() if battle_resume_reclick else None
+        # 行走判定（位置文字区像素差分，零 OCR ~0.1ms/次）：行走中整帧
+        # 全等比必不命中（世界像素持续变化），据此跳过每轮整帧比较
+        # （2026-12-03 py-spy 实测 tobytes/np.asarray 为热路径成本之一）
+        walk_watch = MoveWatch()
 
         while time.time() < deadline:
             # 会话级中止（顶号）：检测线程只置标志（战斗帧/守卫内 OCR
@@ -1123,7 +1127,11 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # 当战后首帧，消费 was_battle 并进任务消失确认空烧 6s，真
             # 战斗结束反而退回严格路径再烧 6s（13:49/13:52 实测返程慢
             # 10~30s）
-            if is_in_battle_frame(img) or battle_watch_in_battle():
+            # 战斗线程确认状态优先（廉价读，2026-12-03 py-spy 实测：确认
+            # 战斗期间 follow 每轮仍重复模板判定，~0.05 核/窗口白烧）；
+            # 单帧模板判定留作兜底（进场 1s 确认窗口/战斗线程未运行），
+            # OR 语义与原实现一致
+            if battle_watch_in_battle() or is_in_battle_frame(img):
                 was_battle = True
                 if stall_watch is not None:
                     stall_watch.reset()  # 战斗中位置不可比，战后重新计时
@@ -1297,16 +1305,23 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 changed_once = False  # 任务仍在（遭遇战结束）或未决：回正常轮询
                 continue
             # 帧全等复用：与上一轮询帧完全相同时复用其 OCR 结果（RapidOCR
-            # 同输入输出确定，逐字等价；静止帧省一次双区域 OCR ~1.2s）
-            if last_poll_items is not None and _frames_equal(img, last_poll_img):
+            # 同输入输出确定，逐字等价；静止帧省一次双区域 OCR ~1.2s）。
+            # 行走中整帧全等比必不命中（世界像素持续变化），用位置文字区
+            # 像素差分（MoveWatch，~0.1ms）判行走，行走时不付整帧比较；
+            # 面板差分门照常拦 OCR（面板核心静止，实测行走 11/11 命中）。
+            # 本帧只做一次 np.asarray，后续 OCR/差分门/粘贴共用（2026-12-03）
+            img_np_poll = np.asarray(img)
+            walking = walk_watch.walking(img=img_np_poll)
+            if last_poll_items is not None and not walking \
+                    and _frames_equal(img_np_poll, last_poll_img):
                 items, img_np = last_poll_items
             else:
                 # 面板差分门（见 task_tracker.TrackGate）：移动场景整帧
-                # 比对永不命中，面板核心静止即复用面板 OCR 结论；对话框
-                # 区域逐轮 OCR（对话随时可能出现，移动世界像素持续变化、
-                # 差分门不适用）
+                # 比对不适用（上一步行走判定已跳过），面板核心静止即复用
+                # 面板 OCR 结论；对话框区域逐轮 OCR（对话随时可能出现，
+                # 移动世界像素持续变化、差分门不适用）
                 track_items = track_gate.ocr(
-                    img, skip_when_absent=not panel_absent_gone)
+                    img_np_poll, skip_when_absent=not panel_absent_gone)
                 if dialog_tpl_gate and dialog_ocr_skip(img, win) \
                         and not (dialog_extra_gate is not None
                                  and dialog_extra_gate(img)):
@@ -1314,14 +1329,14 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     # 实测 470~930ms/轮询；模板匹配仅 ~9ms）。对话框
                     # 出现时模板必命中，开打/选项处理不受影响
                     dialog_items = []
-                    img_np = np.zeros_like(np.asarray(img))
+                    img_np = np.zeros_like(img_np_poll)
                 else:
                     dialog_items, img_np = game_map.ocr_region(
-                        img, task_tracker.DIALOG_REGION)
-                track_gate.paste_track(img, img_np)
+                        img_np_poll, task_tracker.DIALOG_REGION)
+                track_gate.paste_track(img_np_poll, img_np)
                 items = sorted(track_items + dialog_items, key=lambda x: x[1][1])
                 last_poll_items = (items, img_np)
-                last_poll_img = img
+                last_poll_img = img_np_poll
             # 顶号检测：直接复用本帧对话区 OCR 结果（零额外截图/OCR），
             # 命中即中止任务——顶号后客户端已不可操作，继续跟踪只会空耗
             # 到 300s 超时并在登录界面反复失败（2026-11-22 用户方案 A）

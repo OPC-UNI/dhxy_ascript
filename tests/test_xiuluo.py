@@ -1695,7 +1695,7 @@ def test_click_markers_fight_flow(monkeypatch):
 
 
 def test_click_markers_alt_fallback_fails(monkeypatch):
-    """无标记 → Alt+A → 仍无 → 名字 OCR 也无 → 点屏幕中间释放，判失败。"""
+    """无标记 → Alt+A → 仍无 → 名字 OCR 也无 → 右键点屏释放 Alt+A，判失败。"""
     monkeypatch.setattr(xiuluo, "is_in_battle", lambda win: False)
     monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
     monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
@@ -1707,14 +1707,19 @@ def test_click_markers_alt_fallback_fails(monkeypatch):
                             hotkeys.append(key) or (True, "alt")))
     monkeypatch.setattr(xiuluo.world_target, "find_suffix_points",
                         lambda img, suffixes: [])
+    logs = []
+    monkeypatch.setattr(xiuluo, "log",
+                        lambda msg, level="INFO": logs.append(msg))
     clicks = []
     monkeypatch.setattr(xiuluo, "human_click",
-                        lambda win, x, y, **k: clicks.append((x, y)))
+                        lambda win, x, y, **k: clicks.append(
+                            (x, y, k.get("button", "primary"))))
     monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
     ok, info = xiuluo._click_markers_and_fight(_FakeWin())
     assert not ok and "Alt+A" in info and "OCR 名字兜底" in info
     assert hotkeys == ["a"]
-    assert CENTER in clicks
+    assert clicks == [(CENTER[0], CENTER[1], "secondary")]  # 右键释放
+    assert any("释放 Alt+A" in m for m in logs)  # 释放动作显式记日志
 
 
 def test_click_markers_ocr_name_fallback_fights(monkeypatch):
@@ -1799,12 +1804,13 @@ def test_click_markers_ocr_skipped_when_dialog_present(monkeypatch):
                         lambda img, suffixes: ocr_calls.append(1) or [])
     clicks = []
     monkeypatch.setattr(xiuluo, "human_click",
-                        lambda win, x, y, **k: clicks.append((x, y)))
+                        lambda win, x, y, **k: clicks.append(
+                            (x, y, k.get("button", "primary"))))
     monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
     ok, info = xiuluo._click_markers_and_fight(_FakeWin())
     assert not ok and "对话框在场" in info
     assert ocr_calls == []
-    assert CENTER in clicks  # 释放 Alt+A
+    assert clicks == [(CENTER[0], CENTER[1], "secondary")]  # 右键释放 Alt+A
 
 
 def test_cancel_task_assume_task_skips_tracker(monkeypatch):

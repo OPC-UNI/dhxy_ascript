@@ -2400,12 +2400,14 @@ def _wait_fight_dialog(win, timeout):
 _WALK_GUARD = WalkGuard()  # 手动回合点屏保护（CLAUDE.md 规则 13）
 
 
-def _click_screen_center_safe(win, img=None, timeout=4.0):
+def _click_screen_center_safe(win, img=None, timeout=4.0, button="primary"):
     """点屏幕中间前确认人物站定（寻路中点屏会取消自动寻路）。
 
     到达判据 ±10 格，返回时可能仍在走最后一段；WalkGuard 用地图位置
     文字区像素差分判定移动，连续「移动」最多等 timeout 秒，超时或无
     帧可查按未寻路放行（与 dialog_common 共享组件的约定一致）。
+    button：'primary' 左键（关闭对话框）；'secondary' 右键——Alt+A
+    隐藏界面的释放操作（用户 2026-12-03：右键点平面中间才释放）。
     返回是否执行了点击。
     """
     deadline = time.time() + timeout
@@ -2418,7 +2420,8 @@ def _click_screen_center_safe(win, img=None, timeout=4.0):
         if state is not True or time.time() >= deadline:
             break
         time.sleep(0.3)
-    human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1])
+    human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1],
+                button=button)
     move_away(win)
     return True
 
@@ -2479,7 +2482,7 @@ def _ocr_name_candidates_and_fight(win):
     渲染在角色下方，名望/客栈同款标定）。
     单个候选的处理对齐 Alt+A 标记路径：看打对话或直接进战斗都算命中，
     无反应/其他对话框则关闭换下一个。本兜底在 Alt+A 隐藏界面状态下
-    执行（世界区更干净），调用方负责失败后点屏幕中间释放 Alt+A。
+    执行（世界区更干净），调用方负责失败后右键点击屏幕中间释放 Alt+A。
     返回 (ok, info)。
     """
     global _fight_via_kanda
@@ -2547,8 +2550,8 @@ def _click_markers_and_fight(win, dest=None):
     2026-11-24，反查需要 HUD 坐标，必须在 Alt+A 之前做）→ 仍没中则
     Alt+A 隐藏界面再识别；还有标记就直接点（直接进入战斗，同样算看打
     进入）。Alt+A 后也没有 → OCR 世界区名字「xx修罗」兜底（用户
-    2026-11-24：地图边缘目标不渲染任务小牌），仍未命中则点屏幕中间
-    释放 Alt+A，判失败（主循环回灵兽村取消重领）。
+    2026-11-24：地图边缘目标不渲染任务小牌），仍未命中则右键点击
+    屏幕中间释放 Alt+A，判失败（主循环回灵兽村取消重领）。
     dest：_parse_claim_destination 的 (地图名, x, y)，None 跳过坐标反查。
     返回 (ok, info)。
     """
@@ -2614,10 +2617,12 @@ def _click_markers_and_fight(win, dest=None):
     ok, info = _ocr_name_candidates_and_fight(win)
     if ok:
         return ok, info
-    # Alt+A 后也没有更多标记：点屏幕中间释放 Alt+A，判失败（用户第 7 条）
-    _click_screen_center_safe(win)
+    # Alt+A 后也没有更多标记：右键点击屏幕中间释放 Alt+A，判失败
+    # （用户 2026-12-03：右键点平面中间才是释放操作，左键点屏不会恢复）
+    _click_screen_center_safe(win, button="secondary")
+    log("[修罗][手动] 已右键点击屏幕中间释放 Alt+A", "SYS")
     return False, (f"Alt+A 与 OCR 名字兜底后仍未找到可点击的任务目标"
-                   f"（{info}；已点屏幕中间释放），按失败处理")
+                   f"（{info}；已右键点击屏幕中间释放 Alt+A），按失败处理")
 
 
 def _manual_nav_round(win, dest, pos_hint=None):
