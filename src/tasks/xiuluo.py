@@ -284,6 +284,9 @@ _team_flow = TeamFlow(
 # ---- 对话开打（寻路到达后出现对话面板） ----
 FIGHT_DIALOG_OPTION = "看打！"  # 对话面板绿色选项（点击进入战斗，游戏内原文）
 _fight_via_kanda = False        # 本轮战斗是否由「看打！」进入（决定战后是否返程）
+_fight_confirmed = False        # 本轮手动寻路是否已出现看打对话框（目标已确认：
+                                # 用户 2026-12-03 规则——点标记或名字出现看打
+                                # 就一定是对的，不再尝试其他标记/名字候选）
 _battle_failed_reason = None    # 战斗失败原因（None=未失败；"task"=战后任务仍在
                                 # 追踪；"dead"=战后落轮回司）：follow 的
                                 # battle_end_handler 置位、主循环消费后走
@@ -370,6 +373,20 @@ MANUAL_ALT_KEY = "a"              # Alt+A 隐藏界面（用户指定：释放�
 # 小牌；Alt+A 后仍无标记 → 世界区 OCR 名字。领取对话框只有坐标没有
 # 完整名字，但目标名必为「xx修罗」（如 狂风修罗），按后缀匹配。
 MANUAL_NAME_SUFFIXES = ("修罗", "修羅")  # 名字后缀别名（游戏字体偶发繁体输出）
+# ---- 到达后目标被人物/叠绘遮挡：走开拉开视角再重扫（用户 2026-12-03 确认）----
+# 手动寻路点击的地图点就是任务坐标本身，客户端会走到坐标格上（map_nav 的
+# ±10 到达判定只是我们的检查，不会让客户端提前停）。人物本体+坐骑特效压
+# 在修罗身上时任务标记/名字都找不到，名字上方 40px 的点击点也会落在人物
+# 自己身上（2026-12-03 11:29 洛阳城实机：目标 (172,65)、人物站位 (171,66)，
+# 标记 0、Alt+A 0、名字 OCR 读到「惧速修罗」但点击无反应，最终回城取消
+# 重领）。初始标记扫描没命中时，按步点右键走开拉开视角再重扫——同玄枢
+# 机关「走开拉开遮挡」规则（用户 2026-11-20：稍远处点击即可触发）。
+STEP_ASIDE_STEPS = ((0, 250), (260, 0), (-180, 60))  # 步点（屏幕中心偏移）
+STEP_ASIDE_BOUNDS = (460, 120, 1260, 720)  # 步点允许范围（避开追踪面板/标题/底栏）
+STEP_ASIDE_NEAR = 12          # 触发距离（格；到达容差 10 + 2 余量）
+STEP_ASIDE_MAX = 3            # 每次回合最多走开次数（防来回走动；方向全试一遍）
+STEP_ASIDE_SETTLE = 4.0       # 等人物走完的上限（秒）
+STEP_ASIDE_POLL = 0.3         # 走位轮询间隔（秒，位置 OCR ≈0.1-0.2s/次）
 
 # ---- 返程（任务储物格 → 修罗回城符右键 → 回灵兽村；共享实现在
 #      workflows/return_flow.py） ----
@@ -2505,6 +2522,12 @@ def _ocr_name_candidates_and_fight(win):
                 win, MARKER_BATTLE_START_TIMEOUT)):
             log(f"[修罗][手动] 名字候选 {i}/{len(pts)}「{txt}」已进战斗", "SYS")
             return _wait_manual_battle_end(win)
+        if res == "dialog":
+            # 看打对话框已出现 = 目标已确认（用户 2026-12-03）：不再试
+            # 其他名字候选，就当前对话框重试看打点击
+            log(f"[修罗][手动] 名字候选 {i}/{len(pts)}「{txt}」看打对话框"
+                f"已确认目标但未进战斗，重试点击看打", "WARN")
+            return _retry_fight_from_dialog(win)
         if res == "other":
             _dismiss_current_dialog(win)
         else:
@@ -2541,6 +2564,186 @@ def _coord_screen_fight(win, dest):
     return False, "坐标反查点击后未触发战斗"
 
 
+def _retry_fight_from_dialog(win, attempts=2):
+    """看打对话框已出现（目标已确认）：就当前对话框重试看打直到进战斗。
+
+    用户 2026-12-03 规则：点任务标记或名字「xx修罗」出现看打对话框，
+    目标就一定是对的，不得再尝试其他标记/名字候选。点击偶发未生效
+    （对话框仍在）时在同一对话框上重试，最多 attempts 次；仍不进战斗
+    按本轮失败返回（调用方回灵兽村取消重领）。
+    返回 (ok, info)：ok=True 为战斗已结束。
+    """
+    global _fight_via_kanda, _fight_confirmed
+    _fight_confirmed = True  # 目标已确认：后续不再换标记/名字候选
+    for _ in range(attempts):
+        img = win.capture(force_activate=False)
+        if img is not None and is_in_battle_frame(img):
+            _fight_via_kanda = True
+            return _wait_manual_battle_end(win)
+        if img is not None \
+                and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+            items, img_np = game_map.ocr_region(img, task_tracker.DIALOG_REGION)
+            if not _handle_fight_dialog(win, items, img_np):
+                time.sleep(0.5)
+                continue
+        if _wait_battle_start(win, MARKER_BATTLE_START_TIMEOUT):
+            return _wait_manual_battle_end(win)
+    return False, "看打对话框已确认目标，但点击后未进入战斗"
+
+
+def _click_markers_and_wait(win, markers, dialog_wait, phase=""):
+    """逐个点击任务标记并等待看打/战斗（首次扫描 / Alt+A / 走开重扫共用）。
+
+    返回命中后的战斗结果 (ok, info)；全部未命中返回 None。
+    看打对话框已出现即目标确认（用户 2026-12-03）：不再换其他标记，
+    就当前对话框重试点击看打（_retry_fight_from_dialog）。
+    phase：日志前缀（如 "Alt+A "、"重扫 "），空串表示到达后首次扫描。
+    """
+    for i, pt in enumerate(markers, 1):
+        human_click(win, pt[0], pt[1])
+        move_away(win)
+        res = _wait_fight_dialog(win, dialog_wait)
+        if res in ("fight", "dialog"):
+            log(f"[修罗][手动] {phase}标记 {i}/{len(markers)} 命中"
+                f"{'直接进战斗' if res == 'fight' else '看打对话'}", "SYS")
+            if res == "fight" or _wait_battle_start(
+                    win, MARKER_BATTLE_START_TIMEOUT):
+                return _wait_manual_battle_end(win)
+            log(f"[修罗][手动] {phase}标记 {i}/{len(markers)} 看打对话框"
+                f"已确认目标但未进战斗，重试点击看打", "WARN")
+            return _retry_fight_from_dialog(win)
+        if res == "other":
+            log(f"[修罗][手动] {phase}标记 {i}/{len(markers)} 对话框无看打"
+                f"选项，关闭换下一个", "INFO")
+            _dismiss_current_dialog(win)
+        else:
+            log(f"[修罗][手动] {phase}标记 {i}/{len(markers)} 无反应", "INFO")
+    return None
+
+
+def _wait_step_movement(win, start_pos):
+    """等走位结束：位置先出现变化、再连续两次相同即站定。
+
+    返回 (状态, 最新位置)，状态 "settled"/"moved"/"stuck"/"battle"。
+    start_pos 为点击前的地图位置；None 时按「两帧位置相同」判站定
+    （无法判定是否移动，宁可多等一帧）。战斗线程确认战斗中立即返回
+    "battle"：修罗没有暗雷（用户 2026-12-03），这里只是防御性中止，
+    由调用方按原战斗流程收尾。
+    """
+    deadline = time.time() + STEP_ASIDE_SETTLE
+    last = start_pos
+    moved = start_pos is None
+    while time.time() < deadline:
+        time.sleep(STEP_ASIDE_POLL)
+        if battle.watch_in_battle():
+            return "battle", last
+        pos = game_map.read_map_position(win)
+        if pos is None:
+            continue
+        if start_pos is not None \
+                and (pos[1], pos[2]) != (start_pos[1], start_pos[2]):
+            moved = True
+        if moved and pos == last:
+            return "settled", pos
+        last = pos
+    return ("moved" if moved else "stuck"), last
+
+
+def _rescan_target_visible(win):
+    """走开后重扫目标（可见界面）：任务标记 → 世界区名字 OCR。
+
+    修罗没有特殊地图（用户 2026-12-03：特殊地图只有五倍有），不做
+    坐标反查；战斗/对话框在场时跳过重扫，交调用方按原流程处理。
+    """
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False, "截图失败"
+    if is_in_battle_frame(img):
+        return False, "战斗中，跳过重扫"
+    if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+        return False, "对话框在场，跳过重扫"
+    markers = _task_markers(win, img=img)
+    log(f"[修罗][手动] 走开后重扫识别到任务标记 {len(markers)} 个", "SYS")
+    hit = _click_markers_and_wait(win, markers, MARKER_DIALOG_WAIT + 2.0,
+                                  phase="重扫 ")
+    if hit is not None:
+        return hit
+    return _ocr_name_candidates_and_fight(win)
+
+
+def _step_aside_rescan(win, dest):
+    """目标可能被人物自身/坐骑特效压住：走开拉开视角并重扫（用户 2026-12-03）。
+
+    手动寻路会把人物走到任务坐标格上（到达判定只是检查，客户端不会提前
+    停），目标因此被压在人物/特效下面。只在到达后初始标记扫描没命中时
+    调用：先读 HUD 位置确认人物确实停在目标坐标附近（±STEP_ASIDE_NEAR
+    格，容差外不浪费走位），再按 STEP_ASIDE_STEPS 右键走开（用户
+    2026-11-30：走位用右键），等走完重扫标记/名字；走不动/没命中换下一
+    个步点，最多 STEP_ASIDE_MAX 次。修罗没有暗雷（用户 2026-12-03），
+    走开途中若检测到战斗直接中止，交调用方按原战斗流程收尾。返回
+    (ok, info)；info 为空串表示未走开（条件不满足/对话框在场等），调用
+    方按原兜底链继续。
+    """
+    if dest is None:
+        return False, ""
+    map_name, tx, ty = dest
+    pos = None
+    for _ in range(2):
+        pos = game_map.read_map_position(win)
+        if pos is not None:
+            break
+        time.sleep(0.3)
+    if pos is None:
+        return False, ""
+    _base, layer = map_nav.parse_navigate_target(map_name)
+    same_map = (str(pos[0]).strip() == layer) if layer is not None \
+        else map_nav.names_match(pos[0], map_name)
+    if not same_map:
+        return False, ""
+    if max(abs(pos[1] - tx), abs(pos[2] - ty)) > STEP_ASIDE_NEAR:
+        return False, ""
+    left, top, right, bottom = STEP_ASIDE_BOUNDS
+    cx, cy = SCREEN_CENTER_POS
+    cur = pos
+    attempts = 0
+    for dx, dy in STEP_ASIDE_STEPS:
+        if attempts >= STEP_ASIDE_MAX:
+            break
+        img = win.capture(force_activate=False)
+        if img is None:
+            return False, ""
+        if is_in_battle_frame(img):
+            return False, "走开前已在战斗中"
+        if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+            return False, ""
+        sx, sy = cx + dx, cy + dy
+        if not (left <= sx <= right and top <= sy <= bottom):
+            continue
+        attempts += 1
+        human_click(win, sx, sy, button="secondary")
+        move_away(win)
+        state, moved_pos = _wait_step_movement(win, cur)
+        if state == "battle":
+            # 修罗没有暗雷（用户 2026-12-03）：防御性中止，交调用方
+            # 按原战斗流程收尾（不得当本回合完成）
+            return False, "走开途中进入战斗"
+        cur = moved_pos or cur
+        if state == "stuck":
+            log(f"[修罗][手动] 步点 ({sx},{sy}) 未走动，换下一个方向", "INFO")
+            continue
+        log(f"[修罗][手动] 人物可能压住目标，已走开拉开视角（步点 "
+            f"({sx},{sy})，当前位置 {cur}），重扫目标", "SYS")
+        ok, info = _rescan_target_visible(win)
+        if ok:
+            return ok, info
+        if _fight_confirmed:
+            # 重扫中已出现看打对话框（目标已确认，用户 2026-12-03）：
+            # 不再换方向找其他标记，按本轮失败返回
+            return False, info
+        log(f"[修罗][手动] 走开后重扫未命中（{info}）", "INFO")
+    return False, f"走开 {attempts} 次后仍未找到可点击的任务目标"
+
+
 def _click_markers_and_fight(win, dest=None):
     """到达目的地后：点任务标记 → 看打 → 等战斗结束。
 
@@ -2552,10 +2755,14 @@ def _click_markers_and_fight(win, dest=None):
     进入）。Alt+A 后也没有 → OCR 世界区名字「xx修罗」兜底（用户
     2026-11-24：地图边缘目标不渲染任务小牌），仍未命中则右键点击
     屏幕中间释放 Alt+A，判失败（主循环回灵兽村取消重领）。
+    初始标记扫描没命中时，先走开拉开视角重扫一次（_step_aside_rescan，
+    用户 2026-12-03：手动寻路会走到任务坐标格上，人物压住修罗导致
+    找不到/点不中）。
     dest：_parse_claim_destination 的 (地图名, x, y)，None 跳过坐标反查。
     返回 (ok, info)。
     """
-    global _fight_via_kanda
+    global _fight_via_kanda, _fight_confirmed
+    _fight_confirmed = False  # 新一轮：看打对话框确认标记复位
     # 用户 2026-11-20：进入战斗就不再用 Alt+A 找标记——等这场战斗结束，
     # 按原流程收尾（战斗结束返程）；Alt+A 只用于非战斗时标记被面板遮挡
     if is_in_battle(win):
@@ -2564,24 +2771,9 @@ def _click_markers_and_fight(win, dest=None):
         return _wait_manual_battle_end(win)
     markers = _task_markers(win)
     log(f"[修罗][手动] 到达后识别到任务标记 {len(markers)} 个", "SYS")
-    for i, pt in enumerate(markers, 1):
-        human_click(win, pt[0], pt[1])
-        move_away(win)
-        res = _wait_fight_dialog(win, MARKER_DIALOG_WAIT)
-        if res in ("fight", "dialog"):
-            log(f"[修罗][手动] 标记 {i}/{len(markers)} 命中"
-                f"{'直接进战斗' if res == 'fight' else '看打对话'}", "SYS")
-            if res == "fight" or _wait_battle_start(
-                    win, MARKER_BATTLE_START_TIMEOUT):
-                return _wait_manual_battle_end(win)
-            log("[修罗][手动] 已点看打但未进入战斗，尝试下一个标记", "WARN")
-            continue
-        if res == "other":
-            log(f"[修罗][手动] 标记 {i}/{len(markers)} 对话框无看打选项，"
-                f"关闭换下一个", "INFO")
-            _dismiss_current_dialog(win)
-        else:
-            log(f"[修罗][手动] 标记 {i}/{len(markers)} 无反应", "INFO")
+    hit = _click_markers_and_wait(win, markers, MARKER_DIALOG_WAIT)
+    if hit is not None:
+        return hit
     # 用户 2026-11-20：扫描期间进入战斗同样不再用 Alt+A——等战斗
     # 结束按原流程收尾
     if is_in_battle(win):
@@ -2595,6 +2787,16 @@ def _click_markers_and_fight(win, dest=None):
         ok, info = _coord_screen_fight(win, dest)
         if ok:
             return ok, info
+    # 目标可能正被人物自身/坐骑特效压住（手动寻路走到任务坐标格上）：
+    # 初始标记与坐标反查都没命中时，先走开拉开视角重扫（用户 2026-12-03）。
+    ok, step_info = _step_aside_rescan(win, dest)
+    if ok:
+        return ok, step_info
+    if is_in_battle(win):
+        _fight_via_kanda = True
+        log("[修罗][手动] 走开重扫期间进入战斗，等战斗结束后按原流程收尾",
+            "WARN")
+        return _wait_manual_battle_end(win)
     # 标记可能被任务追踪等面板挡住：Alt+A 隐藏界面后再识别（用户第 6 条）
     sent, sinfo = app_utils.press_alt_hotkey(
         win, MANUAL_ALT_KEY, "隐藏界面看任务标记", prefix="[修罗][手动]")
@@ -2602,16 +2804,10 @@ def _click_markers_and_fight(win, dest=None):
     markers2 = _task_markers(win)
     log(f"[修罗][手动] Alt+A 后识别到任务标记 {len(markers2)} 个"
         f"（{sinfo}）", "SYS")
-    for i, pt in enumerate(markers2, 1):
-        human_click(win, pt[0], pt[1])
-        move_away(win)
-        res = _wait_fight_dialog(win, MARKER_DIALOG_WAIT + 2.0)
-        if res == "fight" or (res == "dialog" and _wait_battle_start(
-                win, MARKER_BATTLE_START_TIMEOUT)):
-            log(f"[修罗][手动] Alt+A 标记 {i}/{len(markers2)} 已进战斗", "SYS")
-            return _wait_manual_battle_end(win)
-        if res == "other":
-            _dismiss_current_dialog(win)
+    hit = _click_markers_and_wait(win, markers2, MARKER_DIALOG_WAIT + 2.0,
+                                  phase="Alt+A ")
+    if hit is not None:
+        return hit
     # 地图边缘目标不渲染任务小牌：OCR 世界区名字「xx修罗」兜底
     # （用户 2026-11-24；Alt+A 已隐藏界面，世界区更干净）
     ok, info = _ocr_name_candidates_and_fight(win)
@@ -2621,8 +2817,10 @@ def _click_markers_and_fight(win, dest=None):
     # （用户 2026-12-03：右键点平面中间才是释放操作，左键点屏不会恢复）
     _click_screen_center_safe(win, button="secondary")
     log("[修罗][手动] 已右键点击屏幕中间释放 Alt+A", "SYS")
+    step_note = f"；走开重扫未命中（{step_info}）" if step_info else ""
     return False, (f"Alt+A 与 OCR 名字兜底后仍未找到可点击的任务目标"
-                   f"（{info}；已右键点击屏幕中间释放 Alt+A），按失败处理")
+                   f"（{info}{step_note}；已右键点击屏幕中间释放 Alt+A），"
+                   f"按失败处理")
 
 
 def _manual_nav_round(win, dest, pos_hint=None):

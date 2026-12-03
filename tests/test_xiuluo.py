@@ -1790,6 +1790,219 @@ def test_click_markers_coord_screen_fallback(monkeypatch):
     assert hotkeys == []           # 反查命中，不按 Alt+A
 
 
+def test_click_markers_step_aside_rescan_hits(monkeypatch):
+    """人物压住目标：走开拉开视角后重扫到标记并开打（用户 2026-12-03）。"""
+    monkeypatch.setattr(xiuluo, "_fight_via_kanda", False)
+    monkeypatch.setattr(xiuluo, "is_in_battle", lambda win: False)
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    markers = iter([[], [(300, 260)]])
+    monkeypatch.setattr(xiuluo, "_task_markers",
+                        lambda win, img=None: next(markers))
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: ("洛阳城", 171, 66))
+    monkeypatch.setattr(xiuluo, "_wait_step_movement",
+                        lambda win, start: ("settled", ("洛阳城", 160, 55)))
+    monkeypatch.setattr(xiuluo, "_coord_screen_fight",
+                        lambda win, dest: (False, "坐标反查不可用"))
+    clicks = []
+    monkeypatch.setattr(xiuluo, "human_click",
+                        lambda win, x, y, **k: clicks.append(
+                            (x, y, k.get("button", "primary"))))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
+                        lambda win, timeout: "dialog")
+    monkeypatch.setattr(xiuluo, "_wait_battle_start",
+                        lambda win, timeout: True)
+    monkeypatch.setattr(xiuluo, "_wait_manual_battle_end",
+                        lambda win: (True, "战斗已结束（手动寻路回合）"))
+    logs = []
+    monkeypatch.setattr(xiuluo, "log",
+                        lambda msg, level="INFO": logs.append(msg))
+    ok, info = xiuluo._click_markers_and_fight(_FakeWin(), ("洛阳城", 172, 65))
+    assert ok and info.startswith("战斗已结束")
+    assert (CENTER[0], CENTER[1] + 250, "secondary") in clicks  # 右键走开
+    assert (300, 260, "primary") in clicks                      # 重扫到的标记
+    assert any("走开拉开视角" in m for m in logs)
+
+
+def test_click_markers_step_aside_skipped_when_far(monkeypatch):
+    """HUD 位置离目标远：不走开，直接按原兜底链判失败。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle", lambda win: False)
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo, "_task_markers", lambda win, img=None: [])
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: ("洛阳城", 20, 20))
+    steps = []
+    monkeypatch.setattr(xiuluo, "_wait_step_movement",
+                        lambda win, start: steps.append(1) or ("settled", None))
+    monkeypatch.setattr(xiuluo, "_coord_screen_fight",
+                        lambda win, dest: (False, "坐标反查不可用"))
+    monkeypatch.setattr(xiuluo.app_utils, "press_alt_hotkey",
+                        lambda *a, **k: (True, "alt"))
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_points",
+                        lambda img, suffixes: [])
+    clicks = []
+    monkeypatch.setattr(xiuluo, "human_click",
+                        lambda win, x, y, **k: clicks.append(
+                            (x, y, k.get("button", "primary"))))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
+    ok, info = xiuluo._click_markers_and_fight(_FakeWin(), ("洛阳城", 172, 65))
+    assert not ok
+    assert steps == []  # 没有走开
+    # 唯一点击是最后右键点屏释放 Alt+A
+    assert clicks == [(CENTER[0], CENTER[1], "secondary")]
+
+
+def test_step_aside_battle_aborts_stage(monkeypatch):
+    """走开途中检测到战斗：中止走开阶段，不等待、不当回合完成。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: ("洛阳城", 171, 66))
+    monkeypatch.setattr(xiuluo, "_wait_step_movement",
+                        lambda win, start: ("battle", ("洛阳城", 171, 66)))
+    waits = []
+    monkeypatch.setattr(xiuluo, "_wait_battle_end",
+                        lambda win, timeout=60: waits.append(timeout)
+                        or (True, "结束"))
+    rescan = []
+    monkeypatch.setattr(xiuluo, "_rescan_target_visible",
+                        lambda win: rescan.append(1) or (True, "x"))
+    manual_end = []
+    monkeypatch.setattr(xiuluo, "_wait_manual_battle_end",
+                        lambda win: manual_end.append(1) or (True, "胜利"))
+    monkeypatch.setattr(xiuluo, "human_click", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
+    ok, info = xiuluo._step_aside_rescan(_FakeWin(), ("洛阳城", 172, 65))
+    assert not ok and "进入战斗" in info
+    assert waits == []       # 修罗没有暗雷：不在这里等战斗
+    assert rescan == []      # 不重扫
+    assert manual_end == []  # 不按回合完成处理
+
+
+def test_click_markers_dialog_commits_no_other_markers(monkeypatch):
+    """看打对话框出现=目标已确认：不进战斗也只重试当前对话框，不换标记。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle", lambda win: False)
+    monkeypatch.setattr(xiuluo, "_task_markers",
+                        lambda win, img=None: [(300, 260), (500, 300)])
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    clicks = []
+    monkeypatch.setattr(xiuluo, "human_click",
+                        lambda win, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
+                        lambda win, timeout: "dialog")
+    monkeypatch.setattr(xiuluo, "_wait_battle_start",
+                        lambda win, timeout: False)
+    retry = []
+    monkeypatch.setattr(xiuluo, "_retry_fight_from_dialog",
+                        lambda win: retry.append(1) or (False, "未进入战斗"))
+    logs = []
+    monkeypatch.setattr(xiuluo, "log",
+                        lambda msg, level="INFO": logs.append(msg))
+    ok, info = xiuluo._click_markers_and_fight(_FakeWin())
+    assert not ok and "未进入战斗" in info
+    assert clicks == [(300, 260)]  # 只点第一个标记，不再试第二个
+    assert retry == [1]
+
+
+def test_ocr_name_dialog_commits_no_other_candidates(monkeypatch):
+    """名字候选出现看打对话框=目标确认：不进战斗也不点下一个候选。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_points",
+                        lambda img, suffixes: [("惧速修罗", (300, 260)),
+                                               ("狂风修罗", (500, 300))])
+    clicks = []
+    monkeypatch.setattr(xiuluo, "human_click",
+                        lambda win, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
+                        lambda win, timeout: "dialog")
+    monkeypatch.setattr(xiuluo, "_wait_battle_start",
+                        lambda win, timeout: False)
+    retry = []
+    monkeypatch.setattr(xiuluo, "_retry_fight_from_dialog",
+                        lambda win: retry.append(1) or (False, "未进入战斗"))
+    monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
+    ok, info = xiuluo._ocr_name_candidates_and_fight(_FakeWin())
+    assert not ok and "未进入战斗" in info
+    assert clicks == [(300, 260)]  # 不点第二个名字候选
+    assert retry == [1]
+
+
+def test_step_aside_stuck_tries_next_direction(monkeypatch):
+    """第一步没走动：换下一个步点；全部走不动返回未命中。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: ("洛阳城", 171, 66))
+    monkeypatch.setattr(xiuluo, "_wait_step_movement",
+                        lambda win, start: ("stuck", start))
+    clicks = []
+    monkeypatch.setattr(xiuluo, "human_click",
+                        lambda win, x, y, **k: clicks.append(
+                            (x, y, k.get("button", "primary"))))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
+    rescan = []
+    monkeypatch.setattr(xiuluo, "_rescan_target_visible",
+                        lambda win, dest: rescan.append(1) or (True, "x"))
+    ok, info = xiuluo._step_aside_rescan(_FakeWin(), ("洛阳城", 172, 65))
+    assert not ok and "走开 3 次" in info
+    assert rescan == []
+    assert clicks == [(CENTER[0], CENTER[1] + 250, "secondary"),
+                      (CENTER[0] + 260, CENTER[1], "secondary"),
+                      (CENTER[0] - 180, CENTER[1] + 60, "secondary")]
+
+
+def test_step_aside_stops_after_confirmed_dialog(monkeypatch):
+    """走开重扫出现看打对话框（目标已确认）：不进战斗也不再换方向重扫。"""
+    monkeypatch.setattr(xiuluo, "_fight_confirmed", False)
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: ("洛阳城", 171, 66))
+    monkeypatch.setattr(xiuluo, "_wait_step_movement",
+                        lambda win, start: ("settled", ("洛阳城", 160, 55)))
+    markers = []
+
+    def _markers(win, img=None):
+        markers.append(1)
+        return [(300, 260)] if len(markers) == 1 else []
+
+    monkeypatch.setattr(xiuluo, "_task_markers", _markers)
+    clicks = []
+    monkeypatch.setattr(xiuluo, "human_click",
+                        lambda win, x, y, **k: clicks.append(
+                            (x, y, k.get("button", "primary"))))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
+                        lambda win, timeout: "dialog")
+    monkeypatch.setattr(xiuluo, "_wait_battle_start",
+                        lambda win, timeout: False)
+    logs = []
+    monkeypatch.setattr(xiuluo, "log",
+                        lambda msg, level="INFO": logs.append(msg))
+    ok, info = xiuluo._step_aside_rescan(_FakeWin(), ("洛阳城", 172, 65))
+    assert not ok and "确认目标" in info
+    assert xiuluo._fight_confirmed is True
+    # 只走了第一个步点（不因确认目标后未进战斗而换方向）
+    assert [c for c in clicks if c[2] == "secondary"] == \
+        [(CENTER[0], CENTER[1] + 250, "secondary")]
+    assert (300, 260, "primary") in clicks
+
+
 def test_click_markers_ocr_skipped_when_dialog_present(monkeypatch):
     """名字 OCR 兜底前有对话框：不 OCR 世界区、不点名字（防点中对话文字）。"""
     monkeypatch.setattr(xiuluo, "is_in_battle", lambda win: False)
