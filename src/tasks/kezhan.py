@@ -13,9 +13,11 @@
        - 未出现 → 等待寻路结束
    1.3 寻路结束后回到 1.1 逻辑（最多 NAV_MAX_ATTEMPTS 轮，防止死循环）
 2. 点击掌柜对话 → 逐屏处理对话链直到任务进入追踪面板：
-   「接取客栈任务」绿字 → 瑶池迎仙大会对话（点「广寒宫我熟悉的很，
-   包在我身上！」）；跟踪期间出现该对话同样处理。
-   每日次数已满时出现玄枢轶闻同款文案，结束任务循环
+   「接取客栈任务」绿字 →（活力值不足对话框按客栈设置「活力不足继续
+   领取」分流：开启点「不差那点小钱，快给我任务吧。」继续领取；关闭
+   点「钱少了？那可不行，我一会再来。」结束任务循环）→ 瑶池迎仙大会
+   对话（点「广寒宫我熟悉的很，包在我身上！」）；跟踪期间出现该对话
+   同样处理。每日次数已满时出现玄枢轶闻同款文案，结束任务循环
 3. 跟踪任务直到完成 → 继续领取下一轮；达到次数上限时结束
 
 跟踪与玄枢轶闻一致：点击任务追踪绿字下划线文案推进，战斗等待战斗线程处理
@@ -81,7 +83,8 @@ from ..minigames.yinlv import (YINLV_ARM_TIMEOUT, YINLV_CHECK_INTERVAL,
 from ..device import task_tracker  # 任务追踪面板操作
 from ..device.battle import is_in_battle, is_in_battle_frame  # 战斗状态判定（统一在 battle.py 中实现）
 from ..core import debug_overlay  # 调试信息悬浮层（任务进度更新）
-from ..core.settings import load_task_counts  # 任务次数上限（通用设置）
+from ..core.settings import (load_task_counts,               # 任务次数上限（通用设置）
+                             load_kezhan_vitality_continue)  # 活力不足继续领取开关（客栈设置）
 from ..workflows.follow import follow_task  # 共享跟踪引擎（跨任务零互引）
 from ..device.dialog_common import (_click_green_option_once, _dialog_text_present,
                             _norm_dialog_present, close_scene_panels,
@@ -142,6 +145,17 @@ ALT6_RETRY_WAIT = 1.5                # 兜底点击后等待画面刷新的时�
 DIALOG_OPTION_LINGQU = "接取客栈任务"
 YAOCHI_DIALOG_OPTION = "广寒宫我熟悉的很，包在我身上！"  # 瑶池对话选项（高性能快速链用）
 DIALOG_TIMEOUT = 10                  # 等待对话框出现的超时（秒）
+# ---- 活力值不足对话框（2026-12-04 用户截图实测）----
+# 领取时弹出：「您的活力值在领取本次客栈任务后将不足1800，获得的金钱
+# 和师门贡献奖励减半，还要继续领取吗？」，选项「不差那点小钱，快给我
+# 任务吧。」「钱少了？那可不行，我一会再来。」。按客栈设置「活力不足
+# 继续领取」（默认关闭）分流，与五环同款：开启点继续选项花钱领取（选项
+# 点击即领取成功，任务进入追踪面板）；关闭点结束选项并终止任务循环。
+VITALITY_DIALOG_TEXT = "您的活力值在领取本次客栈任务后将不足1800"
+VITALITY_CONTINUE_OPTION = "不差那点小钱，快给我任务吧。"
+VITALITY_DECLINE_OPTION = "钱少了？那可不行，我一会再来。"
+VITALITY_LIMIT_INFO = "活力值不足（领取本次客栈任务后将不足1800）"
+VITALITY_VERIFY_TIMEOUT = 15         # 点继续选项后等待任务进追踪面板的上限（秒；五环实测渲染可到 15s 压线）
 # 任务对话处理（对话框文案 → 点击的绿色选项，同 xuanshu.DIALOG_OPTION_MAP）：
 # 对话框出现相应文案时，点击其绿色选项推进。领取对话链与跟踪期间均按此处理，
 # 后续新增对话直接在此追加条目。
@@ -3201,6 +3215,49 @@ def _click_option_text(win, text, timeout=3.0, interval=0.3):
     return False, f"未找到选项「{text}」"
 
 
+def _handle_claim_vitality(win, items, img_np):
+    """领取链中的活力值不足对话框：按客栈设置分流。
+
+    与五环 _handle_claim_blockers 同款：开关开启（客栈设置「活力不足
+    继续领取」）点「不差那点小钱，快给我任务吧。」花钱继续领取——选项
+    点击即领取成功，任务进入追踪面板；关闭（默认）点「钱少了？那可不行，
+    我一会再来。」结束任务循环（顺带关闭对话框，防残留遮挡后续任务）。
+    返回 (是否结束, 结束描述或 None, 是否已点继续选项)。
+    """
+    if not _norm_dialog_present(items, VITALITY_DIALOG_TEXT):
+        return False, None, False
+    if load_kezhan_vitality_continue():
+        if _click_green_option_fuzzy(win, items, img_np, VITALITY_CONTINUE_OPTION):
+            log("[客栈] 活力值不足，已点击「不差那点小钱，快给我任务吧。」继续领取", "SYS")
+            return False, None, True
+        return False, None, False  # 选项未渲染/OCR 未读出，下轮重试
+    if _click_green_option_fuzzy(win, items, img_np, VITALITY_DECLINE_OPTION):
+        log("[客栈] 活力值不足，已点击「钱少了？那可不行，我一会再来。」结束任务", "SYS")
+        return True, VITALITY_LIMIT_INFO, False
+    return False, None, False
+
+
+def _claim_vitality_check(win):
+    """截一帧检测并处理活力值不足对话框（高性能快速链用，返回同
+    _handle_claim_vitality）。"""
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False, None, False
+    items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
+    return _handle_claim_vitality(win, items, img_np)
+
+
+def _wait_claim_tracked(win, timeout=VITALITY_VERIFY_TIMEOUT):
+    """点活力继续选项后轮询任务进入追踪面板（选项点击即领取成功，
+    面板渲染较慢——五环实测可到 15s）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _has_task(win):
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def _claim_task(win, pt):
     """点击掌柜并领取客栈任务。返回 (是否成功, 描述)。
 
@@ -3208,9 +3265,9 @@ def _claim_task(win, pt):
     直接点击即可。
 
     对话链（逐屏推进，直到任务进入追踪面板）：
-    掌柜 → 「接取客栈任务」绿字 → （瑶池迎仙大会对话 → 点「广寒宫我熟悉的
-    很，包在我身上！」）→ 任务出现在追踪面板。
-    每日次数已满时出现玄枢轶闻同款文案，提前结束。
+    掌柜 → 「接取客栈任务」绿字 →（活力值不足对话框按客栈设置分流）→
+    （瑶池迎仙大会对话 → 点「广寒宫我熟悉的很，包在我身上！」）→ 任务
+    出现在追踪面板。每日次数已满时出现玄枢轶闻同款文案，提前结束。
     """
     human_click(win, pt[0], pt[1])
     log(f"[客栈] 已点击掌柜 @({pt[0]},{pt[1]})", "SYS")
@@ -3225,6 +3282,13 @@ def _claim_task(win, pt):
         ok1, _ = _click_option_text(win, DIALOG_OPTION_LINGQU)
         if ok1:
             time.sleep(app_utils.HIGH_PERF_DIALOG_WAIT)
+            # 活力值不足对话框可能紧随「接取客栈任务」出现并替代瑶池/
+            # 任务追踪进入：按客栈设置分流（关闭时直接结束任务循环）
+            ended, vinfo, continued = _claim_vitality_check(win)
+            if ended:
+                return False, vinfo
+            if continued and _wait_claim_tracked(win):
+                return True, "活力值不足已点继续领取，客栈任务已领取"
             ok2, _ = _click_option_text(win, YAOCHI_DIALOG_OPTION)
             if ok2:
                 deadline = time.time() + 4
@@ -3247,6 +3311,16 @@ def _claim_task(win, pt):
         items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
         if _norm_dialog_present(items, DAILY_LIMIT_TEXT):
             return False, DAILY_LIMIT_INFO
+        # 活力值不足：开关开启点「不差那点小钱…」继续领取（选项点击即
+        # 领取成功，任务进入追踪面板，轮询确认后按成功返回）；关闭点
+        # 「钱少了？…」结束任务循环
+        ended, vinfo, continued = _handle_claim_vitality(win, items, img_np)
+        if ended:
+            return False, vinfo
+        if continued:
+            if _wait_claim_tracked(win):
+                return True, "活力值不足已点继续领取，客栈任务已领取"
+            continue  # 下轮重新截帧（本帧 items 已陈旧）
         # 接取选项优先；未出现时处理任务对话（两屏顺序不定，逐屏推进）
         handled = _click_green_option_once(win, items, img_np, DIALOG_OPTION_LINGQU, prefix="客栈")
         if not handled:
@@ -3295,7 +3369,8 @@ def run_cycle(win):
     Args:
         win: 游戏主窗口 Window 对象
 
-    返回 (状态, 描述)；状态：done 完成一次任务 / daily_limit 每日次数已满 / fail 本轮失败
+    返回 (状态, 描述)；状态：done 完成一次任务 / daily_limit 每日次数已满 /
+    vitality_limit 活力值不足（开关关闭）结束 / fail 本轮失败
     """
     if is_in_battle(win):
         return "fail", "战斗中，跳过本轮（等待战斗结束）"
@@ -3336,7 +3411,11 @@ def run_cycle(win):
     debug_overlay.set_phase("领取任务")  # 看板阶段
     ok, info = _claim_task(win, pt)
     if not ok:
-        return ("daily_limit", info) if info == DAILY_LIMIT_INFO else ("fail", info)
+        if info == DAILY_LIMIT_INFO:
+            return "daily_limit", info
+        if info == VITALITY_LIMIT_INFO:
+            return "vitality_limit", info
+        return "fail", info
 
     # 领取成功：紧接着跟踪任务，不等轮次间隔
     return _follow_kezhan(win)
@@ -3349,7 +3428,9 @@ def run_loop(win, cycle_interval=1.0):
     1. 完成任务次数达到设置的次数上限（通用设置-任务次数）
     2. 出现结束文案（「少侠已经完成5次任务」/「我这里已经没有你可以
        做的事情了，明天再来找我」）→ 每日次数已满/任务链结束
-    3. 在洛阳客栈找不到掌柜（Alt+6 与兜底点击 (530,593) 后仍无）→ 终止任务
+    3. 领取时出现活力值不足对话框且客栈设置「活力不足继续领取」关闭
+       （默认）→ 点「钱少了？那可不行，我一会再来。」结束
+    4. 在洛阳客栈找不到掌柜（Alt+6 与兜底点击 (530,593) 后仍无）→ 终止任务
     返回结束原因描述。
     """
     max_rounds = load_task_counts().get(TASK_MODE, 0)
@@ -3381,6 +3462,9 @@ def run_loop(win, cycle_interval=1.0):
         elif status == "daily_limit":
             log(f"[客栈] {info}（已完成 {done} 次）", "SYS")
             return f"每日任务次数已满（已完成 {done} 次）"
+        elif status == "vitality_limit":
+            log(f"[客栈] {info}（已完成 {done} 次）", "SYS")
+            return f"活力值不足（已完成 {done} 次）"
         else:
             log(f"[客栈] {info}", "WARN")
             # 找不到掌柜等终止性失败直接结束任务（由 run_cycle 返回的描述判定）

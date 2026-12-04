@@ -108,6 +108,7 @@ def _get_data():
 # 战斗 人物技能3-5/召唤兽攻击、修罗 5 人+男人男鬼、盒子关、
 # 检查队伍/兼容无快捷寻路/强制手动寻路/自动创建队伍/自动归队/暂离超时自动请离/喊话（含各任务喊话
 # 内容默认文案）/组号开、种族比武同款队伍开关与巫医/修理间隔、五环活力继续开、
+# 客栈活力继续关、
 # 高性能开、补血蓝开、清屏开、巫医开+间隔 5、修理开+间隔 30、法门关。
 # 调试信息开关（debug_overlay）、「显示与调试」解锁标记、界面主题
 # （ui_theme）为全局设置，刻意不在表内：方案应用/快照都不碰。
@@ -140,6 +141,7 @@ def _settings_spec():
         cw._XIULUO_SHOUT_TEXT_KEY: cw.XIULUO_SHOUT_TEXT_DEFAULT,
         cw._XIULUO_TAB_GROUP_KEY: True,
         cw._WUHUAN_VITALITY_CONTINUE_KEY: True,
+        cw._KEZHAN_VITALITY_CONTINUE_KEY: False,
         cw._WUBEI_HEZI_KEY: False,
         cw._WUBEI_CHECK_TEAM_KEY: True,
         cw._WUBEI_AUTO_CREATE_TEAM_KEY: True,
@@ -214,6 +216,7 @@ def _snapshot_current():
         cw._XIULUO_SHOUT_TEXT_KEY: cw.load_xiuluo_shout_text(),
         cw._XIULUO_TAB_GROUP_KEY: cw.load_xiuluo_tab_group(),
         cw._WUHUAN_VITALITY_CONTINUE_KEY: cw.load_wuhuan_vitality_continue(),
+        cw._KEZHAN_VITALITY_CONTINUE_KEY: cw.load_kezhan_vitality_continue(),
         cw._WUBEI_HEZI_KEY: cw.load_wubei_hezi(),
         cw._WUBEI_CHECK_TEAM_KEY: cw.load_wubei_check_team(),
         cw._WUBEI_AUTO_CREATE_TEAM_KEY: cw.load_wubei_auto_create_team(),

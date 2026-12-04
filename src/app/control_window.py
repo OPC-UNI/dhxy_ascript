@@ -69,7 +69,8 @@ from ..core.settings import (
     load_wubei_force_manual,
     load_wubei_repair_interval,
     load_wubei_shout_switch, load_wubei_shout_text, load_wubei_tab_group, load_wubei_wuyi_interval,
-    load_wuhuan_vitality_continue, load_xiuluo_auto_create_team, load_xiuluo_auto_rejoin,
+    load_wuhuan_vitality_continue, load_kezhan_vitality_continue,
+    load_xiuluo_auto_create_team, load_xiuluo_auto_rejoin,
     load_xiuluo_auto_kick_away, load_xiuluo_kick_away_minutes, load_xiuluo_auto_repair,
     load_xiuluo_auto_wuyi, load_xiuluo_check_team, load_xiuluo_hezi, load_xiuluo_repair_interval,
     load_xiuluo_settings, load_xiuluo_shout_switch, load_xiuluo_shout_text, load_xiuluo_tab_group,
@@ -80,7 +81,7 @@ from ..core.settings import (
     load_zhongzu_tab_group, load_zhongzu_wuyi_interval, save_group_actions, save_group_last_scan,
     save_update_auto_check, save_update_last_check, save_update_skipped_version,
 )  # 本模块实际使用；测试请直接从 core.settings 导入
-# 注意：方法按各自所在模块的全局名解析——53 个 save_* 在 settings_api
+# 注意：方法按各自所在模块的全局名解析——60 个 save_* 在 settings_api
 # （转发 settings_module），消息/方案方法在 message_api/scheme_api。
 # 测试 patch 时须 patch 对应 mixin 模块或 core.settings；patch 本模块的
 # 同名导入不会再影响这些方法。
@@ -274,6 +275,7 @@ class ControlWindow(DiagnosticsMixin, SettingsApiMixin, MessageApiMixin,
         self.expose(self.save_xiuluo_min)
         self.expose(self.save_xiuluo_races)
         self.expose(self.save_wuhuan_vitality_continue)
+        self.expose(self.save_kezhan_vitality_continue)
         self.expose(self.save_xiuluo_hezi)
         self.expose(self.save_xiuluo_check_team)
         self.expose(self.save_xiuluo_manual_nav)
@@ -791,6 +793,7 @@ class ControlWindow(DiagnosticsMixin, SettingsApiMixin, MessageApiMixin,
                                      "zhongzu": load_zhongzu_check_team()},
                 "xiuluo": load_xiuluo_settings(),
                 "wuhuan_vitality_continue": load_wuhuan_vitality_continue(),
+                "kezhan_vitality_continue": load_kezhan_vitality_continue(),
                 "xiuluo_hezi": load_xiuluo_hezi(),
                 "xiuluo_check_team": load_xiuluo_check_team(),
                 "xiuluo_manual_nav": load_xiuluo_manual_nav(),

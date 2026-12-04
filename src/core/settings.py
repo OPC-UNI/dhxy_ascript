@@ -372,6 +372,24 @@ def save_wuhuan_vitality_continue(on):
     return {"status": "success"}
 
 
+# ---- 客栈设置：活力不足继续领取（UI 开关，角色设置持久化，默认关闭；
+#      开启时活力值不足对话框点「不差那点小钱，快给我任务吧。」花钱
+#      领取继续任务；关闭时点「钱少了？那可不行，我一会再来。」结束
+#      任务循环——与五环同款分流，默认值按用户 2026-12-04 要求关闭） ----
+_KEZHAN_VITALITY_CONTINUE_KEY = "kezhan_vitality_continue"
+
+
+def load_kezhan_vitality_continue():
+    """读取客栈活力不足继续领取开关（首次默认关闭）。"""
+    return bool(role_settings.get(_KEZHAN_VITALITY_CONTINUE_KEY, False))
+
+
+def save_kezhan_vitality_continue(on):
+    """保存客栈活力不足继续领取开关，返回操作结果。"""
+    role_settings.set_value(_KEZHAN_VITALITY_CONTINUE_KEY, bool(on))
+    return {"status": "success"}
+
+
 # 五倍设置：是否自动抢盒子（默认关闭；仅非队长时生效，队长一定抢）
 _WUBEI_HEZI_KEY = "wubei_auto_hezi"
 

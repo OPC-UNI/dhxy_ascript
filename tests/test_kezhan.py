@@ -1864,3 +1864,83 @@ def test_at_inn_never_presses_alt_c(monkeypatch):
                         lambda w: recovered.append(w))
     assert kezhan._at_inn(object()) is True
     assert recovered == []
+
+
+# ---- 活力值不足继续领取（2026-12-04 用户截图实测对话框）----
+# 「您的活力值在领取本次客栈任务后将不足1800，获得的金钱和师门贡献
+# 奖励减半，还要继续领取吗？」选项「不差那点小钱，快给我任务吧。」/
+# 「钱少了？那可不行，我一会再来。」。客栈设置开关默认关闭。
+_VITALITY_ITEMS = [
+    ("您的活力值在领取本次客栈任务后将不足1800，获得的金钱和师门",
+     [435, 385, 930, 415], 0.98),
+    ("贡献奖励减半，还要继续领取吗？", [435, 412, 780, 438], 0.97),
+    ("不差那点小钱，快给我任务吧。", [440, 448, 700, 472], 0.99),
+    ("钱少了？那可不行，我一会再来。", [440, 476, 720, 500], 0.99),
+]
+
+
+def test_claim_vitality_continue_when_setting_on(monkeypatch):
+    """开关开启：点「不差那点小钱…」继续领取，返回已点继续。"""
+    clicked = []
+    monkeypatch.setattr(kezhan, "load_kezhan_vitality_continue", lambda: True)
+    monkeypatch.setattr(kezhan, "_click_green_option_fuzzy",
+                        lambda w, items, img, text: clicked.append(text) or True)
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    assert kezhan._handle_claim_vitality(
+        object(), _VITALITY_ITEMS, None) == (False, None, True)
+    assert clicked == [kezhan.VITALITY_CONTINUE_OPTION]
+
+
+def test_claim_vitality_decline_when_setting_off(monkeypatch):
+    """开关关闭（默认）：点「钱少了？…」并返回结束状态。"""
+    clicked = []
+    monkeypatch.setattr(kezhan, "load_kezhan_vitality_continue", lambda: False)
+    monkeypatch.setattr(kezhan, "_click_green_option_fuzzy",
+                        lambda w, items, img, text: clicked.append(text) or True)
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    ended, info, continued = kezhan._handle_claim_vitality(
+        object(), _VITALITY_ITEMS, None)
+    assert ended is True and info == kezhan.VITALITY_LIMIT_INFO
+    assert continued is False
+    assert clicked == [kezhan.VITALITY_DECLINE_OPTION]
+
+
+def test_claim_vitality_absent_on_normal_dialog(monkeypatch):
+    """普通领取对话不触发活力分支（不点任何选项）。"""
+    clicked = []
+    monkeypatch.setattr(kezhan, "_click_green_option_fuzzy",
+                        lambda *a: clicked.append(a) or True)
+    items = [("少侠有什么事吗", [435, 390, 930, 420], 0.98),
+             ("接取客栈任务", [440, 448, 640, 472], 0.99)]
+    assert kezhan._handle_claim_vitality(object(), items, None) == \
+        (False, None, False)
+    assert clicked == []
+
+
+def test_run_cycle_maps_vitality_limit_status(monkeypatch):
+    """领取返回活力不足结束 → 状态 vitality_limit（run_loop 据此停止）。"""
+    monkeypatch.setattr(kezhan, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
+    monkeypatch.setattr(kezhan, "_has_task", lambda w: False)
+    monkeypatch.setattr(kezhan, "_ensure_zhanggui",
+                        lambda w: ((413, 555), ""))
+    monkeypatch.setattr(kezhan, "_claim_task",
+                        lambda w, pt: (False, kezhan.VITALITY_LIMIT_INFO))
+    assert kezhan.run_cycle(object()) == \
+        ("vitality_limit", kezhan.VITALITY_LIMIT_INFO)
+
+
+def test_run_loop_stops_on_vitality_limit(monkeypatch):
+    """活力不足结束任务循环：不空转重试（只跑一轮）。"""
+    calls = []
+    monkeypatch.setattr(kezhan, "load_task_counts",
+                        lambda: {kezhan.TASK_MODE: 20})
+    monkeypatch.setattr(kezhan.app_utils, "task_progress_done",
+                        lambda w, m: 0)
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        kezhan, "run_cycle",
+        lambda w: calls.append(1) or
+        ("vitality_limit", kezhan.VITALITY_LIMIT_INFO))
+    assert kezhan.run_loop(object()) == "活力值不足（已完成 0 次）"
+    assert len(calls) == 1

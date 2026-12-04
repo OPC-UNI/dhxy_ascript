@@ -1398,11 +1398,21 @@
                 <div class="task-card-main">
                     <span class="task-order"></span>
                     <span class="task-name">客栈</span>
+                        <button class="task-expand" data-mode="客栈" title="客栈专属设置">▾</button>
                     <div class="task-count">
                         <button class="th-btn" onclick="count('客栈', -1)">−</button>
                         <span class="th-val" id="cnt-客栈">20</span>
                         <button class="th-btn" onclick="count('客栈', 1)">＋</button>
                     </div>
+                </div>
+                <!-- 客栈设置手风琴：活力不足继续领取（默认关） -->
+                <div class="task-accordion">
+                    <div class="group-title">客栈设置</div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="kezhan-vitality-continue">
+                        <span class="switch-track"></span>
+                        <span>活力不足继续领取</span>
+                    </label>
                 </div>
             </div>
             <div class="task-card" data-mode="修罗">
@@ -2757,6 +2767,7 @@
     const zhongzuShout = document.getElementById('zhongzu-shout');
     const zhongzuShoutText = document.getElementById('zhongzu-shout-text');
     const wuhuanVitalityContinue = document.getElementById('wuhuan-vitality-continue');
+    const kezhanVitalityContinue = document.getElementById('kezhan-vitality-continue');
     // 组号设置页
     const navGroup = document.getElementById('nav-group');
     const btnGroupCheck = document.getElementById('btn-group-check');
@@ -5239,6 +5250,9 @@
     wuhuanVitalityContinue.addEventListener('change', () => {
         callPython('save_wuhuan_vitality_continue', wuhuanVitalityContinue.checked);
     });
+    kezhanVitalityContinue.addEventListener('change', () => {
+        callPython('save_kezhan_vitality_continue', kezhanVitalityContinue.checked);
+    });
     updateAutoCheck.addEventListener('change', () => {
         callPython('set_update_auto_check', updateAutoCheck.checked);
     });
@@ -5692,6 +5706,7 @@
             xiuluoShoutText.value = info.xiuluo_shout_text;
         }
         wuhuanVitalityContinue.checked = !!info.wuhuan_vitality_continue;
+        kezhanVitalityContinue.checked = !!info.kezhan_vitality_continue;
         const ths = info.thresholds || {};
         for (const key of ['char_hp', 'char_mp', 'beast_hp', 'beast_mp']) {
             const el = document.getElementById('th-' + key);
