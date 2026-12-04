@@ -91,6 +91,50 @@ def test_simplify_keeps_endpoints():
     assert len(out) < len(pts)
 
 
+def _paper_with_two_widths():
+    """合成符纸：同一张纸上一条粗笔（14px）与一条细笔（4px）。"""
+    frame = _blank_frame()
+    l, t, r, b = 528, 258, 679, 603
+    frame[t:b, l:r] = (200, 180, 80)
+    frame[t + 153:t + 167, l + 30:l + 90] = (10, 10, 10)   # 粗 14px
+    frame[t + 218:t + 222, l + 30:l + 90] = (10, 10, 10)   # 细 4px
+    return frame, (l, t, r, b)
+
+
+def test_spacing_for_width_thin_sparse_thick_dense():
+    """笔宽→点距：细笔点距大（感知快）、粗笔点距小（感知慢），单调。"""
+    assert huafu._spacing_for_width(4) == 22
+    assert huafu._spacing_for_width(18) == 2
+    sp = [huafu._spacing_for_width(w) for w in (4, 10, 12, 14, 16)]
+    assert sp == sorted(sp, reverse=True) and sp[0] > sp[-1]
+
+
+def test_stroke_widths_measure_template_thickness():
+    """距离变换宽度：粗笔处量到约 14px、细笔处约 4px。"""
+    frame, paper = _paper_with_two_widths()
+    img = Image.fromarray(frame)
+    dist, origin = huafu._template_distance(img, paper)
+    assert dist is not None
+    thick, thin = huafu._stroke_widths(
+        dist, origin, [(588, 418), (588, 478)])
+    assert 12 <= thick <= 16, f"粗笔宽度实测 {thick}"
+    assert 2 <= thin <= 6, f"细笔宽度实测 {thin}"
+
+
+def test_resample_by_width_thin_sparse_thick_dense():
+    """同一笔内按目标宽度重采样：细段点距大、粗段点距小，首末点保持。"""
+    pts = [(0, 0), (10, 0), (20, 0), (30, 0), (40, 0),
+           (50, 0), (60, 0), (70, 0), (80, 0), (90, 0)]
+    widths = [4.0] * 5 + [16.0] * 5
+    out = huafu._resample_by_width(pts, widths)
+    assert out[0] == (0, 0) and out[-1] == (90, 0)
+    deltas = [b[0] - a[0] for a, b in zip(out, out[1:])]
+    thin_deltas = deltas[:len(deltas) // 3]
+    thick_deltas = deltas[-len(deltas) // 3:]
+    assert max(thin_deltas) > min(thick_deltas), "细笔段点距应明显大于粗笔段"
+    assert all(d > 0 for d in deltas), "重采样点须沿路径单调前进"
+
+
 def test_wait_handler_runs_huafu(monkeypatch):
     calls = []
     monkeypatch.setattr(sanbaihuan.huafu_mini, "is_ready", lambda bgr: True)

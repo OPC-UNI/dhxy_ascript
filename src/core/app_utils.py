@@ -490,6 +490,15 @@ def human_click(win, x: int, y: int, button: str = "primary",
         _mouse_call(Mouse.click, button=button)
 
 
+def _drag_interval_at(move_interval, index):
+    """拖拽逐点间隔：标量或逐点序列（序列短于点数时沿用末值）。"""
+    if isinstance(move_interval, (list, tuple)):
+        if not move_interval:
+            return 0.0
+        return float(move_interval[min(index, len(move_interval) - 1)])
+    return float(move_interval)
+
+
 def drag_path(win, points, step_px=3, move_interval=0.012):
     """沿窗口相对坐标点序列拖拽（按下→连续移动→抬起）。
 
@@ -498,6 +507,8 @@ def drag_path(win, points, step_px=3, move_interval=0.012):
     Move 到起点 → mouse_down → 逐点插值移动 → mouse_up，全程持全局
     输入锁，与战斗/任务线程的点击序列互斥。
     points 为 [(x, y), ...]（human_click 同空间），单点时退化为单击。
+    move_interval 可为标量或逐点序列（可变速度拖拽）；序列下标对齐
+    points，首点间隔不使用。画符现用固定间隔 + 变点距控笔宽（见 huafu）。
     返回静默通道的投递描述（物理模式 None）。
     """
     pts = [(int(x), int(y)) for (x, y) in (points or [])]
@@ -516,7 +527,8 @@ def drag_path(win, points, step_px=3, move_interval=0.012):
         _mouse_call(Mouse.mouse_down, button="primary")
         last_x, last_y = pts[0]
         try:
-            for (px, py) in pts[1:]:
+            for index, (px, py) in enumerate(pts[1:], start=1):
+                interval = _drag_interval_at(move_interval, index)
                 dist = max(abs(px - last_x), abs(py - last_y))
                 steps = max(1, int(round(dist / float(step_px))))
                 for i in range(1, steps + 1):
@@ -525,8 +537,8 @@ def drag_path(win, points, step_px=3, move_interval=0.012):
                     _mouse_call(Mouse.mouse_move,
                                 win.rect.left + int(cx),
                                 win.rect.top + int(cy), move_duration=0.0)
-                    if move_interval > 0:
-                        time.sleep(move_interval)
+                    if interval > 0:
+                        time.sleep(interval)
                 last_x, last_y = px, py
         finally:
             _mouse_call(Mouse.mouse_up, button="primary")

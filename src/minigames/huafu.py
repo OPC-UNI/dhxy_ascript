@@ -64,13 +64,37 @@
     2026-11-28 关键原则：**重笔画、轻外形**——判定看自然笔顺/笔画，
     不要为了贴合模板外形把笔画拧歪（按骨架照描会画成带环的怪形，
     实机不过；按自然「横横撇捺+一个2」一次通过）。
-  - 笔宽与运笔速度有关（用户 2026-11-28：画得快线细、慢就粗），当前
-    配方均在 DRAW_MOVE_INTERVAL 默认速度下验证通过；遇到需要更粗笔道
-    的符文再按条目加 per-rune 速度参数。
+  - f5cb18ab（2 笔，大弯钩环 + 叶形）：环整笔(环内细尖起笔→沿环左/上
+    →右侧下行→大弯尾→右下细尖收笔) / 叶形斜笔(左上尖→右下尖)。两笔
+    各自两端粗细相当、按「左上端起笔」；骨架推断路径一次通过（2026-12-04
+    实机，完成按钮绿框亮起、未点完成）。
+  - 9559091c（1 笔，闪电折线 + 细长尾）：顶部粗端起笔→之字折线→右侧
+    交汇点→细长尾收笔。多分支连通域（骨架 6 端点）生产推断会从最粗端点
+    走到 BFS 远端、漏掉长尾，需按自然连续笔画取「顶部端点→尾部端点」的
+    骨架路径；首尾笔宽差大（2~19px），逐点调速一次通过（2026-12-04 实机）。
+  - a93852f2（3 笔，「王」字形 + 左右外撇腿）：上横+双腿一笔(左腿细尖
+    起笔→上行→上横→右腿下行→右细尖收笔) / 中竖(顶部粗端起笔→下横
+    交点) / 下横(左端→右端)。三笔交叉重叠成一个连通域（骨架 5 端点、
+    BFS 长路径会串错笔画），按自然分解「框→中竖→下横」首候选一次通过
+    （2026-12-04 实机，逐点调速）。
+  - c1459da8（6 笔，「令」字形）：左撇(顶部→左下) / 右捺(顶部→右下) /
+    中横(左→右) / 中折撇(右上→左下) / 短撇点(右上→左下) / 底钩(右上→
+    左下)。中横与折撇渲染连通成一个连通域，但必须拆成两笔——合并成一
+    笔实机不过；「撇→捺→横→折撇→点→钩」自然笔顺一次通过（2026-12-04
+    实机）。
+  - 笔宽自适应（用户 2026-11-28 规则；2026-12-04 三次实机标定）：笔宽由
+    相邻鼠标消息的像素距离决定（点距大=感知快=细，点距小=慢=粗）。play()
+    每次按左侧模板墨迹距离变换取笔画局部直径，按 WIDTH_SPACING_TABLE 变
+    点距重采样，固定 DRAW_FLAT_INTERVAL=16ms 投递——宽处点密、窄处点疏，
+    一笔之内粗细连续变化、不抬笔；配方仍只存路径不存速度。间隔必须 ≥
+    一帧：6ms 时多条消息挤进同一渲染帧被批处理，实测同参数笔宽 4~10px
+    乱跳、回放偶发整体变粗（2026-12-04 用户实机反馈根因）；16ms/33ms
+    下重复实测 0 抖动。换笔刷/游戏版本需按右纸水平线重新标定。
 
 import 期零副作用；阻塞循环由任务侧 wait_handler 调用 play()。
 """
 import json
+import math
 import time
 from collections import deque
 
@@ -131,8 +155,22 @@ FINISH_POLL = 0.12         # 等待轮询间隔（秒）
 MAX_ATTEMPTS = 1           # 单次窗口内运笔次数：实测点「重画」后符文不换、
                            # 第二次与第一次完全相同，重画重试无收益——不通过
                            # 即关窗重走追踪换符文（用户 2026-11-27 实机）
-DRAW_STEP_PX = 3           # 运笔插值步长（px）
-DRAW_MOVE_INTERVAL = 0.012 # 每次插值移动间隔（秒）
+DRAW_STEP_PX = 3           # 路径抽稀步长（px，配方/骨架点间距）
+DRAW_MOVE_INTERVAL = 0.012 # 默认拖拽间隔（秒，非画符场景）
+# ---- 笔宽自适应运笔（2026-12-04 三次实机标定，稳定方案）----
+# 笔道宽度由相邻鼠标消息的像素距离决定：点距越大 → 游戏感知越快 → 线越细。
+# 关键：间隔必须 ≥ 一帧（16ms），否则多条消息挤进同一渲染帧被批处理，感知
+# 速度随帧率抖动——6ms 间隔实测同一参数重复 10 次笔宽 4~10px 乱跳、回放
+# 偶发整体变粗（2026-12-04 用户实机反馈根因）；16ms/33ms 间隔下 3 次重复
+# 完全稳定：点距 2→18px、6→14px、10→10px、14~18→6px、22→4px。
+# 方案：模板墨迹距离变换取局部笔宽 → 按宽度表变点距重采样（宽处点密、
+# 窄处点疏）→ 固定 16ms 间隔运笔，一笔之内宽度连续变化、不抬笔。
+WIDTH_SPACING_TABLE = ((4.0, 22.0), (6.0, 16.0), (10.0, 10.0),
+                       (14.0, 6.0), (18.0, 2.0))
+DRAW_FLAT_INTERVAL = 0.016  # 固定消息间隔（≥一帧，防同帧批处理抖动）
+DRAW_MAX_SPACING = 24.0     # drag step：保证每个重采样段只发一条消息
+WIDTH_SMOOTH_RADIUS = 2    # 宽度剖面滑动平均半径（抽稀点，约 3px/点）
+WIDTH_SAMPLE_PAD = 3       # 距离变换补零边界（防组件贴边时距离虚高）
 # ---- 符文配方库（用户 2026-11-28 方案：成功过的符文存模板 + 画法）----
 # 骨架推断对「带细喙分叉」等字形会漏笔，准确率低；改为优先识别左侧符纸
 # 上的符文（墨迹掩码 IoU），命中后按已验证过的固定笔顺/路径回放。
@@ -425,6 +463,121 @@ def _simplify(points, step=DRAW_STEP_PX):
     return out
 
 
+def _template_distance(img, paper):
+    """左侧模板墨迹的距离变换图（值=该点笔道半宽）与 inset 原点。
+
+    先补零边界再做距离变换：组件贴裁剪边时，最近零像素会落在裁剪角点
+    而不是笔道边缘，半径虚高数倍（2026-12-04 标定时实测）。
+    """
+    mask, origin = _ink_mask(img, paper)
+    if mask is None or not int(mask.sum()):
+        return None, origin
+    pad = cv2.copyMakeBorder(mask, WIDTH_SAMPLE_PAD, WIDTH_SAMPLE_PAD,
+                             WIDTH_SAMPLE_PAD, WIDTH_SAMPLE_PAD,
+                             cv2.BORDER_CONSTANT, value=0)
+    return cv2.distanceTransform(pad, cv2.DIST_L2, 5), origin
+
+
+def _stroke_widths(dist, origin, points):
+    """点列处的模板笔道直径（px）；点须为左纸全帧坐标。"""
+    h, w = dist.shape
+    ix0, iy0 = origin
+    out = []
+    for (x, y) in points:
+        mx = int(round(x - ix0)) + WIDTH_SAMPLE_PAD
+        my = int(round(y - iy0)) + WIDTH_SAMPLE_PAD
+        if mx < 1 or my < 1 or mx >= w - 1 or my >= h - 1:
+            out.append(0.0)
+            continue
+        # 3x3 邻域最大值：路径点落在骨架像素间/笔道边缘时仍取到笔宽
+        out.append(2.0 * float(dist[my - 1:my + 2, mx - 1:mx + 2].max()))
+    return out
+
+
+def _smooth_widths(widths, radius=WIDTH_SMOOTH_RADIUS):
+    """宽度剖面滑动平均（抑制像素量化抖动，速度过渡更顺）。"""
+    if not widths:
+        return widths
+    n = len(widths)
+    out = []
+    for i in range(n):
+        lo = max(0, i - radius)
+        hi = min(n, i + radius + 1)
+        seg = widths[lo:hi]
+        out.append(sum(seg) / float(len(seg)))
+    return out
+
+
+def _spacing_for_width(width):
+    """目标笔道直径 → 鼠标消息点距（实测表线性插值：越粗点距越小）。"""
+    table = WIDTH_SPACING_TABLE
+    if width <= table[0][0]:
+        return table[0][1]
+    if width >= table[-1][0]:
+        return table[-1][1]
+    for (w0, s0), (w1, s1) in zip(table, table[1:]):
+        if w0 <= width <= w1:
+            t = (width - w0) / (w1 - w0)
+            return s0 + (s1 - s0) * t
+    return DRAW_MAX_SPACING
+
+
+def _resample_by_width(points, widths):
+    """按局部目标笔宽重采样运笔点：宽处点密（画得慢）、窄处点疏（画得快）。
+
+    points 为折线点列，widths 为各点处的目标笔道直径（与 points 等长）。
+    重采样后相邻点距离 = _spacing_for_width(局部宽度)；配合固定间隔投递，
+    游戏按消息点距感知速度，从而画出对应粗细。一笔之内连续变化、不抬笔。
+    """
+    pts = [(float(x), float(y)) for x, y in points]
+    if len(pts) < 2 or len(widths) != len(pts):
+        return [tuple(points[0])] if points else []
+    cum = [0.0]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        cum.append(cum[-1] + math.hypot(x1 - x0, y1 - y0))
+    total = cum[-1]
+    if total <= 0:
+        return [tuple(points[0]), tuple(points[-1])]
+
+    def _at(pos):
+        """弧长 pos 处的坐标与插值目标宽度。"""
+        i = 0
+        while i < len(cum) - 2 and cum[i + 1] < pos:
+            i += 1
+        seg = cum[i + 1] - cum[i]
+        t = 0.0 if seg <= 0 else (pos - cum[i]) / seg
+        x = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t
+        y = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t
+        w = widths[i] + (widths[i + 1] - widths[i]) * t
+        return x, y, w
+
+    out = [tuple(points[0])]
+    pos = 0.0
+    while pos < total - 0.5:
+        _x, _y, w = _at(pos)
+        pos = min(total, pos + max(1.0, _spacing_for_width(w)))
+        x, y, _w2 = _at(pos)
+        nxt = (int(round(x)), int(round(y)))
+        if nxt != out[-1]:
+            out.append(nxt)
+    last = (int(round(pts[-1][0])), int(round(pts[-1][1])))
+    if out[-1] != last:
+        out.append(last)
+    return out
+
+
+def _draw_points(points, dist, origin):
+    """左纸点列（右纸坐标）→ 按模板笔宽重采样的运笔点列。
+
+    模板距离图不可用时退回原路径（并告警）；正常情况宽处加密、窄处抽疏。
+    """
+    if dist is None or len(points) < 2:
+        return points
+    left = [(x - RIGHT_PAPER_DX, y) for (x, y) in points]
+    widths = _smooth_widths(_stroke_widths(dist, origin, left))
+    return _resample_by_width(points, widths)
+
+
 def _wait_window_gone(win, timeout):
     """点完成/点 X 后等窗口消失：返回 True=窗口已关。"""
     deadline = time.time() + timeout
@@ -529,13 +682,21 @@ def play(win, prefix="300环"):
         if not strokes:
             log(f"{tag}画符：未提取到符文笔画，关窗重开", "WARN")
         else:
+            # 模板墨迹距离图：按局部笔宽变点距重采样（宽处点密=画慢=粗、
+            # 窄处点疏=画快=细），固定 6ms 间隔投递——旧逐点 1~2ms 间隔
+            # 受游戏消息处理耗时抖动，实测同一参数笔宽 4~10px 乱跳、
+            # 回放偶发整体变粗（2026-12-04 用户实机反馈），已弃用。
+            dist, dorigin = _template_distance(frame, paper)
+            if dist is None:
+                log(f"{tag}画符：模板笔宽不可用，按默认点距运笔", "WARN")
             drawn = 0
             for points in strokes:
                 points = _simplify(points)
                 if len(points) < 2:
                     continue
-                app_utils.drag_path(win, points, step_px=DRAW_STEP_PX,
-                                    move_interval=DRAW_MOVE_INTERVAL)
+                run_pts = _draw_points(points, dist, dorigin)
+                app_utils.drag_path(win, run_pts, step_px=DRAW_MAX_SPACING,
+                                    move_interval=DRAW_FLAT_INTERVAL)
                 drawn += 1
                 time.sleep(0.04)
             time.sleep(0.25)

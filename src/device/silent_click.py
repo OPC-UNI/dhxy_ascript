@@ -231,6 +231,19 @@ def send_silent_move(win, x, y):
             "msg_result": int(r)}
 
 
+def _drag_interval_at(move_interval, index):
+    """拖拽逐点间隔：标量或逐点序列（序列短于点数时沿用末值）。
+
+    序列按下标对齐 points：index i 的间隔作用于「移动进第 i 个点」，
+    首点（无移入动作）的间隔不使用。
+    """
+    if isinstance(move_interval, (list, tuple)):
+        if not move_interval:
+            return 0.0
+        return float(move_interval[min(index, len(move_interval) - 1)])
+    return float(move_interval)
+
+
 def send_silent_drag(win, points, button="primary", step_px=4,
                      move_interval=0.02):
     """静默拖拽：按窗口相对坐标点序列投递 按下→连续移动→抬起。
@@ -238,6 +251,8 @@ def send_silent_drag(win, points, button="primary", step_px=4,
     points 为 [(x, y), ...]（human_click 同空间窗口相对坐标；首点按下，
     末点抬起），相邻点之间按 step_px 像素插值投递 WM_MOUSEMOVE
     （MK_LBUTTON 保持按下态）——绘制类小游戏（300环 画符）沿路径运笔。
+    move_interval 可为标量或逐点序列（可变速度拖拽）：一笔之内速度连续
+    变化而不抬笔。画符现用固定间隔 + 变点距控笔宽（见 huafu）。
     全程持全局输入锁，与战斗/任务线程的点击序列互斥；结束后追加一条
     WM_MOUSEMOVE 到客户区左下中性区（同 send_silent_click 防悬停残留）。
     返回投递描述 dict；窗口/坐标换算失败或点数不足返回 None。
@@ -265,7 +280,8 @@ def send_silent_drag(win, points, button="primary", step_px=4,
         user32.SendMessageW(target, down, mk, _lp(cx0, cy0))
         time.sleep(0.03)
         last_cx, last_cy = cx0, cy0
-        for (px, py) in pts[1:]:
+        for index, (px, py) in enumerate(pts[1:], start=1):
+            interval = _drag_interval_at(move_interval, index)
             tcx = cx0 + (px - wx0)
             tcy = cy0 + (py - wy0)
             dist = max(abs(tcx - last_cx), abs(tcy - last_cy))
@@ -275,8 +291,8 @@ def send_silent_drag(win, points, button="primary", step_px=4,
                 cy = int(round(last_cy + (tcy - last_cy) * i / steps))
                 user32.SendMessageW(target, WM_MOUSEMOVE, mk, _lp(cx, cy))
                 sent += 1
-                if move_interval > 0:
-                    time.sleep(move_interval)
+                if interval > 0:
+                    time.sleep(interval)
             last_cx, last_cy = tcx, tcy
         time.sleep(0.03)
         user32.SendMessageW(target, up, 0, _lp(last_cx, last_cy))
