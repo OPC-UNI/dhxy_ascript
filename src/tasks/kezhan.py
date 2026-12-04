@@ -3276,7 +3276,10 @@ def _follow_kezhan(win):
                            # 补门——两模板都未命中即跳过 OCR，高配模式省
                            # 470~930ms/轮询）。给予面板走独立模板检测不受影响
                            dialog_tpl_gate=True,
-                           dialog_extra_gate=_qiyu_present)
+                           dialog_extra_gate=_qiyu_present,
+                           # 行走期跳过周期面板 OCR（倒计时行逐秒刷新
+                           # 击穿像素门，2026-12-04 用户方案）
+                           walk_track_skip=True)
     return ("done", info) if ok else ("fail", info)
 
 

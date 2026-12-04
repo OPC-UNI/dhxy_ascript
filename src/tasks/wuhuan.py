@@ -1477,7 +1477,10 @@ def _follow_wuhuan(win):
                        battle_resume_reclick=True,
                        stall_recheck=True,
                        stall_recheck_target=None,
-                       story_dialog_dismiss=False)
+                       story_dialog_dismiss=False,
+                       # 行走期跳过周期面板 OCR（追踪面板倒计时行逐秒刷新，
+                       # 像素门被击穿 → 面板 OCR 退化成 2s 空转，2026-12-04）
+                       walk_track_skip=True)
 
 
 def run_loop(win, cycle_interval=3.0):

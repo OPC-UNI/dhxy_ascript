@@ -816,7 +816,8 @@ def run_cycle(win):
                                green_picker=_jiguan_link_picker,
                                stall_recheck=True,
                                wait_handler=_follow_wait_handler,
-                               option_click_handler=_arm_diaoyu_check)
+                               option_click_handler=_arm_diaoyu_check,
+                               walk_track_skip=True)
         return ("done", info) if ok else ("fail", info)
 
     # 没有任务 → 寻路到任务位置并领取任务
@@ -833,7 +834,8 @@ def run_cycle(win):
                            green_picker=_jiguan_link_picker,
                            stall_recheck=True,
                            wait_handler=_follow_wait_handler,
-                           option_click_handler=_arm_diaoyu_check)
+                           option_click_handler=_arm_diaoyu_check,
+                           walk_track_skip=True)
     return ("done", info) if ok else ("fail", info)
 
 

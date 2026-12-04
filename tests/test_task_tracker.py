@@ -511,6 +511,77 @@ def test_gate_paste_track_fresh_pixels():
     assert (img_np[b:, :] == 0).all() and (img_np[:t, :] == 0).all()
 
 
+def _walk_gate_ocrs(monkeypatch):
+    """walk_skip 门的 OCR 计数与假时钟（行走门测试共用）。"""
+    calls = {"n": 0}
+    fake_now = [time.time()]
+
+    def fake(img, region=None):
+        calls["n"] += 1
+        return list(FAKE), np.zeros_like(np.asarray(img))
+
+    monkeypatch.setattr(game_map, "ocr_region", fake)
+    monkeypatch.setattr(time, "time", lambda: fake_now[0])
+    return calls, fake_now
+
+
+def test_gate_walk_skip_no_periodic_ocr(monkeypatch):
+    """行走中不做周期面板 OCR：像素变（倒计时逐秒刷新）也不重开。
+
+    2026-12-04 用户方案：五环追踪面板倒计时行逐秒变化击穿像素门，
+    行走期实际退化成 2s 一次面板 OCR 空转（224ms/次）。
+    """
+    calls, now = _walk_gate_ocrs(monkeypatch)
+    gate = task_tracker.TrackGate(walk_skip=True)
+    gate.ocr(_make_frame(10), walking=True)   # 首调 OCR
+    assert calls["n"] == 1
+    now[0] += 0.5
+    items = gate.ocr(_make_frame(20), walking=True)  # 行走中：复用
+    assert calls["n"] == 1 and items == FAKE
+    now[0] += 3.5                             # 仍未到 5s 安全帧
+    gate.ocr(_make_frame(30), walking=True)
+    assert calls["n"] == 1
+
+
+def test_gate_walk_skip_safety_refresh(monkeypatch):
+    """行走中保留 MAX_SKIP 安全帧：超 5s 强制刷新一次（兜底不丢）。"""
+    calls, now = _walk_gate_ocrs(monkeypatch)
+    gate = task_tracker.TrackGate(walk_skip=True)
+    gate.ocr(_make_frame(10), walking=True)
+    now[0] += 0.5
+    gate.ocr(_make_frame(20), walking=True)   # 进入行走门
+    assert calls["n"] == 1
+    now[0] += task_tracker.TRACK_GATE_MAX_SKIP + 0.5
+    gate.ocr(_make_frame(30), walking=True)   # 越过安全帧 → 全量 OCR
+    assert calls["n"] == 2
+
+
+def test_gate_walk_to_stand_forces_refresh(monkeypatch):
+    """行走→站定首帧强制刷新（不吃 min_interval，到达推进立即检出）。"""
+    calls, now = _walk_gate_ocrs(monkeypatch)
+    gate = task_tracker.TrackGate(walk_skip=True)
+    gate.ocr(_make_frame(10), walking=True)
+    now[0] += 0.5
+    gate.ocr(_make_frame(20), walking=True)   # 进入行走门（复用）
+    assert calls["n"] == 1
+    now[0] += 0.5                             # 距上次 OCR 仅 1s < 2s 节奏上限
+    gate.ocr(_make_frame(20), walking=False)  # 站定 → 强制刷新
+    assert calls["n"] == 2
+
+
+def test_gate_walk_skip_off_by_default(monkeypatch):
+    """默认门不感知 walking：未开启 walk_skip 的调用方行为不变。"""
+    calls, now = _walk_gate_ocrs(monkeypatch)
+    gate = task_tracker.TrackGate()
+    gate.ocr(_make_frame(10), walking=True)
+    now[0] += 0.5
+    gate.ocr(_make_frame(20), walking=True)   # 节奏上限内复用
+    assert calls["n"] == 1
+    now[0] += task_tracker.TRACK_GATE_MIN_INTERVAL + 0.5
+    gate.ocr(_make_frame(20), walking=True)   # 越过节奏上限 + 像素变化 → OCR
+    assert calls["n"] == 2
+
+
 # ---- 领取校验：新任务渲染判定（旧任务遗留面板时防误确认） ----
 
 def _track_img_np():

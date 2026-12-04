@@ -665,7 +665,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 dialog_option_map=None, dialog_option_index_map=None,
                 known_green_options=None, wait_handler=None,
                 option_click_handler=None, battle_end_handler=None,
-                first_option_fallback=False, panel_absent_gone=True):
+                first_option_fallback=False, panel_absent_gone=True,
+                walk_track_skip=False):
     """循环跟踪任务直到完成（prefix 供其他任务复用，如五环）。
 
     每轮：点击任务当前第一个绿色文案 → 等待任务信息变化（内容更新）
@@ -735,6 +736,14 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     任务栏复核确认任务仍在，再以本参数重入；等待期内面板缺席不作为
     完成证据，照常处理剧情对话/小游戏，直到面板回归（task_seen 置位
     后恢复常规完成判定）或本次跟踪超时交回调用方复核。
+    walk_track_skip：行走期跳过周期追踪面板 OCR（默认关，其他任务零
+    影响；wuhuan/xuanshu/kezhan 2026-12-04 开启）。行走中任务文案只在
+    到达/交互（站定）后变化，五环追踪面板的倒计时行却逐秒刷新——像素
+    门被它每秒击穿，面板 OCR 实际退化成 2s 一次空转（单次 224ms wall/
+    594 CPU ms）。开启后行走中复用缓存（保留 TRACK_GATE_MAX_SKIP 安全
+    帧），行走→站定首帧强制刷新（到达后的推进立即检出）；假行走（背景
+    动画噪声）最坏把变化检测拖到 5s 安全帧，与现有 MAX_SKIP 最坏情况
+    一致。行走信号复用内层轮询已算的 walk_watch（~0.1ms，零额外截图）。
     dialog_tpl_gate：高性能模式下用对话框模板门控对话区 OCR（未命中
     模板即跳过，实测匹配 ~9ms vs OCR 470~930ms）。标准对话框
     （巫医/修罗/客栈/五倍领取与开打等）均命中；无标准边框的例外
@@ -848,6 +857,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             else task_gone_polls
 
     absent_veto_logged = [False]
+    walk_skip_logged = False  # 行走降频日志：每次跟踪只打一次（便于观察生效）
 
     def _absent_tolerated(img):
         """剧情过渡容忍（panel_absent_gone=False）：面板缺席且任务本轮
@@ -1071,7 +1081,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         first_poll = pre_key is None
         last_poll_img = None
         last_poll_items = None
-        track_gate = task_tracker.TrackGate()  # 面板差分门（共享组件，见 task_tracker）
+        track_gate = task_tracker.TrackGate(
+            walk_skip=walk_track_skip)  # 面板差分门（共享组件，见 task_tracker）
         last_battle_extras_at = 0.0 # 战斗中 extras 上次对话框 OCR 时间（限频）
         was_battle = False      # 本轮询前处于战斗（战斗结束转换帧直接做任务消失确认）；
                                 # 战斗帧与战斗线程确认状态都会置位，动画间隙不消费
@@ -1312,6 +1323,11 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # 本帧只做一次 np.asarray，后续 OCR/差分门/粘贴共用（2026-12-03）
             img_np_poll = np.asarray(img)
             walking = walk_watch.walking(img=img_np_poll)
+            if walk_track_skip and walking is True and not walk_skip_logged:
+                walk_skip_logged = True
+                log(f"[{prefix}] 行走中：追踪面板 OCR 降频"
+                    f"（站定立即恢复，安全帧"
+                    f" {task_tracker.TRACK_GATE_MAX_SKIP:.0f}s）", "INFO")
             if last_poll_items is not None and not walking \
                     and _frames_equal(img_np_poll, last_poll_img):
                 items, img_np = last_poll_items
@@ -1321,7 +1337,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 # 面板 OCR 结论；对话框区域逐轮 OCR（对话随时可能出现，
                 # 移动世界像素持续变化、差分门不适用）
                 track_items = track_gate.ocr(
-                    img_np_poll, skip_when_absent=not panel_absent_gone)
+                    img_np_poll, skip_when_absent=not panel_absent_gone,
+                    walking=walking)
                 if dialog_tpl_gate and dialog_ocr_skip(img, win) \
                         and not (dialog_extra_gate is not None
                                  and dialog_extra_gate(img)):

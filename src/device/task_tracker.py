@@ -350,16 +350,28 @@ class TrackGate:
     校验循环传 0（短窗口关键检测，任务渲染后须下一轮即检出——限频
     会让 poll 1 的「未出现」结论复用 2s，任务 ~1s 渲染后被 2x 重识别
     兜底捡走，每次领取多 3-4s，实测 2026-10-28）。
+
+    walk_skip：行走期跳过周期面板 OCR（仅 wuhuan/xuanshu/kezhan 的
+    follow 轮询开启，其余调用方默认关闭零影响）。行走中任务文案只在
+    到达/交互（站定）后变化，五环追踪面板的倒计时行却逐秒刷新——
+    像素门被它每秒击穿，面板 OCR 实际退化成 2s 一次空转（墙钟
+    ~11%/CPU ~30%，单次 224ms/594ms，见 docs/performance.md）；
+    2026-12-04 用户方案：行走中不做周期面板 OCR。安全帧沿用
+    TRACK_GATE_MAX_SKIP（5s，复用校准值不新增），行走→站定首帧
+    强制刷新（到达后的任务推进立即检出，不吃 2s 节奏上限）。
     """
 
-    def __init__(self, min_interval=TRACK_GATE_MIN_INTERVAL):
+    def __init__(self, min_interval=TRACK_GATE_MIN_INTERVAL,
+                 walk_skip=False):
         self.crop = None        # 上轮门区域像素
         self.items = None       # 上轮面板 OCR 结论
         self.ocr_at = 0.0       # 上轮面板 OCR 时间（兜底限频）
         self.min_interval = min_interval
         self.region = None      # 上轮内容区（paste_track 贴同一区域）
+        self.walk_skip = walk_skip  # 行走期跳过周期 OCR（见类文档）
+        self._walk_gated = False    # 上轮按「行走中」复用（站定首帧强制刷新）
 
-    def ocr(self, img, skip_when_absent=False):
+    def ocr(self, img, skip_when_absent=False, walking=None):
         """面板 OCR 三态门：节奏上限 → 像素相等 → 全量 OCR。
 
         1. 距上次 OCR 不足 min_interval：一律复用（世界像素变化/面板
@@ -376,6 +388,11 @@ class TrackGate:
         面板的账号/快捷寻路次数用尽后面板缺席，逐轮白付 ~0.9s；
         面板恢复的下一帧模板命中即恢复正常 OCR）。默认 False 保持
         原语义（面板被遮挡/瞬态漏检时仍回退静态区域 OCR）。
+
+        walking：调用方已算的行走信号（True 行走 / False 站定 /
+        None 无法判断）。仅 walk_skip=True 时生效：行走中不做周期
+        OCR（复用缓存，保留 MAX_SKIP 安全帧），站定首帧强制刷新。
+        默认 None 不启用（领取校验等调用方与旧行为一致）。
         """
         img_np = np.asarray(img)
         region = track_content_region(img_np)
@@ -386,6 +403,7 @@ class TrackGate:
             self.crop = None
             self.items = []
             self.ocr_at = 0.0
+            self._walk_gated = False
             return self.items
         l, t, r, b = region or TRACK_REGION
         gl, gt = l, t
@@ -393,15 +411,30 @@ class TrackGate:
         gb = min(img_np.shape[0], gt + TRACK_GATE_H)
         crop = img_np[gt:gb, gl:gr]
         now = time.time()
-        if self.crop is not None and now - self.ocr_at < self.min_interval:
-            return self.items
-        # 门区域随标题条动态定位，面板拖动/贴屏幕底部时裁剪高度会变
-        # （实测 (200,200,3) → (136,200,3)）；形状不同直接视为变化做
-        # 全量 OCR——不先比形状会触发 numpy 广播异常（2026-11-08 修罗）
-        if (self.crop is not None and crop.shape == self.crop.shape
-                and (crop == self.crop).all()
-                and now - self.ocr_at < TRACK_GATE_MAX_SKIP):
-            return self.items
+        force = False
+        if self.walk_skip and self.crop is not None:
+            if walking is True:
+                # 行走中：不做周期面板 OCR（倒计时行逐秒刷新会击穿像素
+                # 门，行走中任务文案不会变）；保留 MAX_SKIP 安全帧。
+                if self._walk_gated \
+                        and now - self.ocr_at < TRACK_GATE_MAX_SKIP:
+                    return self.items
+                self._walk_gated = True
+            elif self._walk_gated:
+                # 行走→站定：强制刷新一次，到达后的任务推进立即检出
+                # （跳过 min_interval/像素相等门）
+                self._walk_gated = False
+                force = True
+        if not force:
+            if self.crop is not None and now - self.ocr_at < self.min_interval:
+                return self.items
+            # 门区域随标题条动态定位，面板拖动/贴屏幕底部时裁剪高度会变
+            # （实测 (200,200,3) → (136,200,3)）；形状不同直接视为变化做
+            # 全量 OCR——不先比形状会触发 numpy 广播异常（2026-11-08 修罗）
+            if (self.crop is not None and crop.shape == self.crop.shape
+                    and (crop == self.crop).all()
+                    and now - self.ocr_at < TRACK_GATE_MAX_SKIP):
+                return self.items
         items, _ = game_map.ocr_region(img, (l, t, r, b))
         self.crop, self.items, self.ocr_at = crop, items, now
         return items
