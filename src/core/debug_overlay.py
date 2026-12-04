@@ -239,24 +239,38 @@ def read_runtime_status(role=None):
 
 # ==================== 任务统计（task_stats.json） ====================
 
-def record_round():
-    """记录一次任务轮次完成（各任务模块每轮完成点调用，与 set_progress
-    同点打点）：直接计入内存统计（会话/当日/累计/当前模式），落盘由
-    supervisor 每 2s 节拍执行。当前模式不是单一有效模式（启动期多模式
-    串「修罗、五倍」）时只计总数不计模式。"""
+def record_rounds(count=1):
+    """记录 count 次任务轮次：直接计入内存统计（会话/当日/累计/当前
+    模式），落盘由 supervisor 每 2s 节拍执行。当前模式不是单一有效
+    模式（启动期多模式串「修罗、五倍」）时只计总数不计模式。
+
+    300环按环数统计（用户 2026-12-04）：任务栏「目前环数」每前进 N 环
+    由任务模块调一次 record_rounds(N)，该模式轮次与效率口径即 环/h。"""
+    try:
+        count = int(count or 0)
+    except (TypeError, ValueError):
+        return
+    if count <= 0:
+        return
     global _session_rounds, _stats_data
     with _lock:
-        _session_rounds += 1
+        _session_rounds += count
         data = _stats_ensure()
         _ensure_day(data)
         day = data["daily"][_today_str()]
-        data["total"]["rounds"] += 1
-        day["rounds"] += 1
+        data["total"]["rounds"] += count
+        day["rounds"] += count
         mode = _stats_mode_locked()
         if mode:
             entry = data["total"]["modes"].setdefault(mode, _mode_entry())
-            entry["rounds"] += 1
-            day["modes"].setdefault(mode, _mode_entry())["rounds"] += 1
+            entry["rounds"] += count
+            day["modes"].setdefault(mode, _mode_entry())["rounds"] += count
+
+
+def record_round():
+    """记录一次任务轮次完成（各任务模块每轮完成点调用，与 set_progress
+    同点打点；300环按环数走 record_rounds(N)）。"""
+    record_rounds(1)
 
 
 def _stats_path():

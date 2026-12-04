@@ -223,6 +223,36 @@ def test_track_task_require_coord_clicks_coord_line_underline(monkeypatch):
     assert ok and clicks == [(204, 268)]  # 链接下划线上方 2px
 
 
+def test_track_task_link_line_missed_by_ocr_uses_underline(monkeypatch):
+    """链接行被区域 OCR 整行漏读时按像素下划线定位（2026-12-04 实机）。
+
+    300环「贵人相助」实测：快引擎只读到括号内的绿字召唤兽名（合并框
+    「宝（猴宝宝、」+「宝宝）并将其带回给主人」，链接行下划线被吞进
+    首框顶部），带下划线的「到五指山…」整行缺失——旧行级选择点中
+    「宝（猴宝宝、」非链接绿字 @ (73,275)，人物不起步，寻路停滞看门狗
+    每 15s 重复补点同一点。修复后内容区像素扫描命中 45px 下划线，
+    按 green_text_center 约定点击段中心、下划线上方 2px。
+    """
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[263, 46:91] = (0, 255, 0)          # 漏读链接行下划线（45px 实线）
+    img[262:280, 31:110:8] = (0, 255, 0)   # 括号内绿字（散碎笔画 ≤13px）
+    img[275:301, 54:227:8] = (0, 255, 0)
+    items = [("相助[江湖历练任务]", [55, 223, 198, 247], 0.99),
+             ("宝（猴宝宝、", [31, 262, 110, 280], 0.94),
+             ("宝宝）并将其带回给主人", [54, 275, 227, 301], 0.97)]
+    clicks = []
+
+    class FakeWin:
+        def capture(self, force_activate=False):
+            return Image.fromarray(img)
+
+    monkeypatch.setattr(task_tracker, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    ok, info = task_tracker.track_task(FakeWin(), "江湖历练任务", retries=0,
+                                       pre_items=(items, img))
+    assert ok and clicks == [(68, 261)]
+
+
 def test_track_task_low_contrast_enhanced_fallback(monkeypatch):
     """正常 OCR 漏行无绿字时，增强重识别补偿把绿字链接行找回。
 

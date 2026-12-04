@@ -2065,7 +2065,7 @@
                         </div>
                     </div>
                     <div class="stat-table" id="stat-table"></div>
-                    <div class="group-hint">效率 = 每小时完成轮次；仅战斗按场次计算。</div>
+                    <div class="group-hint">效率 = 每小时完成轮次（300环按环数）；仅战斗按场次计算。</div>
                 </div>
                 <div class="stat-foot">
                     <span class="link-btn danger" id="stat-clear" onclick="clearStats()">清空记录</span>
@@ -4091,7 +4091,8 @@
         return s + 's';
     }
 
-    // 效率 = 每小时完成量（轮/时；仅战斗模式传战斗场次）。
+    // 效率 = 每小时完成量（轮/时，300环轮次=环数即 环/h；仅战斗模式
+    // 传战斗场次）。
     // 样本不足 60 秒不计算，避免 1 分钟跑出三位数速率。
     function fmtRate(units, seconds) {
         if (!seconds || seconds < 60) return '—';

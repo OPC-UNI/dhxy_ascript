@@ -674,6 +674,41 @@ def underline_point(img_np, rect, x):
     return None if best is None else best[1]
 
 
+def content_underline_point(img_np, arect, content):
+    """内容区亮绿下划线定位：链接行被区域 OCR 漏读时的兜底点击点。
+
+    2026-12-04 300环「贵人相助」实测：区域快引擎把「到五指山抓回出逃的
+    召唤兽宝宝（猴宝宝…）」的链接行整行漏读，只读到括号内的绿字召唤兽
+    名（「宝（猴宝宝、」+「宝宝）并将其带回给主人」，且合并框把链接行
+    下划线吞进自己顶部）；行级选择点中非链接绿字，人物不起步，寻路
+    停滞看门狗每 15s 重复补点同一位置。下划线是链接专属标记：在锚点
+    下方、内容行纵向范围内（与内容采集同窗口）扫亮绿实线，命中即按
+    green_text_center 下划线约定点击（段中心、下划线上方 2px）。
+    横向范围取锚点与内容行的并集，不扫面板外的世界像素。
+
+    返回 (x, y)；内容区内无 ≥20px 连续亮绿实线段返回 None。
+    """
+    y0 = max(0, int(arect[3]) - 2)
+    y1 = min(img_np.shape[0],
+             max(int(it[1][3]) for it in content) + 8)
+    x0 = max(0, min([int(arect[0])] + [int(it[1][0]) for it in content]))
+    x1 = min(img_np.shape[1],
+             max([int(arect[2])] + [int(it[1][2]) for it in content]))
+    if y1 - y0 < 3 or x1 - x0 < 20:
+        return None
+    mask = green_mask(img_np[y0:y1, x0:x1], GREEN_BRIGHT_MIN)
+    for row_i in range(mask.shape[0]):
+        cols = np.where(mask[row_i])[0]
+        if cols.size < 20:
+            continue
+        runs = _col_runs(cols)
+        best = max(runs, key=lambda run: run[1] - run[0])
+        if best[1] - best[0] + 1 < 20:
+            continue
+        return (int(x0 + (best[0] + best[1]) // 2), int(y0 + row_i - 2))
+    return None
+
+
 def merge_same_line(rows, overlap=0.6):
     """同一视觉行的 OCR 碎片合并（链接行定位用，2026-11-28 下沉自五环）。
 
@@ -1216,6 +1251,21 @@ def track_task(win, title, text=None, green_index=0, retries=4, retry_interval=1
                                   if has_underline(img_np, it[1])]
                 if underline_pool:
                     pool = underline_pool
+                elif text is None and green_index == 0 and not require_coord:
+                    # 所有绿字行的框底都检不到下划线：链接行可能被区域
+                    # OCR 整行漏读（2026-12-04 300环贵人相助：「到五指山…」
+                    # 整行缺失，只剩括号内绿字召唤兽名，行级兜底点中
+                    # 非链接绿字，人物不寻路）。下划线是链接专属标记——
+                    # 内容区像素扫描命中即点，避免点到描述/名称绿字。
+                    # 指定文案/序号或要求坐标的多链接场景不做像素兜底，
+                    # 仍按原行级选择。
+                    pt = content_underline_point(img_np, arect, content)
+                    if pt is not None:
+                        human_click(win, pt[0], pt[1])
+                        log(f"[任务追踪] 已点击「{title}」绿色文案"
+                            f"（下划线定位）@ ({pt[0]},{pt[1]})", "SYS")
+                        return True, (f"已跟踪「{title}」"
+                                      f"（下划线定位 @({pt[0]},{pt[1]})）")
                 coord_pool = [it for it in pool if MAP_COORD_RE.search(it[0])]
                 if coord_pool:
                     pool = coord_pool

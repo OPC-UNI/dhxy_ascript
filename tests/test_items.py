@@ -179,12 +179,13 @@ def test_baby_equipment_level_category_candidates():
     """「1级或2级宝宝装备」：登记模板等级均为 1（实机悬停复核）。
 
     2026-11-29 追加可乐可口背包采集的 6 件召唤兽（孩子）装备（布帽/方巾/
-    银簪/草鞋/翎毛扇/白羽扇），用户口径「找到1级或2级宝宝装备的任务中需要」。
+    银簪/草鞋/翎毛扇/白羽扇），用户口径「找到1级或2级宝宝装备的任务中需要」；
+    2026-12-04 追加长相思背包采集的粗布裙/麻衣。
     """
     hits = items.find_by_category_range("宝宝装备", 1, 2)
     assert [e.key for e in hits] == [
         "zhuangzi", "cubuyi", "muzheng",
         "bumao", "fangjin", "yinzan", "caoxie", "lingmaoshan",
-        "baiyushan", "baoluozheng"]
+        "baiyushan", "baoluozheng", "cubuqun", "mayi"]
     assert all(e.attr_value == 1 for e in hits)
     assert items.find_by_category_range("宝宝装备", 3, 4) == []

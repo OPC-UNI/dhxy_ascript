@@ -1274,7 +1274,7 @@ flowchart LR
 | `src/device/repair.py` | 自动修理：场次判断、寻路、NPC 对话 | `is_due`、`record_battle`、`auto_repair` |
 | `src/device/binding.py` | 窗口绑定短文案（服务器+角色名） | `bound_short_label`、`bound_label_from_binding` |
 | `src/device/progress.py` | 任务进度汇总（当天次数/上限/百分比） | `task_progress_summary` |
-| `src/core/debug_overlay.py` | 悬浮层、运行看板状态、任务统计 | `start`、`shutdown`、`read_runtime_status`、`record_round` |
+| `src/core/debug_overlay.py` | 悬浮层、运行看板状态、任务统计 | `start`、`shutdown`、`read_runtime_status`、`record_round`、`record_rounds` |
 | `src/device/game.py` | 窗口查找、Tab 枚举、登录角色、窗口绑定 | `find_main_window`、`list_tab_windows`、`read_login_tab` |
 | `src/device/status_bars.py` | 人物/召唤兽血蓝条扫描 | `check_all_bars`、`beast_below_threshold` |
 | `src/core/schemes.py` | 配置方案快照/切换/导入导出 | `switch_scheme`、`resave_scheme`、`migrate_if_needed` |

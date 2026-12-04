@@ -107,6 +107,12 @@ BABY_EQUIP_MARKS = ("宝宝的", "性别要求")
 BABY_EQUIP_LEVEL_RE = re.compile(r"等级\s*[：:]\s*(\d+)\s*级")
 
 AUTO_KEY_PREFIX = "bag_"
+# 天书残卷各卷共用同一张书卷图标，卷号只体现在悬停提示名里（2026-12-04
+# 用户决定）：不逐卷存模板——给与流程本来就走「通用天书模板定位候选格 +
+# 悬停读卷号」；逐卷背包格模板会因数量角标差异（0.77-0.99）和图标近乎
+# 相同而互相误命中，把别的卷当已登记跳过。采集时直接跳过。
+TIANSHU_VOLUME_RE = re.compile(
+    r"^天书残卷(?:第)?[一二三四五六七八九十0-9]+(?:卷)?$")
 PREVIEW_DIR = Path(tempfile.gettempdir()) / "bag-item-register" / "preview"
 
 
@@ -433,7 +439,8 @@ def _register(records, role, overwrite, dry_run, include_equip=False):
 
     merged = dict(existing)
     stats = {"new": 0, "overwrite": 0, "skip": 0, "equip": 0,
-             "baby": 0, "dup": 0, "fail": 0, "overwrite_skip": 0}
+             "baby": 0, "tianshu": 0, "dup": 0, "fail": 0,
+             "overwrite_skip": 0}
     seen = set()
     self_checks = []
     date = time.strftime("%Y-%m-%d")
@@ -449,6 +456,11 @@ def _register(records, role, overwrite, dry_run, include_equip=False):
             print(f"[SKIP-DUP] {name}（本次重复，保留首件）")
             continue
         seen.add(name)
+        if TIANSHU_VOLUME_RE.match(name):
+            stats["tianshu"] += 1
+            print(f"[SKIP] {name}（天书各卷共用图标，走通用模板+悬停读名，"
+                  f"不逐卷登记）")
+            continue
         texts = rec.get("texts", [])
         char_equip = any(mark in t for t in texts
                          for mark in CHAR_EQUIP_MARKS)
@@ -698,6 +710,7 @@ def main(argv):
     print(f"[结果] 新增 {stats['new']}，覆盖 {stats['overwrite']}，"
           f"跳过已登记 {stats['skip']}，手写条目不覆盖 {stats['overwrite_skip']}，"
           f"人物装备 {stats['equip']}，宝宝装备待登记 {stats['baby']}，"
+          f"天书卷跳过 {stats['tianshu']}，"
           f"重复 {stats['dup']}，读名失败 {stats['fail']}")
     if stats["new"] or stats["overwrite"]:
         print("[下一步] python -m pytest tests/test_items.py -q")

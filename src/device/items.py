@@ -116,6 +116,9 @@ ITEMS = {
         "客栈给与-玉皇大帝"),
     "xugugao": ItemDef(
         "xugugao", "续骨膏", "kezhan_xugugao.png", BAG, "客栈给与-桃小淘"),
+    # 2026-12-04 用户决定：各卷图标完全相同（卷号只在悬停提示名里），
+    # 不逐卷存模板——给与流程用本通用模板定位候选格 + 悬停读卷号；
+    # 背包采集遇到「天书残卷第X卷」也不逐卷登记（见 bag-item-register skill）。
     "tianshu": ItemDef(
         "tianshu", "天书残卷", "sanbaihuan_give_tianshu.png", BAG,
         "300环给与（按卷号选物，图标只定位候选格，卷号靠悬停提示名 OCR）"),
@@ -297,6 +300,18 @@ ITEMS = {
     "baoluozheng": ItemDef(
         "baoluozheng", "宝螺筝", "item_baoluozheng.png", BAG,
         "300环给与-宝宝装备（1级，2026-11-29 可乐可口背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
+    # 2026-12-04 长相思「当前格」实机采集的 1 级召唤兽（孩子）装备追加
+    # 候选：粗布裙/麻衣（悬停提示框实读「等级：1级」，模板为 48x48
+    # 背包格截图含格子底色，阈值同 0.8，给与前由 pick_and_give_level
+    # 复核「等级：N级」行）。
+    "cubuqun": ItemDef(
+        "cubuqun", "粗布裙", "item_cubuqun.png", BAG,
+        "300环给与-宝宝装备（1级，2026-12-04 长相思背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
+    "mayi": ItemDef(
+        "mayi", "麻衣", "item_mayi.png", BAG,
+        "300环给与-宝宝装备（1级，2026-12-04 长相思背包采集）",
         category="宝宝装备", attr_value=1, threshold=0.8),
     "zhuweiling": ItemDef(
         "zhuweiling", "助威令", "zhongzu_zhuweiling.png", BAG,

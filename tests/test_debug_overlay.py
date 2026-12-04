@@ -46,6 +46,16 @@ def test_record_round_counts_total_daily_mode(stats_env):
     assert data["session"]["mode"] == "修罗"
 
 
+def test_record_rounds_counts_batch(stats_env):
+    """300环按环数：一次前进 N 环记 N 次轮次（效率 = 环/h）。"""
+    do.record_rounds(3)
+    data = do._stats_ensure()
+    assert do._session_rounds == 3
+    assert data["total"]["rounds"] == 3
+    assert data["total"]["modes"]["修罗"]["rounds"] == 3
+    assert data["daily"][do._today_str()]["rounds"] == 3
+
+
 def test_record_round_no_mode_attribution_on_multi_mode_string(stats_env, monkeypatch):
     """启动期 set_task 为「修罗、五倍」多模式串：只计总数不计模式。"""
     monkeypatch.setattr(do, "_task", "修罗、五倍")

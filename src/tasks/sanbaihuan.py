@@ -108,6 +108,9 @@ from ..workflows.follow import DEFAULT_KNOWN_GREEN_OPTIONS, follow_task
 
 MODE_NAME = "300环"
 TAG = "[300环] "
+# 小游戏模块内部统一把 prefix 包成「[prefix] 」（play 默认 prefix="300环"），
+# 传入裸任务名；传 TAG 会变成「[[300环] ]」双层中括号（2026-12-04 日志）。
+# 拼图 play 直接拼 prefix（默认「[300环拼图] 」），仍传 TAG。
 
 # 任务追踪标题（用户 2026-11-26 实机截图）：追踪面板显示当前环的任务名
 # + 方括号玩法名，如「见多识广[江湖历练任务]」；任务名每环变化，方括号
@@ -287,7 +290,9 @@ _RING_STATE = {"no": None, "total": TOTAL_RINGS, "read_at": 0.0,
                "panel_left": False, "panel_retry_at": 0.0,
                # 暂停计数（本周免费暂停次数 X/15，probe_chain 读任务详情）
                "pause_used": None, "pause_limit": WEEKLY_PAUSE_LIMIT,
-               "pause_week": None}
+               "pause_week": None,
+               # 成就统计基线：已计入轮次的环数（见 _ring_stats_note）
+               "stat_ring": None}
 _RING_STILL = PositionStillness()
 _RING_WALK = MoveWatch()  # 寻路信号：追踪点击宽限期 + 像素移动/站定/退避
 
@@ -538,6 +543,50 @@ def _publish_ring(win, ring, total=None, chains_done=None):
                                     chains_done=chains_done)
 
 
+# ---- 成就统计：300环轮次按环数计（用户 2026-12-04） ----
+# 任务栏「目前环数」每前进一环计一次轮次（效率口径 = 环/h）。读数来自
+# 固定周期的任务栏检查（领取校准 / 运行中 RING_REFRESH_INTERVAL 刷新 /
+# 跟踪间隙复核），不新增截图。首次读数只建基线不计（中途接管不把
+# 接手前的环数算给本次运行）；新链领取由 _ring_stats_reset 显式重建
+# 基线；环数回退一律视为读数抖动（OCR 掉位）不计也不改基线——否则
+# 一次误读会把后续环数变化放大成成百上千环。
+
+def _ring_stats_note(ring):
+    """读到当前环数：较上次前进 N 环 → 记 N 次轮次（n≤0 不参与）。"""
+    try:
+        ring = int(ring or 0)
+    except (TypeError, ValueError):
+        return
+    if ring <= 0:  # 0/None = 无任务读数：链完成由 _ring_stats_complete 结算
+        return
+    prev = _RING_STATE.get("stat_ring")
+    if prev is None:
+        _RING_STATE["stat_ring"] = ring  # 首次/新链基线，不计
+        return
+    if ring <= prev:
+        return  # 同环重复读；回退=读数抖动（新链走 _ring_stats_reset）
+    _RING_STATE["stat_ring"] = ring
+    debug_overlay.record_rounds(ring - prev)
+
+
+def _ring_stats_reset():
+    """新链领取（环数从 1/300 重开）：成就基线随新链重建。"""
+    _RING_STATE["stat_ring"] = None
+
+
+def _ring_stats_complete():
+    """链已跑完：补计上次读数到第 300 环的剩余环数（含结束的当前环）。
+
+    例：最后读到 168/300 → 链跑完补计 300-168+1=133 环；最后读到
+    300/300（末环进行中）→ 补计 1 环。置信完成（任务栏 none）才调用。
+    """
+    prev = _RING_STATE.get("stat_ring")
+    if not prev:
+        return  # 本次会话从未读到环数：无从计算，不补计
+    _RING_STATE["stat_ring"] = TOTAL_RINGS
+    debug_overlay.record_rounds(TOTAL_RINGS - int(prev) + 1)
+
+
 def _ring_refresh_tick(win, items, img):
     """运行中限频从任务栏刷新当前环数（用户 2026-11-28 指定路径）。
 
@@ -577,6 +626,7 @@ def _ring_refresh_tick(win, items, img):
     ring, info = read_chain_progress(win, prefix=TAG)
     if ring:
         _publish_ring(win, ring[0], ring[1])
+        _ring_stats_note(ring[0])  # 成就：环数前进计入轮次（效率 = 环/h）
         log(f"{TAG}环数刷新：{ring[0]}/{ring[1]}", "SYS")
     else:
         log(f"{TAG}环数刷新失败：{info}", "WARN")
@@ -848,7 +898,7 @@ def run_loop(win, cycle_interval=3.0):
     _RING_STATE.update(no=None, total=TOTAL_RINGS, read_at=0.0, active=True,
                        panel_left=False, panel_retry_at=0.0,
                        pause_used=None, pause_limit=WEEKLY_PAUSE_LIMIT,
-                       pause_week=None)
+                       pause_week=None, stat_ring=None)
     _RING_STILL.reset()
     _RING_WALK.reset()
     # 开始先读任务栏：无任务=0；暂停/运行读「目前环数」（用户 2026-11-28）
@@ -856,6 +906,7 @@ def run_loop(win, cycle_interval=3.0):
     log(f"{TAG}{info}", "SYS" if init_state else "WARN")
     if ring is not None:
         _publish_ring(win, ring, total, chains_done=done)
+        _ring_stats_note(ring)  # 首次读数只建基线，不把接手前环数计入
     # 每周限制（用户 2026-11-29）：本周已领取 / 免费暂停次数已用完时
     # 直接结束本次 300环（游戏侧本周无法再推进），不白走萧举人。
     block = weekly_limit_reason(win, init_state)
@@ -887,6 +938,7 @@ def run_loop(win, cycle_interval=3.0):
                 claim_state, ring, total, info = probe_chain(win)
                 if ring is not None:
                     _publish_ring(win, ring, total, chains_done=done)
+                    _ring_stats_note(ring)
             pending_state = None
             log(f"{TAG}{info}", "SYS" if claim_state else "WARN")
             if claim_state == "running":
@@ -925,11 +977,13 @@ def run_loop(win, cycle_interval=3.0):
                     # 领取成功（None=任务栏读取失败时按领取处理的路径，
                     # 能进追踪面板说明领取已生效）：记录本自然周已领取。
                     mark_claimed_this_week(win)
+                    _ring_stats_reset()  # 新链 1/300：成就基线随新链重建
                 # 领取/续跑成功后校准环数（新链从 1/300 起，暂停续跑回原环）
                 ring_info, rinfo = read_chain_progress(win, TAG)
                 if ring_info:
                     _publish_ring(win, ring_info[0], ring_info[1],
                                   chains_done=done)
+                    _ring_stats_note(ring_info[0])
                     log(f"{TAG}当前环数：{ring_info[0]}/{ring_info[1]}", "SYS")
                 else:
                     log(f"{TAG}领取后环数读取失败：{rinfo}", "WARN")
@@ -1003,6 +1057,7 @@ def run_loop(win, cycle_interval=3.0):
         end_state, ring, total, pinfo = probe_chain(win)
         if ring is not None:
             _publish_ring(win, ring, total, chains_done=done)
+            _ring_stats_note(ring)
         outcome = chain_end_outcome(end_state)
         if outcome == "paused":
             log(f"{TAG}{pinfo}；任务为暂停（目前环数"
@@ -1015,6 +1070,10 @@ def run_loop(win, cycle_interval=3.0):
             continue
         if end_state is None:
             log(f"{TAG}{pinfo}；任务栏复核失败，按追踪消失计完成", "WARN")
+        elif end_state == "none":
+            # 任务栏确认无任务：链跑完，补计末段环数到 300。复核失败
+            # 不补计（防暂停链被误当完成灌水）；已观测到的环数照计。
+            _ring_stats_complete()
         done += 1
         _publish_ring(win, TOTAL_RINGS, TOTAL_RINGS, chains_done=done)
         log(f"{TAG}本轮完成（300环链已跑完），累计 {done} 条", "SYS")
@@ -1121,6 +1180,10 @@ _GIVE_LINK_MAX_DY = 150  # 追踪内容纵向范围（同 track_task 内容采�
 GIVE_TARGET_ROW_DY_MIN = -12   # 目标行框顶相对子句行框底的下限
 GIVE_TARGET_ROW_DY_MAX = 26    # 上限（名字紧随下一行，行距 ~16-18px）
 GIVE_TARGET_STRIP_DY = 30      # 条带 OCR 覆盖子句行底下方的距离
+# 子句行下方找下一行链接下划线的距离（行距 ~18px；再下一任务块的内容
+# 行在窗口外）。仅 after 只剩 1-2 字（目标名首字被区域 OCR 并进子句行、
+# 主名换到下一行）时使用，见 _underline_link_below。
+GIVE_UNDERLINE_BELOW_DY = 34
 
 
 def _give_target_line_below(img_np, clause_rect, col_lo, col_hi, clause_text):
@@ -1168,6 +1231,38 @@ def _give_target_line_below(img_np, clause_rect, col_lo, col_hi, clause_text):
     cands.sort(key=lambda c: (not task_tracker.has_underline(img_np, c[1]),
                               c[1][1]))
     return cands[0][1]
+
+
+def _underline_link_below(img_np, clause_rect, x0, x1):
+    """子句行下方紧邻行的链接下划线点击点（无 OCR）；没有则 None。
+
+    目标名跨行时区域 OCR 会把首字并进子句行（2026-12-04 实机
+    「…并将其交给村」+ 下一行「长夫人」）：after 只剩首字，子句行上的
+    短下划线 <20px 进不了 green_text_center 的下划线路径，绿块回退点
+    (218,278) 落在字底与下划线之间的空档，点击不触发寻路。向下紧邻行
+    扫亮绿实线（规则同 green_text_center：≥20px 连续段），点段中心上方
+    2px；窗口只到子句行底 +34px，不会误点后续任务块的链接。
+    """
+    h, w = img_np.shape[:2]
+    y0 = max(0, int(clause_rect[3]))
+    y1 = min(h, int(clause_rect[3]) + GIVE_UNDERLINE_BELOW_DY)
+    l = max(0, int(x0))
+    r = min(w, int(x1))
+    if y1 - y0 < 3 or r - l < 20:
+        return None
+    mask = task_tracker.green_mask(img_np[y0:y1, l:r],
+                                   task_tracker.GREEN_BRIGHT_MIN)
+    for row_i in range(mask.shape[0]):
+        cols = mask[row_i].nonzero()[0]
+        if cols.size < 20:
+            continue
+        runs = task_tracker._col_runs(cols)
+        best = max(runs, key=lambda run: run[1] - run[0])
+        if best[1] - best[0] + 1 < 20:
+            continue
+        return (int(l + (best[0] + best[1]) // 2),
+                int(y0 + row_i - 2))
+    return None
 
 
 def _give_link_picker(items, img_np):
@@ -1241,8 +1336,17 @@ def _give_link_picker(items, img_np):
     if line_i is None:
         return None
     clause_rect = lines[line_i][0]
-    if after.strip(" 　，,。；;：:！!、"):
+    after_clean = after.strip(" 　，,。；;：:！!、")
+    if after_clean:
         target_rect = clause_rect
+        # after 只剩 1-2 字：目标名多半跨行、主名换到下一行（首字被区域
+        # OCR 并进子句行，2026-12-04 实机「村长夫人」）。优先点下一行
+        # 链接下划线——子句行上只剩首字，短下划线检测不到，绿块回退点
+        # 会落在字底与下划线之间的空档。
+        if len(after_clean) <= 2:
+            alt = _underline_link_below(img_np, clause_rect, col_lo, col_hi)
+            if alt is not None:
+                return alt
     else:
         target_rect = (lines[line_i + 1][0]
                        if line_i + 1 < len(lines) else None)
@@ -3340,7 +3444,7 @@ def _txwz_tick(win, items, img_np, img):
     # 「拿起大锤」是天下无贼独有文案；竞技场判据要求本环 + 顶部计分条。
     if "拿起大锤" in dlg_text \
             or ("倒计时" in dlg_text and "分数" in dlg_text):
-        ok, info = txwz.play(win, prefix=TAG)
+        ok, info = txwz.play(win, prefix=MODE_NAME)
         log(f"{TAG}天下无贼：{info}", "SYS" if ok else "WARN")
         if ok:
             _TXWZ_STATE["ended_at"] = time.time()
@@ -3384,7 +3488,7 @@ def _wait_handler(win, items, img_np, img):
     # 求解入口/节奏全部收敛在小游戏模块（minigames/sanbaihuan_bugua.py）
     if bugua_mini.is_ready(bgr):
         log(f"{TAG}检测到「卜卦盘」小游戏面板，开始三才归位求解", "SYS")
-        ok, info = bugua_mini.play(win, first_img=img, prefix=TAG)
+        ok, info = bugua_mini.play(win, first_img=img, prefix=MODE_NAME)
         log(f"{TAG}卜卦盘：{info}", "SYS" if ok else "WARN")
         return True
     # 整理货物（妙趣横生变体，2026-12-03 实机全流程验证）：面板在场即
@@ -3393,7 +3497,7 @@ def _wait_handler(win, items, img_np, img):
     if huowu_mini.is_ready(bgr):
         log(f"{TAG}检测到「整理货物」小游戏面板（货物成山），开始自动消除",
             "SYS")
-        ok, info = huowu_mini.play(win, first_img=img, prefix=TAG)
+        ok, info = huowu_mini.play(win, first_img=img, prefix=MODE_NAME)
         log(f"{TAG}整理货物：{info}", "SYS" if ok else "WARN")
         return True
     # 擦拭古籍（妙趣横生变体，2026-11-28 实机）：面板在场即接管——
@@ -3402,14 +3506,14 @@ def _wait_handler(win, items, img_np, img):
     # 2026-11-28 锚点含背景行导致入口漏检的教训）。
     if chenai_mini.is_ready(bgr) or chenai_mini.is_rule_panel(bgr):
         log(f"{TAG}检测到「擦拭古籍」小游戏面板，开始记忆/擦净灰尘", "SYS")
-        ok, info = chenai_mini.play(win, first_img=img, prefix=TAG)
+        ok, info = chenai_mini.play(win, first_img=img, prefix=MODE_NAME)
         log(f"{TAG}擦拭古籍：{info}", "SYS" if ok else "WARN")
         return True
     # 画符（灵心巧手：蝴蝶妹妹「制符」窗口，2026-11-27 实机）
     if huafu_mini.is_ready(bgr):
         _HUAFU_STATE["pending"] = False  # 窗口已（重新）打开，重开达成
         log(f"{TAG}检测到画符小游戏（制符窗口），开始照描符文", "SYS")
-        ok, info, restart = huafu_mini.play(win, prefix=TAG)
+        ok, info, restart = huafu_mini.play(win, prefix=MODE_NAME)
         log(f"{TAG}画符处理：{info}", "SYS" if ok else "WARN")
         if restart:
             _HUAFU_STATE["pending"] = True

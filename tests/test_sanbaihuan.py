@@ -411,7 +411,9 @@ def test_give_panel_level_candidates_any(monkeypatch):
         ("item_caoxie.png", "草鞋"),
         ("item_lingmaoshan.png", "翎毛扇"),
         ("item_baiyushan.png", "白羽扇"),
-        ("item_baoluozheng.png", "宝螺筝")]
+        ("item_baoluozheng.png", "宝螺筝"),
+        ("item_cubuqun.png", "粗布裙"),
+        ("item_mayi.png", "麻衣")]
 
 
 # ---- 给与类（多选一：千年魂石或天书残卷一或二，2026-11-27 实机）----
@@ -1514,6 +1516,27 @@ def test_give_link_picker_target_wrapped_to_next_row():
     assert sb._give_link_picker(items, img) == (72, 306)
 
 
+def test_give_link_picker_target_first_char_merged_into_clause_row():
+    """目标名跨行且首字被区域 OCR 并进子句行：点下一行链接下划线。
+
+    2026-12-04 实机「…并将其交给村」+「长夫人」（目标「村长夫人」）：
+    after 只剩「村」，旧逻辑点子句行最右侧绿块 (218,278)，落在字底
+    277 与短下划线 280 之间的空档，人物不寻路。修复后向下紧邻行扫到
+    「长夫人」的整行下划线，点 (53,295)。
+    """
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[261:281, 30:228:4] = (0, 255, 0)    # 子句行笔画（行尾「村」）
+    img[280, 211:226] = (0, 255, 0)         # 行尾「村」短下划线（15px）
+    img[283:297, 30:77:4] = (0, 255, 0)     # 下一行「长夫人」笔画
+    img[297, 30:77] = (0, 255, 0)           # 目标名整行下划线（47px）
+    items = [
+        ("急人所急[江湖历练任务]", [24, 224, 197, 246], 0.99),
+        ("快去找到一个属性13的云罗", [29, 244, 227, 262], 0.99),
+        ("帐（9点雅誉），并将其交给村", [28, 261, 227, 281], 0.98),
+    ]
+    assert sb._give_link_picker(items, img) == (53, 295)
+
+
 def test_give_link_picker_recovers_target_missed_by_region_ocr(monkeypatch):
     """目标名行被区域 OCR 漏检：子句行条带补读后点目标名（2026-11-30）。
 
@@ -1843,14 +1866,16 @@ def test_ring_refresh_runs_when_still(monkeypatch):
     monkeypatch.setattr(sb._RING_STILL, "seconds", lambda _img: 999.0)
     monkeypatch.setattr(sb._RING_WALK, "walking",
                         lambda win, img=None: False)
-    published = []
+    published, noted = [], []
     monkeypatch.setattr(sb, "read_chain_progress",
                         lambda w, prefix="": ((5, 300), "ok"))
     monkeypatch.setattr(sb, "_publish_ring",
                         lambda w, ring, total=None, chains_done=None:
                         published.append(ring))
+    monkeypatch.setattr(sb, "_ring_stats_note", lambda ring: noted.append(ring))
     assert sb._ring_refresh_tick(object(), [], object()) is True
     assert published == [5]
+    assert noted == [5]  # 环数刷新同时计入成就轮次（用户 2026-12-04）
 
 
 def test_read_ring_from_child_aborts_on_battle(monkeypatch):
@@ -1890,6 +1915,51 @@ def test_read_chain_progress_closes_panel_when_battle_starts(monkeypatch):
     assert state["closed"] == 1 and state["scanned"] == 0
 
 
+# ---- 成就统计：300环轮次按环数计（用户 2026-12-04） ----
+
+def _ring_stats_env(monkeypatch, stat_ring=None):
+    counted = []
+    monkeypatch.setattr(sb.debug_overlay, "record_rounds",
+                        lambda n: counted.append(n))
+    monkeypatch.setitem(sb._RING_STATE, "stat_ring", stat_ring)
+    return counted
+
+
+def test_ring_stats_note_counts_advance_only(monkeypatch):
+    counted = _ring_stats_env(monkeypatch)
+    sb._ring_stats_note(168)  # 首次读数：只建基线
+    sb._ring_stats_note(170)  # 前进 2 环 → 计 2 次轮次
+    sb._ring_stats_note(170)  # 同环重复读不计
+    sb._ring_stats_note(0)    # 无任务/读取失败读数不参与
+    assert counted == [2]
+    assert sb._RING_STATE["stat_ring"] == 170
+
+
+def test_ring_stats_note_ignores_rollback_until_reset(monkeypatch):
+    """环数回退视为 OCR 掉位/抖动：不计也不改基线（防误读放大成
+    成百上千环）；新链领取走 _ring_stats_reset 显式重建基线。"""
+    counted = _ring_stats_env(monkeypatch, stat_ring=sb.TOTAL_RINGS)
+    sb._ring_stats_note(1)  # 回退=读数抖动：忽略
+    sb._ring_stats_note(2)
+    assert counted == []
+    assert sb._RING_STATE["stat_ring"] == sb.TOTAL_RINGS
+    sb._ring_stats_reset()  # 新链领取 1/300：重建基线
+    sb._ring_stats_note(1)
+    sb._ring_stats_note(4)
+    assert counted == [3]
+
+
+def test_ring_stats_complete_pads_remaining_rings(monkeypatch):
+    counted = _ring_stats_env(monkeypatch, stat_ring=168)
+    sb._ring_stats_complete()
+    assert counted == [sb.TOTAL_RINGS - 168 + 1]
+    assert sb._RING_STATE["stat_ring"] == sb.TOTAL_RINGS
+    # 本次会话从未读到环数：无从计算，不补计
+    monkeypatch.setitem(sb._RING_STATE, "stat_ring", None)
+    sb._ring_stats_complete()
+    assert counted == [sb.TOTAL_RINGS - 168 + 1]
+
+
 # ---- run_loop 路由：剧情环（追踪消失但任务栏 running）不去萧举人 ----
 
 class _StopLoop(Exception):
@@ -1904,6 +1974,8 @@ def _prep_run_loop(monkeypatch, state, follow_calls, claim_calls):
     monkeypatch.setattr(sb, "probe_chain", lambda w, p=sb.TAG: state)
     monkeypatch.setattr(sb, "track_state", lambda w, p=sb.TAG: (False, False))
     monkeypatch.setattr(sb, "_publish_ring", lambda *a, **k: None)
+    # 环数成就打点不落真实统计（run_loop 会经 _ring_stats_note 调它）
+    monkeypatch.setattr(sb.debug_overlay, "record_rounds", lambda n=1: None)
     monkeypatch.setattr(sb, "read_chain_progress",
                         lambda w, p=sb.TAG: ((168, 300), "已读到目前环数"))
     monkeypatch.setattr(sb, "_claim_or_continue",
@@ -2177,4 +2249,5 @@ def test_wait_handler_dispatches_huowu(monkeypatch):
     monkeypatch.setattr(sb.huowu_mini, "play", _play)
     img = Image.new("RGB", (300, 300))
     assert sb._wait_handler(object(), [], None, img) is True
-    assert played == [sb.TAG]
+    # 小游戏模块内部统一包「[prefix]」，传裸任务名，避免「[[300环] ]」
+    assert played == [sb.MODE_NAME]
