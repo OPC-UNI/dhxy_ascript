@@ -713,6 +713,7 @@ def test_follow_to_done_uses_single_gone_poll(monkeypatch):
     ok, info = xiuluo._follow_to_done(_FakeWin())
     assert ok is True and info == "完成"
     assert captured["task_gone_polls"] == 1
+    assert captured["walk_track_skip"] is True  # 行走期跳过周期面板 OCR
 
 
 def test_task_still_tracked_before_return_true(monkeypatch):
@@ -1791,7 +1792,7 @@ def test_click_markers_coord_screen_fallback(monkeypatch):
 
 
 def test_click_markers_step_aside_rescan_hits(monkeypatch):
-    """人物压住目标：走开拉开视角后重扫到标记并开打（用户 2026-12-03）。"""
+    """人物压住目标：按目标坐标轻推走开后重扫到标记并开打（用户 2026-12-03）。"""
     monkeypatch.setattr(xiuluo, "_fight_via_kanda", False)
     monkeypatch.setattr(xiuluo, "is_in_battle", lambda win: False)
     monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
@@ -1803,9 +1804,17 @@ def test_click_markers_step_aside_rescan_hits(monkeypatch):
     monkeypatch.setattr(xiuluo.game_map, "read_map_position",
                         lambda win, img=None: ("洛阳城", 171, 66))
     monkeypatch.setattr(xiuluo, "_wait_step_movement",
-                        lambda win, start: ("settled", ("洛阳城", 160, 55)))
+                        lambda win, start: ("settled", ("洛阳城", 165, 66)))
     monkeypatch.setattr(xiuluo, "_coord_screen_fight",
                         lambda win, dest: (False, "坐标反查不可用"))
+    nudges = []
+
+    def _start(win, name, x, y, **k):
+        nudges.append((name, x, y, k.get("trusted")))
+        return True, "已点击目标点", (700, 400)
+
+    monkeypatch.setattr(xiuluo.map_nav, "start_navigation", _start)
+    monkeypatch.setattr(xiuluo.game_map, "close_maps", lambda *a, **k: None)
     clicks = []
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append(
@@ -1822,9 +1831,10 @@ def test_click_markers_step_aside_rescan_hits(monkeypatch):
                         lambda msg, level="INFO": logs.append(msg))
     ok, info = xiuluo._click_markers_and_fight(_FakeWin(), ("洛阳城", 172, 65))
     assert ok and info.startswith("战斗已结束")
-    assert (CENTER[0], CENTER[1] + 250, "secondary") in clicks  # 右键走开
-    assert (300, 260, "primary") in clicks                      # 重扫到的标记
-    assert any("走开拉开视角" in m for m in logs)
+    # 目标旁 6 格点地图轻推；trusted 直点（免邻域试探，2026-12-04 7.8s 教训）
+    assert nudges == [("洛阳城", 178, 65, True)]
+    assert (300, 260, "primary") in clicks  # 重扫到的标记
+    assert any("已小幅走开" in m and "地图点 (178,65)" in m for m in logs)
 
 
 def test_click_markers_step_aside_skipped_when_far(monkeypatch):
@@ -1867,6 +1877,12 @@ def test_step_aside_battle_aborts_stage(monkeypatch):
                         lambda win, img=None: ("洛阳城", 171, 66))
     monkeypatch.setattr(xiuluo, "_wait_step_movement",
                         lambda win, start: ("battle", ("洛阳城", 171, 66)))
+    monkeypatch.setattr(xiuluo.map_nav, "start_navigation",
+                        lambda *a, **k: (True, "已点击目标点", (700, 400)))
+    # 轻推后必须关掉残留地图（战斗中止路径同样收尾）
+    closed = []
+    monkeypatch.setattr(xiuluo.game_map, "close_maps",
+                        lambda *a, **k: closed.append(1))
     waits = []
     monkeypatch.setattr(xiuluo, "_wait_battle_end",
                         lambda win, timeout=60: waits.append(timeout)
@@ -1882,6 +1898,7 @@ def test_step_aside_battle_aborts_stage(monkeypatch):
     monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
     ok, info = xiuluo._step_aside_rescan(_FakeWin(), ("洛阳城", 172, 65))
     assert not ok and "进入战斗" in info
+    assert closed == [1]     # 残留地图已关闭
     assert waits == []       # 修罗没有暗雷：不在这里等战斗
     assert rescan == []      # 不重扫
     assert manual_end == []  # 不按回合完成处理
@@ -1940,7 +1957,7 @@ def test_ocr_name_dialog_commits_no_other_candidates(monkeypatch):
 
 
 def test_step_aside_stuck_tries_next_direction(monkeypatch):
-    """第一步没走动：换下一个步点；全部走不动返回未命中。"""
+    """第一步没走动：换下一个方向（右→左→上→下）；全部走不动返回未命中。"""
     monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
     monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
     monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
@@ -1948,6 +1965,38 @@ def test_step_aside_stuck_tries_next_direction(monkeypatch):
                         lambda win, img=None: ("洛阳城", 171, 66))
     monkeypatch.setattr(xiuluo, "_wait_step_movement",
                         lambda win, start: ("stuck", start))
+    nudges = []
+    monkeypatch.setattr(
+        xiuluo.map_nav, "start_navigation",
+        lambda win, name, x, y, **k: nudges.append((name, x, y))
+        or (True, "已点击目标点", (700, 400)))
+    monkeypatch.setattr(xiuluo.game_map, "close_maps", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo, "human_click", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
+    rescan = []
+    monkeypatch.setattr(xiuluo, "_rescan_target_visible",
+                        lambda win: rescan.append(1) or (True, "x"))
+    ok, info = xiuluo._step_aside_rescan(_FakeWin(), ("洛阳城", 172, 65))
+    assert not ok and "走开 4 次" in info
+    assert rescan == []
+    assert nudges == [("洛阳城", 178, 65), ("洛阳城", 166, 65),
+                      ("洛阳城", 172, 71), ("洛阳城", 172, 59)]
+
+
+def test_step_aside_special_map_screen_fallback(monkeypatch):
+    """特殊地图（洞内无小地图）：轻推不可用，退回小幅水平屏幕步点。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: ("莲花洞", 40, 48))
+    monkeypatch.setattr(xiuluo, "_wait_step_movement",
+                        lambda win, start: ("settled", ("莲花洞", 43, 48)))
+    nudges = []
+    monkeypatch.setattr(xiuluo.map_nav, "start_navigation",
+                        lambda *a, **k: nudges.append(1)
+                        or (True, "已点击目标点", (700, 400)))
     clicks = []
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append(
@@ -1956,13 +2005,43 @@ def test_step_aside_stuck_tries_next_direction(monkeypatch):
     monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
     rescan = []
     monkeypatch.setattr(xiuluo, "_rescan_target_visible",
-                        lambda win, dest: rescan.append(1) or (True, "x"))
+                        lambda win: rescan.append(1) or (True, "战斗已结束"))
+    ok, info = xiuluo._step_aside_rescan(_FakeWin(), ("莲花洞", 40, 48))
+    assert ok and info == "战斗已结束"
+    assert nudges == []  # 特殊地图不点小地图
+    assert clicks == [(CENTER[0] + 90, CENTER[1], "secondary")]
+
+
+def test_step_aside_skips_rescan_when_drift_too_far(monkeypatch):
+    """轻推后离目标过远（目标已出屏）：不重扫，换方向回目标旁再扫。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: ("洛阳城", 171, 66))
+    moves = iter([("settled", ("洛阳城", 197, 65)),
+                  ("settled", ("洛阳城", 166, 65))])
+    monkeypatch.setattr(xiuluo, "_wait_step_movement",
+                        lambda win, start: next(moves))
+    nudges = []
+    monkeypatch.setattr(
+        xiuluo.map_nav, "start_navigation",
+        lambda win, name, x, y, **k: nudges.append((x, y))
+        or (True, "已点击目标点", (700, 400)))
+    monkeypatch.setattr(xiuluo.game_map, "close_maps", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo, "human_click", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    logs = []
+    monkeypatch.setattr(xiuluo, "log",
+                        lambda msg, level="INFO": logs.append((msg, level)))
+    rescan = []
+    monkeypatch.setattr(xiuluo, "_rescan_target_visible",
+                        lambda win: rescan.append(1) or (True, "战斗已结束"))
     ok, info = xiuluo._step_aside_rescan(_FakeWin(), ("洛阳城", 172, 65))
-    assert not ok and "走开 3 次" in info
-    assert rescan == []
-    assert clicks == [(CENTER[0], CENTER[1] + 250, "secondary"),
-                      (CENTER[0] + 260, CENTER[1], "secondary"),
-                      (CENTER[0] - 180, CENTER[1] + 60, "secondary")]
+    assert ok and info == "战斗已结束"
+    assert nudges == [(178, 65), (166, 65)]  # 走过头后换反方向回到目标旁
+    assert rescan == [1]                     # 只在回到目标旁后重扫
+    assert any(lv == "WARN" and "出屏" in m for m, lv in logs)
 
 
 def test_step_aside_stops_after_confirmed_dialog(monkeypatch):
@@ -1974,7 +2053,13 @@ def test_step_aside_stops_after_confirmed_dialog(monkeypatch):
     monkeypatch.setattr(xiuluo.game_map, "read_map_position",
                         lambda win, img=None: ("洛阳城", 171, 66))
     monkeypatch.setattr(xiuluo, "_wait_step_movement",
-                        lambda win, start: ("settled", ("洛阳城", 160, 55)))
+                        lambda win, start: ("settled", ("洛阳城", 165, 66)))
+    nudges = []
+    monkeypatch.setattr(
+        xiuluo.map_nav, "start_navigation",
+        lambda win, name, x, y, **k: nudges.append((x, y))
+        or (True, "已点击目标点", (700, 400)))
+    monkeypatch.setattr(xiuluo.game_map, "close_maps", lambda *a, **k: None)
     markers = []
 
     def _markers(win, img=None):
@@ -1997,9 +2082,8 @@ def test_step_aside_stops_after_confirmed_dialog(monkeypatch):
     ok, info = xiuluo._step_aside_rescan(_FakeWin(), ("洛阳城", 172, 65))
     assert not ok and "确认目标" in info
     assert xiuluo._fight_confirmed is True
-    # 只走了第一个步点（不因确认目标后未进战斗而换方向）
-    assert [c for c in clicks if c[2] == "secondary"] == \
-        [(CENTER[0], CENTER[1] + 250, "secondary")]
+    # 只走了一次（不因确认目标后未进战斗而换方向）
+    assert nudges == [(178, 65)]
     assert (300, 260, "primary") in clicks
 
 

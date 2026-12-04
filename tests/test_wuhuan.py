@@ -554,8 +554,11 @@ def _story_env(monkeypatch, score=0.99, green=False):
     monkeypatch.setattr(dialog_common, "dialog_frame_score", lambda img: score)
     monkeypatch.setattr(wuhuan.task_tracker, "is_green_text",
                         lambda img, rect: green)
+    monkeypatch.setattr(dialog_common, "_click_dialog_text",
+                        lambda win, pt, prefix="":
+                        clicks.append(("text", tuple(pt))))
     monkeypatch.setattr(dialog_common, "_click_screen_center",
-                        lambda win, times=1, prefix="": clicks.append(times))
+                        lambda win, times=1, prefix="": clicks.append(("center", times)))
     monkeypatch.setattr(dialog_common, "log", lambda msg, level="INFO": None)
     monkeypatch.setattr(dialog_common.app_utils, "track_walk_idle_seconds",
                         lambda: 1e9)
@@ -573,7 +576,7 @@ def test_story_dialog_dismiss_after_two_polls(monkeypatch):
     clicks = _story_env(monkeypatch)
     assert wuhuan._dismiss_story_dialog(None, _STORY_ITEMS, _BLANK_FRAME) is False
     assert wuhuan._dismiss_story_dialog(None, _STORY_ITEMS, _BLANK_FRAME) is True
-    assert clicks == [1]
+    assert clicks == [("text", (717, 405))]
 
 
 def test_story_dialog_no_click_without_dialog_frame(monkeypatch):
@@ -627,7 +630,7 @@ def test_story_dialog_panel_items_ignored(monkeypatch):
         + _STORY_ITEMS
     assert wuhuan._dismiss_story_dialog(None, items, _BLANK_FRAME) is False
     assert wuhuan._dismiss_story_dialog(None, items, _BLANK_FRAME) is True
-    assert clicks == [1]
+    assert clicks == [("text", (717, 405))]
 
 
 def test_submit_dialog_falls_back_to_story_dismiss(monkeypatch):

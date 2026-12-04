@@ -27,10 +27,13 @@
 - give_choice_panel_open(img_np)：双选一给与面板在场（面板说明行模板）；
 - pick_choice_and_give(win, candidates, prefix)：双选一面板点选物品 →
   待给予框复核 → 点确定（2026-11-27 实机「千年魂石或天书残卷一或二」）；
+  点确定后面板不关闭（物品加锁）换下一候选；
 - choice_occupied_cells(img)：双选一面板物品格枚举（空格/有物品像素判定）；
 - read_choice_cell(win, pt)：悬停物品格 → 帧差定位提示框 → (名称, 等级)；
 - pick_choice_by_grid(win, matchers, prefix)：逐占用格悬停按 matcher 选物 →
   确定（等级类别装备「11~14级装备」无法逐件登记模板，2026-11-28）；
+  点确定后面板不关闭（物品加锁「请先解锁」）换下一件候选，已读格用完
+  续扫剩余格；
 - close_choice_panel(win, prefix)：点右上角 X 关闭双选一面板（Esc 无效）。
 """
 import re
@@ -1056,6 +1059,10 @@ CHOICE_CATALOG_EXCLUDE_THRESHOLD = 0.80
 GIVE_CHOICE_SELECT_WAIT = 0.5       # 点物品后等选中渲染
 GIVE_CHOICE_CONFIRM_TIMEOUT = 3.0   # 点确定后等面板关闭
 GIVE_CHOICE_CONFIRM_POLL = 0.3
+# 点确定后面板不关闭 = 物品加了锁（实机提示「xxx加了锁，请先解锁」）等
+# 未给出（用户 2026-12-04 规则）：换下一件候选继续提交。换件前等一拍，
+# 让加锁提示浮字渲染/消散，再复核面板在场才点下一格。
+GIVE_CHOICE_LOCK_RETRY = 0.5
 
 
 def give_choice_panel_open(img_np):
@@ -1096,12 +1103,64 @@ def give_choice_panel_in_items(items):
     return n_yayu >= 2
 
 
+def _choice_panel_still_open(win):
+    """换件重试前复核面板仍在场（防确定延迟关面板后点击落到世界）。
+
+    返回 True 面板在场 / False 已关闭 / None 截帧失败（状态未知）。
+    """
+    img = win.capture(force_activate=False)
+    if img is None:
+        return None
+    return give_choice_panel_open(img)
+
+
+def _attempt_choice_give(win, pt, name, verify):
+    """点选物品格 → verify 复核 → 点确定 → 等面板关闭。
+
+    verify(img) → (ok, 描述)：点击选中后的复核（图标路径复核「待给予
+    物品」框图标、逐格悬停路径复核格子选中红框），不通过不点确定。
+    返回 (status, 描述)：
+    - "given"：面板已关闭（给与成功）；
+    - "failed"：确定后面板超时仍未关闭——物品可能加了锁（实机提示
+      「xxx加了锁，请先解锁」，用户 2026-12-04 规则），调用方换下一件
+      候选继续提交即可；
+    - "error"：点击/复核/确定按钮定位失败（未点确定或状态不确定）。
+    """
+    human_click(win, pt[0], pt[1])
+    time.sleep(GIVE_CHOICE_SELECT_WAIT)
+    img = win.capture(force_activate=False)
+    if img is None:
+        return "error", f"已点「{name}」但复核帧截取失败（未点确定）"
+    ok, why = verify(img)
+    if not ok:
+        return "error", why or f"已点「{name}」但未通过选中复核（未点确定）"
+    btn = game_map.match_frame_np(
+        game_map.bgr_frame(img), GIVE_CHOICE_CONFIRM_ICON,
+        region=GIVE_CHOICE_CONFIRM_BAND, fallback=False)
+    if btn is None:
+        return "error", f"已选「{name}」但未找到确定按钮（未点确定）"
+    human_click(win, btn[0], btn[1])
+    deadline = time.time() + GIVE_CHOICE_CONFIRM_TIMEOUT
+    while time.time() < deadline:
+        img2 = win.capture(force_activate=False)
+        if img2 is None:
+            time.sleep(GIVE_CHOICE_CONFIRM_POLL)
+            continue
+        if not give_choice_panel_open(img2):
+            return "given", f"已给与「{name}」"
+        time.sleep(GIVE_CHOICE_CONFIRM_POLL)
+    return "failed", (f"已点确定但面板未关闭（「{name}」可能加了锁/未给出）")
+
+
 def pick_choice_and_give(win, candidates, prefix=""):
     """双选一面板：按候选顺序点选物品 → 复核待给予框 → 点确定。
 
     candidates 为 [(icon, name), ...]（按优先顺序；图标模板在物品格里
     定位）。只点确定前复核「待给予物品」框已显示同一图标，否则不点确定。
-    返回 (ok, 描述)。
+    某件点确定后面板未关闭（物品加锁「请先解锁」，2026-12-04 用户规则）
+    时换下一个候选继续提交；全部候选都未给出才返回失败。换件前复核面板
+    仍在场——确定延迟关面板时按已给与处理，绝不在面板关闭后点击（会点
+    进世界让人物起步）。返回 (ok, 描述)。
     """
     if not candidates:
         return False, "没有候选物品"
@@ -1121,46 +1180,45 @@ def pick_choice_and_give(win, candidates, prefix=""):
         hits.update(game_map.match_frame_multi(
             bgr, icons, threshold=th,
             regions=[GIVE_CHOICE_GRID_BAND] * len(icons)))
-    chosen = None
-    tried = []
+    tried, locked = [], []
     for icon, name in candidates:
         pt = hits.get(icon)
-        if pt is not None:
-            chosen = (icon, name, pt)
-            break
-        tried.append(name)
-    if chosen is None:
-        return False, (f"物品格未找到候选物品图标"
-                       f"（{len(icons)} 个模板，未命中 {tried}）")
-    icon, name, pt = chosen
-    human_click(win, pt[0], pt[1])
-    time.sleep(GIVE_CHOICE_SELECT_WAIT)
-    img2 = win.capture(force_activate=False)
-    if img2 is None:
-        return False, f"已点「{name}」但复核帧截取失败（未点确定）"
-    bgr2 = game_map.bgr_frame(img2)
-    pending = game_map.match_frame_np(
-        bgr2, icon, threshold=_icon_threshold(icon, GIVE_CHOICE_THRESHOLD),
-        region=GIVE_CHOICE_PENDING_BAND, fallback=False)
-    if pending is None:
-        return False, f"已点「{name}」但待给予框未显示该物品（未点确定）"
-    btn = game_map.match_frame_np(
-        bgr2, GIVE_CHOICE_CONFIRM_ICON, region=GIVE_CHOICE_CONFIRM_BAND,
-        fallback=False)
-    if btn is None:
-        return False, f"已选「{name}」但未找到确定按钮（未点确定）"
-    human_click(win, btn[0], btn[1])
-    deadline = time.time() + GIVE_CHOICE_CONFIRM_TIMEOUT
-    while time.time() < deadline:
-        img3 = win.capture(force_activate=False)
-        if img3 is None:
-            time.sleep(GIVE_CHOICE_CONFIRM_POLL)
+        if pt is None:
+            tried.append(name)
             continue
-        if not give_choice_panel_open(img3):
+
+        def _verify_pending(img2, icon=icon, name=name):
+            pending = game_map.match_frame_np(
+                game_map.bgr_frame(img2), icon,
+                threshold=_icon_threshold(icon, GIVE_CHOICE_THRESHOLD),
+                region=GIVE_CHOICE_PENDING_BAND, fallback=False)
+            if pending is None:
+                return False, f"已点「{name}」但待给予框未显示该物品（未点确定）"
+            return True, ""
+
+        status, info = _attempt_choice_give(win, pt, name, _verify_pending)
+        if status == "given":
             log(f"{prefix}已选择「{name}」并点击确定，面板已关闭", "SYS")
             return True, f"已给与「{name}」"
-        time.sleep(GIVE_CHOICE_CONFIRM_POLL)
-    return False, f"已点确定但面板未关闭（物品「{name}」可能未给出）"
+        if status == "error":
+            return False, info
+        # failed：确定后面板仍未关闭（物品加锁「请先解锁」等）→ 换下一件
+        locked.append(name)
+        log(f"{prefix}「{name}」点确定后面板未关闭（可能加了锁），"
+            f"换下一件提交", "WARN")
+        time.sleep(GIVE_CHOICE_LOCK_RETRY)
+        still = _choice_panel_still_open(win)
+        if still is None:
+            return False, f"已点确定但复核帧截取失败（「{name}」可能未给出）"
+        if not still:
+            log(f"{prefix}面板在等待后关闭（关闭延迟），按已给与「{name}」处理",
+                "SYS")
+            return True, f"已给与「{name}」（关闭延迟）"
+    if locked:
+        return False, (f"候选物品均未给出（可能加了锁，请先解锁）："
+                       f"{'、'.join(locked)}")
+    return False, (f"物品格未找到候选物品图标"
+                   f"（{len(candidates)} 个模板，未命中 {tried}）")
 
 
 # ---- 双选一面板：逐格悬停读提示框（等级类别给与，用户 2026-11-28）----
@@ -1395,15 +1453,24 @@ def pick_choice_by_grid(win, matchers, prefix="", catalog_possible=None):
     matchers 为 [(label, accept(name, level, lines)), ...]，调用方按雅誉
     偏好排序；lines 为提示框全部 OCR 行（类名别名需要，如「超级变身卡」
     的提示框描述行「稀有五行属性卡！」），两参旧写法仍兼容。accept 返回
-    True 表示该格物品满足该候选。catalog_possible（name → bool，可选）
-    为类名别名的名称级可能判定：已登记图标命中且名称明确不可能（「海蓝
-    石」对「超级变身卡」）的格子跳过悬停（用户 2026-11-30），名称仍可能
-    的（「五叶属性卡」）照常悬停复核。返回 (status, 描述)：
+    True 表示该格物品满足该候选。**最高优先候选（matchers[0]）一旦命中
+    立即选物，不再悬停剩余格**——更优候选不可能再出现，提前选物把常见
+    情形从「逐格扫满 ~2s/格」降到 1-2 格（2026-12-04 实机：12 级装备
+    已命中仍扫满 6 格，用户以为脚本不提交而手动停止）。**某件点确定后
+    面板不关闭（物品加锁「xxx加了锁，请先解锁」，2026-12-04 用户规则）
+    时标记该格失败、换下一件候选继续提交**（已读格按雅誉偏好续找，不够
+    再续扫未读格）；换件前复核面板仍在场，确定延迟关面板按已给与处理，
+    绝不在面板关闭后点击。catalog_possible（name → bool，可选）为类名
+    别名的名称级可能判定：已登记图标命中且名称明确不可能（「海蓝石」对
+    「超级变身卡」）的格子跳过悬停（用户 2026-11-30），名称仍可能的
+    （「五叶属性卡」）照常悬停复核。返回 (status, 描述)：
     - "given"：已选物并点确定、面板已关闭；
     - "empty"：物品格全部为空（两帧复核）——没有可交物品；
     - "no_match"：格子有物品但都不满足候选（读到名称/等级供排查）；
     - "read_failed"：格子有物品但悬停一次提示框都没读到（OCR/帧差异常，
       不代表没有可交物品，调用方不得据此去庭院打造）；
+    - "locked"：有候选但每次点确定后面板都未关闭（物品加锁等，已逐件
+      换格重试）——面板仍在，调用方下一轮重试或人工解锁，不得去打造；
     - "no_panel"/"error"：面板不在场/点击或复核失败（未给出物品）。
     不点确定前任何一步失败都不会给出物品（点已选中的物品不取消选择，
     重试安全）。
@@ -1429,72 +1496,112 @@ def pick_choice_by_grid(win, matchers, prefix="", catalog_possible=None):
             game_map.bgr_frame(img), possible=catalog_possible,
             region=GIVE_CHOICE_GRID_BAND,
             threshold=CHOICE_CATALOG_EXCLUDE_THRESHOLD))
-    reads = []
+    # 逐格扫描与选物合并：最高优先候选一旦读出即尝试提交；确定后面板
+    # 未关闭（物品加锁「xxx加了锁，请先解锁」，2026-12-04 用户规则）则
+    # 标记该格失败换下一件——已读格里按雅誉偏好继续找，找不到再续扫。
+    pending = []
     skipped = 0
     for pt in occupied:
         if skip_pts and _near_grid_point(pt, skip_pts):
             skipped += 1
             continue
-        name, level, lines = read_choice_cell(win, pt, prefix=prefix)
-        if name is None and level is None:
-            # 有物品的格必然有提示框：读不到按瞬时失败重试一次
-            name, level, lines = read_choice_cell(win, pt, prefix=prefix)
-        reads.append((pt, name, level, lines))
-        lv = f"【等级】{level}级" if level is not None else ""
-        log(f"{prefix}给与面板格 {pt}：{name or '(未读到提示框)'}{lv}", "INFO")
-        time.sleep(CANDIDATE_GAP)
+        pending.append(pt)
     if skipped:
         log(f"{prefix}双选一面板跳过 {skipped} 格已登记非目标物品（不悬停）",
             "INFO")
-    park_cursor(win)  # 提示框可能盖住确定按钮
+    reads = []
+    failed = set()       # 确定后面板未关闭的格（加锁等），不再尝试
+    locked = []          # 因加锁/未给出而换掉的物品名（失败描述用）
+    top = matchers[0] if matchers else None
+    idx = 0
+
+    def _choose():
+        """未失败格里按 matcher 偏好选下一个候选；没有 → None。"""
+        for label, accept in matchers or []:
+            for pt, name, level, lines in reads:
+                if pt in failed:
+                    continue
+                try:
+                    hit = _matcher_hit(accept, name, level, lines)
+                except Exception:  # noqa: BLE001 —— matcher 异常不中断选物
+                    hit = False
+                if hit:
+                    return (pt, name, label)
+        return None
+
     chosen = None
-    for label, accept in matchers or []:
-        for pt, name, level, lines in reads:
-            try:
-                hit = _matcher_hit(accept, name, level, lines)
-            except Exception:  # noqa: BLE001 —— 单个 matcher 异常不中断选物
-                hit = False
-            if hit:
-                chosen = (pt, name, label)
-                break
-        if chosen:
-            break
-    if chosen is None:
-        if not reads:
-            # 占用格全部按已登记图标排除：没有可交物品（模板已认出名称）
-            return "no_match", (f"物品格没有可交物品"
-                                f"（{skipped} 格已按登记图标排除）")
-        if not any(n is not None or lv is not None
-                   for _p, n, lv, _lines in reads):
-            return "read_failed", "物品格有物品但悬停未读到提示框"
-        got = "、".join(
-            f"{n or '?'}" + (f"({lv}级)" if lv is not None else "")
-            for _p, n, lv, _lines in reads)
-        return "no_match", f"物品格没有可交物品（读到 {got or '无'}）"
-    pt, name, label = chosen
-    human_click(win, pt[0], pt[1])
-    time.sleep(GIVE_CHOICE_SELECT_WAIT)
-    img2 = win.capture(force_activate=False)
-    if img2 is None or not cell_selected(img2, pt):
-        return "error", f"已点「{name}」但格子未出现选中红框（未点确定）"
-    btn = game_map.match_frame_np(
-        game_map.bgr_frame(img2), GIVE_CHOICE_CONFIRM_ICON,
-        region=GIVE_CHOICE_CONFIRM_BAND, fallback=False)
-    if btn is None:
-        return "error", f"已选「{name}」但未找到确定按钮（未点确定）"
-    human_click(win, btn[0], btn[1])
-    deadline = time.time() + GIVE_CHOICE_CONFIRM_TIMEOUT
-    while time.time() < deadline:
-        img3 = win.capture(force_activate=False)
-        if img3 is None:
-            time.sleep(GIVE_CHOICE_CONFIRM_POLL)
-            continue
-        if not give_choice_panel_open(img3):
+    while True:
+        # 读格直到有候选可试或全部读完。最高优先候选（matchers 按雅誉
+        # 偏好排序，首位即最优）一旦读出即停——剩余格不可能给出更好的
+        # 选择（2026-12-04 实机：12 级装备已命中仍逐格扫满 6 格 ~12s，
+        # 用户以为脚本不提交手动停止）；该件加锁未给出时继续续扫。
+        while idx < len(pending) and chosen is None:
+            pt = pending[idx]
+            idx += 1
+            name, level, lines = read_choice_cell(win, pt, prefix=prefix)
+            if name is None and level is None:
+                # 有物品的格必然有提示框：读不到按瞬时失败重试一次
+                name, level, lines = read_choice_cell(win, pt, prefix=prefix)
+            reads.append((pt, name, level, lines))
+            lv = f"【等级】{level}级" if level is not None else ""
+            log(f"{prefix}给与面板格 {pt}：{name or '(未读到提示框)'}{lv}",
+                "INFO")
+            if top is not None:
+                try:
+                    early = _matcher_hit(top[1], name, level, lines)
+                except Exception:  # noqa: BLE001 —— matcher 异常按未命中
+                    early = False
+                if early:
+                    chosen = (pt, name, top[0])
+                    log(f"{prefix}第 {len(reads)} 格已命中最高优先候选"
+                        f"「{top[0]}」，提前选物", "INFO")
+                    break
+            time.sleep(CANDIDATE_GAP)
+        if chosen is None:
+            chosen = _choose()
+        if chosen is None:
+            break  # 没有可试候选：已读格都不满足且没有剩余格
+        pt, name, label = chosen
+        chosen = None
+        park_cursor(win)  # 提示框可能盖住确定按钮
+        status, info = _attempt_choice_give(
+            win, pt, name,
+            lambda img, pt=pt, name=name: (
+                (True, "") if cell_selected(img, pt) else
+                (False, f"已点「{name}」但格子未出现选中红框（未点确定）")))
+        if status == "given":
             log(f"{prefix}已选择「{name}」（{label}）并点击确定，面板已关闭",
                 "SYS")
             return "given", f"已给与「{name}」（{label}）"
-        time.sleep(GIVE_CHOICE_CONFIRM_POLL)
-    return "error", f"已点确定但面板未关闭（物品「{name}」可能未给出）"
+        if status == "error":
+            return "error", info
+        # failed：确定后面板仍未关闭（物品加锁「请先解锁」等）→ 换一件
+        failed.add(pt)
+        locked.append(name)
+        log(f"{prefix}「{name}」点确定后面板未关闭（可能加了锁），"
+            f"换一件提交", "WARN")
+        time.sleep(GIVE_CHOICE_LOCK_RETRY)
+        still = _choice_panel_still_open(win)
+        if still is None:
+            return "error", f"已点确定但复核帧截取失败（「{name}」可能未给出）"
+        if not still:
+            log(f"{prefix}面板在等待后关闭（关闭延迟），按已给与「{name}」"
+                f"处理", "SYS")
+            return "given", f"已给与「{name}」（{label}，关闭延迟）"
+    if locked:
+        return "locked", (f"候选物品均已尝试但确定后面板未关闭（可能加了"
+                          f"锁，请先解锁）：{'、'.join(locked)}")
+    if not reads:
+        # 占用格全部按已登记图标排除：没有可交物品（模板已认出名称）
+        return "no_match", (f"物品格没有可交物品"
+                            f"（{skipped} 格已按登记图标排除）")
+    if not any(n is not None or lv is not None
+               for _p, n, lv, _lines in reads):
+        return "read_failed", "物品格有物品但悬停未读到提示框"
+    got = "、".join(
+        f"{n or '?'}" + (f"({lv}级)" if lv is not None else "")
+        for _p, n, lv, _lines in reads)
+    return "no_match", f"物品格没有可交物品（读到 {got or '无'}）"
 
 
 def close_choice_panel(win, prefix=""):

@@ -45,6 +45,7 @@ from . import updater  # 软件自动更新（清单/下载/覆盖升级）
 from . import update_config  # 更新渠道与节流常量
 from . import window_registry  # 多窗口注册表（选中行/角色短文案）
 from .diagnostics import DiagnosticsMixin, _game_window_clickable  # 诊断页验证工具（P3 拆分）
+from .self_check import SelfCheckMixin  # 系统页一键自检（2026-12-04）
 from .settings_api import SettingsApiMixin  # 设置保存表驱动方法（P3 拆分）
 from .message_api import MessageApiMixin  # 消息服务面板 API（P3 拆分）
 from .scheme_api import SchemeApiMixin  # 配置方案面板 API（P3 拆分）
@@ -208,8 +209,8 @@ class _ControlMessageHost:
     def shout(self, text=""):
         return self._cw._message_shout(text)
 
-class ControlWindow(DiagnosticsMixin, SettingsApiMixin, MessageApiMixin,
-                     SchemeApiMixin, FleetApiMixin, WebWindow):
+class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
+                     MessageApiMixin, SchemeApiMixin, FleetApiMixin, WebWindow):
     """应用主窗口：任务启动/停止、配置页面；日志展示在面板内日志抽屉。
 
     启停通过桥接调用 TaskManager（任务子进程管理），状态与日志由
@@ -234,6 +235,7 @@ class ControlWindow(DiagnosticsMixin, SettingsApiMixin, MessageApiMixin,
         self._visible = True  # 启动时直接可见
         self._real_close = threading.Event()  # 置位后 X/销毁真正放行（退出路径）
         self._verifying = False  # 修罗回程验证进行中标记（防连点）
+        self._self_check_running = False  # 系统页一键自检进行中标记（防连点）
         self._map_nav_running = False  # 诊断-地图导航线程进行中标记（中断按钮用）
         self._group_checking = False  # 组号设置页「检查当前队伍」进行中标记（防连点）
         self._scheme_dialog_busy = False  # 方案导入导出文件对话框在途标记（防连点）
@@ -383,6 +385,9 @@ class ControlWindow(DiagnosticsMixin, SettingsApiMixin, MessageApiMixin,
         self.expose(self.verify_team_kick_away)
         self.expose(self.verify_group_rejoin)
         self.expose(self.verify_capture_diag)
+        # 系统页环境自检（使用环境标题旁图标 → 弹窗结果；2026-12-04）
+        self.expose(self.run_self_check)
+        self.expose(self.copy_self_check_report)
         self.expose(self.verify_silent_click)
         self.expose(self.verify_silent_key)
         self.expose(self.verify_silent_paste)

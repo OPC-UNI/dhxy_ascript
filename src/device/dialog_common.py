@@ -1094,8 +1094,36 @@ def _dialog_box_crop(img):
     return arr[t:b, l:r].astype(np.int16)
 
 
+def _dialog_text_click_point(region_items):
+    """无选项剧情对话的点屏目标：最宽文字行中心（保证落在对话框内）。
+
+    2026-12-04 实机验证（名望净化水晶，龙宫）：行走中左键点**剧情对话
+    文字行**——对话推进/关闭，自动寻路继续（对话框消费了这次点击）；
+    同一时刻点**选项对话框的正文**（未被消费）会穿透到世界、寻路停止。
+    固定屏幕中间可能落在文字行间或对话框外，2026-11-11 的取消寻路
+    教训即此类穿透点击。最宽行（正文）中心保证点在渲染文字上；只读到
+    单行碎片（无法确认正文位置）时返回 None，不冒险点屏。
+    """
+    if not region_items or len(region_items) < 2:
+        return None
+    l, t, r, b = max(region_items, key=lambda it: it[1][2] - it[1][0])[1]
+    return ((l + r) // 2, (t + b) // 2)
+
+
+def _click_dialog_text(win, pt, prefix=""):
+    """左键点对话框文字行推进剧情（行走中点击会被对话框消费）。
+
+    更新「最近一次点屏」时间戳（五倍显形镜等组件据此判断剧情兜底
+    是否刚点过屏，防同一次对话重复点）。
+    """
+    global _last_center_click_at
+    _last_center_click_at = time.time()
+    human_click(win, int(pt[0]), int(pt[1]))
+    move_away(win)
+
+
 class StoryDialogDismisser:
-    """无绿字选项的标准对话框（NPC 剧情台词）点屏幕中间推进/关闭。
+    """无绿字选项的标准对话框（NPC 剧情台词）点屏推进/关闭。
 
     背景（2026-11-10 实测）：剧情台词框是标准对话框（模板分 0.9886），
     无绿字选项、不在任何跳过/选项表里 → 无人处理、常驻屏幕，follow
@@ -1120,12 +1148,17 @@ class StoryDialogDismisser:
        逐页推进，防连点）；**换页放行**：上一页点屏快照与当前帧对话
        文字区不同 = 新一页已渲染、上次点击已被对话框消费，跳过 2 轮
        确认直接点（2026-11-28，正常链兜底时每页省 ~1 轮）；
-    ⑦ 人物已站定（地图位置文字区域像素连续 STORY_MOVE_STATIC_POLLS
-       次不变）——寻路中点屏幕中间会取消自动寻路、人物停下不再走
-       （2026-11-11 用户实机教训）。刚点过任务追踪的
-       STORY_MOVE_TRACK_GRACE 秒内一律按寻路中处理（坐标显示有刷新
-       间隔，起步瞬间读不到变化）。背景动画导致像素差分误判「寻路中」
-       时由 WalkGuard 的坐标 OCR 复核兜底（2026-11-17 五庄观实机）。
+    ⑦ 点屏目标落在对话框文字行上（最宽行中心，见
+       _dialog_text_click_point）——2026-12-04 实机验证：行走中左键点
+       剧情对话文字行，对话被推进/关闭且自动寻路继续；点选项对话框
+       正文（未被对话框消费）会穿透到世界、寻路停止。固定屏幕中间
+       可能落在文字行间/对话框外（2026-11-11 取消寻路的教训即穿透
+       点击）。**行走中**：有文字行目标 → 照常推进（不再等待站定）；
+       目标无法确认（单行碎片/未读到正文）→ 不点屏，交站定后处理。
+       行走中不跑快速翻页（翻页复用首页坐标，页行数变化后点可能落空）。
+       刚点过任务追踪的 STORY_MOVE_TRACK_GRACE 秒内、背景动画误判
+       「寻路中」等情况只影响无目标时的等待（有目标照常推进）；无目标
+       时的站定判定由 WalkGuard 坐标复核兜底（2026-11-17 五庄观实机）。
     一个任务阶段一个实例（状态随实例重置，不跨任务泄漏）。
 
     img：调用方已截帧（PIL，可选）——寻路判定复用同一帧省一次截窗；
@@ -1169,7 +1202,7 @@ class StoryDialogDismisser:
         return self._walk.walking(win, img, quick_verify=quick_verify)
 
     def try_dismiss(self, win, items, img_np, prefix="", img=None):
-        """满足全部守卫时点屏幕中间一次，返回是否已点击。"""
+        """满足全部守卫时点对话框文字行一次，返回是否已点击。"""
         import numpy as np
         if self.allow_dismiss is not None and not self.allow_dismiss():
             self._reset_dialog()
@@ -1207,11 +1240,15 @@ class StoryDialogDismisser:
         if now - self.last_click_at \
                 < (STORY_FAST_INTERVAL if page_changed else 1.0):
             return False
-        if self._walking(win, img):
+        click_pt = _dialog_text_click_point(region_items)
+        walking = self._walking(win, img)
+        if walking is True and click_pt is None:
+            # 行走中且无法确认正文位置：不点屏——穿透点击会取消自动
+            # 寻路（2026-11-11 教训）；站定后照常点
             if now - self._move_log_at >= STORY_MOVE_LOG_INTERVAL:
                 self._move_log_at = now
-                log(f"[{prefix}] 人物寻路中，暂不点屏推进剧情对话（防打断寻路）",
-                    "INFO")
+                log(f"[{prefix}] 人物寻路中且无对话框文字区可点，"
+                    f"暂不推进剧情对话", "INFO")
             return False
         self.last_click_at = now
         self.streak = 0
@@ -1219,12 +1256,22 @@ class StoryDialogDismisser:
             crop = _dialog_box_crop(img)
         self._click_crop = crop
         txt = region_items[0][0][:20]
-        log(f"[{prefix}] 检测到无选项剧情对话「{txt}」，点击屏幕中间推进", "SYS")
-        _click_screen_center(win, times=1, prefix=prefix)
+        if click_pt is not None:
+            # 点对话框文字行：行走中也被对话框消费，不取消自动寻路
+            # （2026-12-04 实机：剧情页点击后人物继续走）
+            log(f"[{prefix}] 检测到无选项剧情对话「{txt}」，点击对话框推进", "SYS")
+            _click_dialog_text(win, click_pt, prefix=prefix)
+        else:
+            log(f"[{prefix}] 检测到无选项剧情对话「{txt}」，点击屏幕中间推进", "SYS")
+            _click_screen_center(win, times=1, prefix=prefix)
         # 快速翻页（2026-11-27）：首次点屏后接管多页剧情——换页即点，
-        # 出现绿字选项/对话框关闭/页面不再变化即停（像素判据零 OCR）
+        # 出现绿字选项/对话框关闭/页面不再变化即停（像素判据零 OCR）。
+        # 行走中不跑：翻页复用首页点坐标，各页文字行数不同，点可能落到
+        # 行间/框外（穿透点屏取消寻路）；交回正常轮询链逐页 OCR 后按
+        # 各自文字行中心点。站定路径保持原快速翻页。
         try:
-            self._fast_advance(win, prefix=prefix, img=img)
+            if walking is False:
+                self._fast_advance(win, prefix=prefix, img=img)
         except Exception as e:  # 快速翻页异常不影响正常轮询路径
             log(f"[{prefix}] 剧情对话快速翻页异常: {e}", "WARN")
         return True

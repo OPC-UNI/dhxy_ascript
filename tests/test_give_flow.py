@@ -831,7 +831,10 @@ def test_choice_occupied_cells_detects_items():
     assert give_flow.choice_occupied_cells(Image.fromarray(arr)) == [(x, y)]
 
 
-def _patch_grid_pick(monkeypatch, occupied, reads, status_open):
+CONFIRM_PT = (700, 470)
+
+
+def _patch_grid_pick(monkeypatch, occupied, reads, status_open, unlocked=None):
     import numpy as np
     from PIL import Image
 
@@ -840,6 +843,7 @@ def _patch_grid_pick(monkeypatch, occupied, reads, status_open):
             return Image.fromarray(np.zeros((831, 1378, 3), np.uint8))
 
     clicks = []
+    selected = {"pt": None}
     monkeypatch.setattr(give_flow, "park_cursor", lambda win: None)
     monkeypatch.setattr(give_flow, "give_choice_panel_open",
                         lambda img: status_open["open"])
@@ -851,14 +855,29 @@ def _patch_grid_pick(monkeypatch, occupied, reads, status_open):
     monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
     monkeypatch.setattr(give_flow.game_map, "bgr_frame", lambda img: img)
     monkeypatch.setattr(give_flow.game_map, "match_frame_np",
-                        lambda *a, **k: (700, 470))
+                        lambda *a, **k: CONFIRM_PT)
 
     def _click(win, x, y):
         clicks.append((x, y))
-        status_open["open"] = False  # 点确定后面板关闭
+        if (x, y) == CONFIRM_PT:
+            # unlocked=None：任意件点确定都成功（旧测试口径）；
+            # unlocked=pt：只有该件未加锁，点确定后面板才关闭
+            if unlocked is None or selected["pt"] == unlocked:
+                status_open["open"] = False
+        else:
+            selected["pt"] = (x, y)   # 点物品格 = 选中该件
 
     monkeypatch.setattr(give_flow, "human_click", _click)
     return _Win(), clicks
+
+
+def _freeze_give_clock(monkeypatch):
+    """确定超时轮询用假时钟：sleep 推进时间，避免空转 3s。"""
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(give_flow.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(
+        give_flow.time, "sleep",
+        lambda s: clock.__setitem__("t", clock["t"] + float(s)))
 
 
 def test_pick_choice_by_grid_picks_level_in_range(monkeypatch):
@@ -873,6 +892,152 @@ def test_pick_choice_by_grid_picks_level_in_range(monkeypatch):
                and 11 <= lv <= 14)])
     assert status == "given" and "天魔爪" in info
     assert clicks == [(600, 320), (700, 470)]
+
+
+def test_pick_choice_by_grid_stops_scan_on_top_priority_hit(monkeypatch):
+    """最高优先候选命中即选物，不再悬停剩余格（2026-12-04 实机：12 级装备
+    已命中仍逐格扫满 6 格，用户以为脚本不提交而手动停止）。"""
+    cells = [(563, 515), (614, 515), (665, 515)]
+    reads = {cells[0]: ("修罗战靴", 12, ["修罗战靴", "【等级】十二级"]),
+             cells[1]: ("寒玉手", 11, ["寒玉手", "【等级】十一级"]),
+             cells[2]: ("灵犀角", None, ["灵犀角", "抗混乱 +9.0%"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state)
+    seen = []
+    monkeypatch.setattr(
+        give_flow, "read_choice_cell",
+        lambda win, pt, prefix="": seen.append(pt) or reads[pt])
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("11~14级装备(30雅誉)", lambda n, lv: lv is not None
+               and 11 <= lv <= 14),
+              ("9-12属性的炼妖石(2雅誉)", lambda n, lv, lines=None: True)])
+    assert status == "given" and "修罗战靴" in info
+    assert seen == [cells[0]]                 # 命中后剩余格不再悬停
+    assert clicks == [cells[0], (700, 470)]
+
+
+def test_pick_choice_by_grid_scans_on_after_lower_priority_hit(monkeypatch):
+    """低雅誉候选命中不提前停：继续扫描，更高优先候选出现时选高者。"""
+    cells = [(563, 515), (614, 515)]
+    reads = {cells[0]: ("灵犀角", None, ["灵犀角", "抗混乱 +9.0%"]),
+             cells[1]: ("修罗战靴", 12, ["修罗战靴", "【等级】十二级"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state)
+    seen = []
+    monkeypatch.setattr(
+        give_flow, "read_choice_cell",
+        lambda win, pt, prefix="": seen.append(pt) or reads[pt])
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("11~14级装备(30雅誉)", lambda n, lv: lv is not None
+               and 11 <= lv <= 14),
+              ("9-12属性的炼妖石(2雅誉)",
+               lambda n, lv, lines=None: any("抗混乱" in t
+                                             for t in lines or ()))])
+    assert status == "given" and "修罗战靴" in info
+    assert seen == [cells[0], cells[1]]       # 低优先命中不提前停
+    assert clicks == [cells[1], (700, 470)]
+
+
+def test_pick_choice_by_grid_switches_on_locked_item(monkeypatch):
+    """首格物品加锁（点确定后面板不关闭）→ 换下一件匹配格提交。
+
+    2026-12-04 用户规则：二选一的物品可能被加锁，确定后提示「xxx加了锁，
+    请先解锁」面板不关；换一个提交。
+    """
+    cells = [(563, 515), (614, 515)]
+    reads = {cells[0]: ("修罗战靴", 12, ["修罗战靴", "【等级】十二级"]),
+             cells[1]: ("寒玉手", 11, ["寒玉手", "【等级】十一级"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state,
+                                   unlocked=cells[1])
+    _freeze_give_clock(monkeypatch)
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("11~14级装备(30雅誉)", lambda n, lv: lv is not None
+               and 11 <= lv <= 14)])
+    assert status == "given" and "寒玉手" in info
+    # 第 1 格确定后不关面板 → 换第 2 格 → 确定 → 面板关闭
+    assert clicks == [cells[0], CONFIRM_PT, cells[1], CONFIRM_PT]
+
+
+def test_pick_choice_by_grid_all_locked_returns_locked(monkeypatch):
+    """所有候选都加锁 → locked（面板仍在，不得当缺物去打造）。"""
+    cells = [(563, 515), (614, 515)]
+    reads = {cells[0]: ("修罗战靴", 12, ["修罗战靴", "【等级】十二级"]),
+             cells[1]: ("寒玉手", 11, ["寒玉手", "【等级】十一级"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state,
+                                   unlocked=(-1, -1))
+    _freeze_give_clock(monkeypatch)
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("11~14级装备(30雅誉)", lambda n, lv: lv is not None
+               and 11 <= lv <= 14)])
+    assert status == "locked" and "加了锁" in info
+    assert state["open"] is True
+    assert clicks == [cells[0], CONFIRM_PT, cells[1], CONFIRM_PT]
+
+
+def test_pick_choice_by_grid_late_close_counts_as_given(monkeypatch):
+    """确定后面板延迟关闭：换件前复核发现已关 → 按已给与处理，不再点击。"""
+    cells = [(563, 515), (614, 515)]
+    reads = {cells[0]: ("修罗战靴", 12, ["修罗战靴", "【等级】十二级"]),
+             cells[1]: ("寒玉手", 11, ["寒玉手", "【等级】十一级"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state)
+    _freeze_give_clock(monkeypatch)
+    monkeypatch.setattr(give_flow, "_attempt_choice_give",
+                        lambda *a, **k: ("failed", "已点确定但面板未关闭"))
+    monkeypatch.setattr(give_flow, "_choice_panel_still_open",
+                        lambda win: False)
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("11~14级装备(30雅誉)", lambda n, lv: lv is not None
+               and 11 <= lv <= 14)])
+    assert status == "given" and "关闭延迟" in info
+    assert clicks == []          # 面板已关：不再点下一件（会点进世界）
+
+
+def test_pick_choice_and_give_switches_on_locked(monkeypatch):
+    """图标路径：首件点确定后面板不关（加锁）→ 换下一件提交。"""
+    class _Win:
+        def capture(self, force_activate=False):
+            return object()
+
+    icon1, icon2 = "item_a.png", "item_b.png"
+    pt1, pt2 = (613, 516), (664, 516)
+    state = {"open": True}
+    selected = {"pt": None}
+    clicks = []
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(give_flow.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(
+        give_flow.time, "sleep",
+        lambda s: clock.__setitem__("t", clock["t"] + float(s)))
+    monkeypatch.setattr(give_flow.game_map, "bgr_frame", lambda img: img)
+
+    def _click(win, x, y):
+        clicks.append((x, y))
+        if (x, y) == CONFIRM_PT:
+            if selected["pt"] == pt2:
+                state["open"] = False
+        else:
+            selected["pt"] = (x, y)
+
+    monkeypatch.setattr(give_flow, "human_click", _click)
+    monkeypatch.setattr(give_flow, "give_choice_panel_open",
+                        lambda img: state["open"])
+    monkeypatch.setattr(give_flow.game_map, "match_frame_multi",
+                        lambda bgr, icons, threshold, regions:
+                        {icon1: pt1, icon2: pt2})
+
+    def _match(bgr, icon, threshold=0.8, region=None, fallback=True):
+        if region == give_flow.GIVE_CHOICE_CONFIRM_BAND:
+            return CONFIRM_PT
+        return (692, 337)        # 待给予框命中
+
+    monkeypatch.setattr(give_flow.game_map, "match_frame_np", _match)
+    ok, info = give_flow.pick_choice_and_give(
+        _Win(), [(icon1, "千年魂石"), (icon2, "天书残卷")])
+    assert ok and "天书残卷" in info
+    assert clicks == [pt1, CONFIRM_PT, pt2, CONFIRM_PT]
 
 
 def test_pick_choice_by_grid_empty_and_no_match(monkeypatch):

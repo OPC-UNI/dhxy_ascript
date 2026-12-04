@@ -87,3 +87,65 @@ def test_panel_present_missing_task_completes_when_tolerated(monkeypatch):
     # 面板在场但任务不在（任务真的结束/面板显示其它任务）：按常规判定
     assert spy["confirm"] == 1
     assert not ok and "从未出现在追踪面板" in info
+
+
+def test_empty_signature_still_processes_dialogs(monkeypatch):
+    """签名恒空时内置对话链照常处理（2026-12-04 300环千古一题实机）。
+
+    追踪面板两行绿字被 OCR 检测框合并误读（「天灯老人正到处找饱学
+    之士」+「回答他的千古谜题，前往一试」读成乱码），_track_sig_key
+    返回空串。旧实现内层轮询 `if not sig2: continue` 连内置对话链
+    一起跳过：天灯老人开场白无人点屏推进，人物站定 15s+ 不动直到
+    跟踪超时。extras 未处理的帧须补跑 _handle_dialogs。
+    """
+    _prep(monkeypatch, panel_present=True)
+    monkeypatch.setattr(fw, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(fw.tab_group, "on_leader_screen", lambda win: True)
+    monkeypatch.setattr(fw.game_map, "ocr_region",
+                        lambda img, region:
+                        ([], np.zeros((831, 1378, 3), np.uint8)))
+    task = {"title": "千古一题[江湖历练任务]",
+            "lines": [("回他的干古，的学之", [9, 238, 235, 301], 0.69)],
+            "text": "回他的干古，的学之"}
+    monkeypatch.setattr(fw.task_tracker, "group_tasks",
+                        lambda items, xmax: items)
+    monkeypatch.setattr(fw.task_tracker, "find_task",
+                        lambda tasks, title: task)
+
+    class _Gate:
+        def __init__(self, *a, **k):
+            pass
+
+        def ocr(self, img, **kwargs):
+            return []
+
+        def paste_track(self, img, img_np):
+            pass
+
+    monkeypatch.setattr(fw.task_tracker, "TrackGate", _Gate)
+    monkeypatch.setattr(fw.task_tracker, "track_task",
+                        lambda *a, **k: (True, "已点击"))
+    monkeypatch.setattr(fw, "_maybe_sheyaoxiang", lambda win: None)
+
+    calls = {"n": 0}
+
+    def _sig_key(items, img_np):
+        # 首轮（点击前）可读，点击后恒空：模拟走近 NPC 后追踪行 OCR 恶化
+        calls["n"] += 1
+        return "千古一题|天灯老人" if calls["n"] == 1 else ""
+
+    dialogs = {"n": 0}
+
+    def _dialogs_spy(*_a, **_k):
+        dialogs["n"] += 1
+        return False
+
+    monkeypatch.setattr(fw, "_handle_dialogs", _dialogs_spy)
+    ok, info = fw.follow_task(
+        _Win(), "江湖历练任务", timeout=1.0, prefix="测试",
+        signature_key=_sig_key, dialog_option_map={},
+        dialog_option_index_map={}, known_green_options=(), skip_texts={},
+        story_dialog_dismiss=False, dialog_tpl_gate=False)
+    # 内层轮询持续空签名：内置对话链每轮照常被调用
+    assert not ok and "第 1 轮跟踪后任务信息无变化" in info
+    assert dialogs["n"] >= 1

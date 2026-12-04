@@ -1955,6 +1955,34 @@ def test_seal_dialog_not_advanced_while_walking(monkeypatch):
     mingwang._reset_seal_state()
 
 
+def test_seal_dialog_walking_clicks_dialog_text(monkeypatch):
+    """行走中有文字行目标：点对话框文字行推进，不取消自动寻路。
+
+    2026-12-04 实机（名望净化水晶）：行走中左键点剧情对话文字行 →
+    对话推进/关闭且坐标连续变化；固定屏幕中间可能落在行间/框外，
+    穿透点击会取消寻路（2026-11-17 教训）。故有目标时不再等站定。
+    """
+    mingwang._reset_seal_state()
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    monkeypatch.setattr(mingwang, "_seal_frame",
+                        lambda w, items: (frame, frame))
+    monkeypatch.setattr(mingwang, "dialog_frame_score", lambda bgr: 0.99)
+    monkeypatch.setattr(mingwang._seal_walk_guard, "walking",
+                        lambda *a, **k: True)
+    clicked = []
+    monkeypatch.setattr(mingwang, "_click_dialog_text",
+                        lambda w, pt, prefix="": clicked.append(tuple(pt)))
+    monkeypatch.setattr(mingwang, "_click_screen_center",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("有文字目标应点对话框")))
+    items = [("这该怎么办呢，好担心", [500, 300, 800, 330], 0.95),
+             ("那老龙王还坚持水晶丛林安然无恙", [500, 332, 940, 360], 0.96)]
+    for _ in range(4):
+        mingwang._seal_dialog_blocking(object(), items, frame)
+    assert clicked == [(720, 346)]  # 最宽行中心
+    mingwang._reset_seal_state()
+
+
 def test_seal_dialog_advances_after_walk_false_positive(monkeypatch):
     """五庄观位置标签条背后动画致像素误判「寻路中」：坐标 OCR 复核放行。
 

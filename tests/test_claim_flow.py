@@ -259,6 +259,21 @@ def test_follow_to_done_passes_config(monkeypatch):
     assert kwargs["first_items"] is not None
 
 
+def test_follow_to_done_passes_walk_track_skip(monkeypatch):
+    """walk_track_skip 透传 follow_task：修罗/五倍传 True，默认关。"""
+    calls = []
+    monkeypatch.setattr(
+        claim_flow, "follow_task",
+        lambda win, title, **kw: calls.append(kw) or (True, "done"))
+    kwargs = dict(title="任务", extra_dialog_handler="handler",
+                  fallback_keywords=())
+    claim_flow.follow_to_done(object(), prefix="修罗",
+                              walk_track_skip=True, **kwargs)
+    claim_flow.follow_to_done(object(), prefix="种族比武", **kwargs)
+    assert calls[0]["walk_track_skip"] is True
+    assert calls[1]["walk_track_skip"] is False
+
+
 def test_follow_to_done_omits_unset_options(monkeypatch):
     calls = []
     monkeypatch.setattr(

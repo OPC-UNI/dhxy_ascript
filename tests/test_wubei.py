@@ -1824,6 +1824,7 @@ def test_follow_to_done_wires_battle_end_handler(monkeypatch):
     ok, _info = wubei._follow_to_done(_FakeWin())
     assert ok is True
     assert captured["battle_end_handler"] is wubei._on_battle_end
+    assert captured["walk_track_skip"] is True  # 行走期跳过周期面板 OCR
     assert wubei._fight_via_kanda is False
     assert wubei._battle_failed_reason is None
 

@@ -166,6 +166,8 @@ from ..core import debug_overlay  # 调试信息悬浮层（任务阶段更新�
 from ..core.settings import load_task_counts  # 任务次数上限（通用设置）
 from ..device.dialog_common import (_click_green_option_once,  # 绿色选项点击（共享实现）
                             _click_screen_center,      # 点击屏幕中间推进对话
+                            _click_dialog_text,        # 点对话框文字行推进（行走中安全）
+                            _dialog_text_click_point,  # 剧情对话文字行点击目标
                             _dialog_text_present,      # 对话框文案模糊匹配
                             _fuzzy_contains,           # 任务标题模糊匹配
                             clear_blocking_dialog,     # 对话框门控 + 点屏幕中间关闭
@@ -2644,15 +2646,17 @@ def _use_chuanyinshi(win):
 
 
 def _seal_maybe_advance_dialog(win, items, img_np):
-    """到达/切换链接时对话框无绿字选项 → 限次点屏幕中间推进。
+    """到达/切换链接时对话框无绿字选项 → 限次点对话框文字行推进。
 
     背景（2026-11-10 实机）：到达封印点后屏幕中间出现无选项对话，
     story 兜底因「已知对话表」抑制不点、用符等待被阻塞 65s，须人工
     点屏才继续。有绿字选项时不动（交给选项表）；连续 4 轮询（~2s）
     无绿字才点一次，多屏对话逐页推进（点击后计数清零）。
-    **点屏前须确认人物站定**（MoveWatch 位置文字区像素比对，同剧情
-    点屏的寻路保护）：寻路中点屏幕中间会取消自动寻路、人物停在半路
-    （2026-11-17 实机），到达判定随之误判。
+    点屏目标为对话框最宽文字行中心（_dialog_text_click_point）：
+    2026-12-04 实机验证行走中左键点剧情对话文字行，对话推进且自动
+    寻路继续（对话框消费点击）；固定屏幕中间可能落在文字行间/框外，
+    穿透点击会取消寻路（2026-11-17 实机）。**行走中**：有文字行目标
+    即照常推进；目标无法确认（单行碎片）时保持旧行为，站定后再点。
     返回 (是否无绿字选项剧情对话, 是否本帧点屏推进)。
     """
     global _seal_dlg_streak, _seal_dlg_click_at, _seal_move_log_at
@@ -2670,18 +2674,24 @@ def _seal_maybe_advance_dialog(win, items, img_np):
     if _seal_dlg_streak < SEAL_DIALOG_ADVANCE_POLLS \
             or now - _seal_dlg_click_at < SEAL_DIALOG_ADVANCE_INTERVAL:
         return True, False
-    rgb, _bgr = _seal_frame(win, items)
-    if rgb is not None and _seal_walk_guard.walking(win, img=rgb) is True:
-        # 寻路中：点屏会取消自动寻路，等人物站定后再推进
-        if now - _seal_move_log_at >= SEAL_MOVE_LOG_INTERVAL:
-            _seal_move_log_at = now
-            log("[名望] 五庄封印：人物寻路中，暂不点屏推进剧情对话",
-                "INFO")
-        return True, False
+    click_pt = _dialog_text_click_point(region_items)
+    if click_pt is None:
+        # 无法确认文字行位置：旧保护——寻路中不点（穿透点击取消寻路）
+        rgb, _bgr = _seal_frame(win, items)
+        if rgb is not None and _seal_walk_guard.walking(win, img=rgb) is True:
+            if now - _seal_move_log_at >= SEAL_MOVE_LOG_INTERVAL:
+                _seal_move_log_at = now
+                log("[名望] 五庄封印：人物寻路中且无对话框文字区可点，"
+                    "暂不推进剧情对话", "INFO")
+            return True, False
     _seal_dlg_streak = 0
     _seal_dlg_click_at = now
-    log("[名望] 五庄封印：对话无绿字选项，点击屏幕中间推进", "SYS")
-    _click_screen_center(win, times=1, prefix="名望")
+    if click_pt is not None:
+        log("[名望] 五庄封印：对话无绿字选项，点击对话框推进", "SYS")
+        _click_dialog_text(win, click_pt, prefix="名望")
+    else:
+        log("[名望] 五庄封印：对话无绿字选项，点击屏幕中间推进", "SYS")
+        _click_screen_center(win, times=1, prefix="名望")
     return True, True
 
 

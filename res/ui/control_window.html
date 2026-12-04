@@ -903,6 +903,40 @@
         .verify-row { display: flex; align-items: center; gap: 8px; }
         .verify-row .btn { min-width: 0; flex-shrink: 0; }
         .verify-result { color: var(--text); font-size: 12px; font-family: "微软雅黑"; flex: 1; min-width: 0; word-break: break-all; }
+        /* ---- 系统页环境自检：标题图标 + 结果弹窗（2026-12-04，不占页面高度） ---- */
+        .group-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .title-icon-btn {
+            display: flex; align-items: center; justify-content: center;
+            width: 22px; height: 22px; padding: 0; flex-shrink: 0;
+            background: transparent; border: 0; border-radius: 4px;
+            color: var(--text-dim); cursor: pointer;
+        }
+        .title-icon-btn:hover { color: var(--accent); background: var(--panel2); }
+        .title-icon-btn svg { width: 15px; height: 15px; display: block; }
+        .self-check-modal {
+            position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 80;
+            display: flex; align-items: center; justify-content: center;
+            background: rgba(0, 0, 0, 0.38); padding: 18px;
+        }
+        .self-check-dialog {
+            width: 100%; max-width: 640px; max-height: 78vh;
+            display: flex; flex-direction: column; gap: 10px;
+            background: var(--panel); border: 1px solid var(--border);
+            border-radius: 12px; padding: 14px 16px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+        }
+        .self-check-dialog-head { display: flex; align-items: center; justify-content: space-between; }
+        .self-check-status { font-size: 12px; font-family: "微软雅黑"; color: var(--text-dim); line-height: 1.5; }
+        .self-check-items { display: flex; flex-direction: column; gap: 2px; margin-top: 2px;
+            overflow-y: auto; min-height: 0; }
+        .self-check-item { display: flex; gap: 8px; align-items: baseline; font-size: 12px;
+            font-family: "微软雅黑"; padding: 3px 0; border-top: 1px dashed var(--border); }
+        .self-check-item:first-child { border-top: none; }
+        .self-check-lv { flex: 0 0 42px; font-weight: 600; }
+        .self-check-name { flex: 0 0 120px; color: var(--text-dim); }
+        .self-check-detail { flex: 1; min-width: 0; word-break: break-all; line-height: 1.45; }
+        .self-check-fix { color: var(--text-dim); }
+        .self-check-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
         /* ---- 成就页：四 KPI + 7 日趋势折线 + 任务模式明细（docs/task-stats-design.md） ---- */
         .stat-kpis { display: flex; gap: 8px; flex-shrink: 0; }
         .stat-card {
@@ -1295,6 +1329,25 @@
             </div>
         </section>
         <div id="license-toast" role="status" aria-live="polite"></div>
+        <!-- 环境自检：系统页「使用环境」标题旁图标触发，结果用弹窗展示（不占页面高度） -->
+        <div class="self-check-modal" id="self-check-modal" style="display:none" onclick="selfCheckBackdropClick(event)">
+            <div class="self-check-dialog" role="dialog" aria-modal="true" aria-labelledby="self-check-title">
+                <div class="self-check-dialog-head">
+                    <div class="group-title" id="self-check-title">环境自检</div>
+                    <button class="title-icon-btn" onclick="closeSelfCheck()" title="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                             stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                    </button>
+                </div>
+                <div class="self-check-status" id="self-check-status">正在自检…（约 5~10 秒）</div>
+                <div class="self-check-items" id="self-check-items" style="display:none"></div>
+                <div class="self-check-dialog-foot">
+                    <button class="btn-sm" id="btn-self-check-copy" onclick="copySelfCheckReport()" style="display:none">复制报告</button>
+                    <button class="btn-sm" id="btn-self-check-rerun" onclick="runSelfCheck()" style="display:none">重新自检</button>
+                    <button class="btn" onclick="closeSelfCheck()">关闭</button>
+                </div>
+            </div>
+        </div>
         <!-- ============ 运行看板（当前窗口视角，2026-11-22 v2） ============ -->
         <div class="page active" id="page-dash">
             <!-- 当前窗口状态卡：只讲选中窗口的事（无跨窗口合计） -->
@@ -2083,7 +2136,7 @@
             <div class="page-scope"><span class="scope-tag">全局</span>软件级设置 · 不随窗口 Tab 切换</div>
             <div class="banner warn" id="license-banner" style="display:none">授权即将到期</div>
             <div class="group-box">
-                <div class="group-title">使用环境</div>
+                <div class="group-title group-title-row">使用环境<button id="btn-self-check" class="title-icon-btn" onclick="openSelfCheck()" title="环境自检（约 5~10 秒）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.5-4.1-1.2-7-5.1-7-9.5V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></button></div>
                 <div class="group-row">
                     <span class="group-label">适配主题</span>
                     <span class="group-sub" id="env-theme">水墨</span>
@@ -8536,6 +8589,122 @@
         captureDiagVerifyResultEl.style.color = ok ? 'var(--accent)' : 'var(--danger-text)';
         captureDiagVerifyResultEl.innerText = (ok ? '✔ ' : '✘ ') + info;
     };
+
+    // ---- 系统页环境自检（使用环境标题旁图标 → 弹窗结果；2026-12-04）----
+    // Python 侧：run_self_check / copy_self_check_report。结果经
+    // window.onSelfCheckResult 回推；弹窗不占系统页高度（升级率考虑）。
+    var selfCheckRunning = false;
+    var SELF_CHECK_COLORS = {pass: 'var(--accent)', warn: '#C9A227', fail: 'var(--danger-text)'};
+    function selfCheckEscape(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+        });
+    }
+    function setSelfCheckStatus(text, color) {
+        const el = document.getElementById('self-check-status');
+        if (!el) return;
+        el.style.color = color || 'var(--text-dim)';
+        el.innerText = text;
+    }
+    function renderSelfCheckState(state) {
+        const itemsEl = document.getElementById('self-check-items');
+        const copyBtn = document.getElementById('btn-self-check-copy');
+        const rerunBtn = document.getElementById('btn-self-check-rerun');
+        if (!itemsEl) return;
+        if (!state || state.status === 'empty' || !state.verdict) {
+            setSelfCheckStatus('尚未自检');
+            itemsEl.style.display = 'none';
+            if (copyBtn) copyBtn.style.display = 'none';
+            if (rerunBtn) rerunBtn.style.display = 'none';
+            return;
+        }
+        const label = state.verdict === 'pass' ? '通过'
+            : state.verdict === 'warn' ? '有风险' : '失败';
+        setSelfCheckStatus('结论：' + label + ' · ' + (state.time || ''),
+            SELF_CHECK_COLORS[state.verdict] || 'var(--text)');
+        const order = {fail: 0, warn: 1, pass: 2, info: 3, skip: 4};
+        const items = (state.items || []).slice().sort(function (a, b) {
+            const oa = order[a.level] !== undefined ? order[a.level] : 9;
+            const ob = order[b.level] !== undefined ? order[b.level] : 9;
+            return oa - ob;
+        });
+        itemsEl.innerHTML = items.map(function (it) {
+            const lv = String(it.level || '').toUpperCase();
+            const color = SELF_CHECK_COLORS[it.level] || 'var(--text-dim)';
+            const fix = it.fix
+                ? '<span class="self-check-fix">｜' + selfCheckEscape(it.fix) + '</span>' : '';
+            return '<div class="self-check-item">'
+                + '<span class="self-check-lv" style="color:' + color + '">' + lv + '</span>'
+                + '<span class="self-check-name">' + selfCheckEscape(it.group || '')
+                + ' / ' + selfCheckEscape(it.name || '') + '</span>'
+                + '<span class="self-check-detail">' + selfCheckEscape(it.detail || '')
+                + fix + '</span>'
+                + '</div>';
+        }).join('');
+        itemsEl.style.display = items.length ? '' : 'none';
+        if (copyBtn) copyBtn.style.display = '';
+        if (rerunBtn) rerunBtn.style.display = '';
+    }
+    function openSelfCheck() {
+        const modal = document.getElementById('self-check-modal');
+        if (!modal) return;
+        modal.style.display = 'flex';
+        if (selfCheckRunning) {
+            setSelfCheckStatus('正在自检…（约 5~10 秒）', 'var(--text)');
+            return;
+        }
+        runSelfCheck();
+    }
+    function closeSelfCheck() {
+        const modal = document.getElementById('self-check-modal');
+        if (modal) modal.style.display = 'none';
+    }
+    function selfCheckBackdropClick(e) {
+        if (e && e.target && e.target.id === 'self-check-modal') closeSelfCheck();
+    }
+    async function runSelfCheck() {
+        if (selfCheckRunning) return;
+        selfCheckRunning = true;
+        const itemsEl = document.getElementById('self-check-items');
+        const copyBtn = document.getElementById('btn-self-check-copy');
+        const rerunBtn = document.getElementById('btn-self-check-rerun');
+        setSelfCheckStatus('正在自检…（约 5~10 秒）', 'var(--text)');
+        if (itemsEl) itemsEl.style.display = 'none';
+        if (copyBtn) copyBtn.style.display = 'none';
+        if (rerunBtn) rerunBtn.style.display = 'none';
+        try {
+            const r = await callPython('run_self_check');
+            if (!r || r.status !== 'success') {
+                setSelfCheckStatus((r && r.msg) || '自检请求失败', 'var(--danger-text)');
+                selfCheckRunning = false;
+            }
+            // 成功：等待 Python 侧 onSelfCheckResult 回推最终结果
+        } catch (e) {
+            setSelfCheckStatus('自检请求异常', 'var(--danger-text)');
+            selfCheckRunning = false;
+        }
+    }
+    window.onSelfCheckResult = function (state) {
+        selfCheckRunning = false;
+        renderSelfCheckState(state);
+    };
+    async function copySelfCheckReport() {
+        const btn = document.getElementById('btn-self-check-copy');
+        try {
+            const r = await callPython('copy_self_check_report');
+            if (!r || r.status !== 'success') {
+                alert((r && r.msg) || '复制失败');
+                return;
+            }
+            if (btn) {
+                const old = btn.innerText;
+                btn.innerText = '已复制';
+                setTimeout(function () { btn.innerText = old; }, 1500);
+            }
+        } catch (e) {
+            alert('复制失败');
+        }
+    }
 
     async function verifySilentClick(button) {
         if (verifying) return;

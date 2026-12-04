@@ -3916,7 +3916,10 @@ def _follow_to_done(win, first_items=None):
         pre_click_handler=_handle_pre_click,
         post_track_handler=_maybe_tab_bars_pass,
         task_gone_polls=_hpg_gone_polls, battle_extras_tpl_gate=True,
-        battle_end_handler=_on_battle_end)
+        battle_end_handler=_on_battle_end,
+        # 行走期跳过周期面板 OCR（黄袍怪多杀的战斗结束沿由 extras
+        # 状态机维护，行走期签名不变；5s 安全帧 + 站定强制刷新）
+        walk_track_skip=True)
 
 
 def _maybe_tab_bars_pass(win):

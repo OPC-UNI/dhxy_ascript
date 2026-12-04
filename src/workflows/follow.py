@@ -997,11 +997,16 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # 标题在但链接行未检出（signature_key 返回空串，如五环链接行
             # 被区域 OCR 漏读/拆碎的过渡帧）：不点击也不作变化信号；对话
             # 处理照常（等待期间可能弹出任务对话，不处理会卡到超时）。
+            # 内置对话链也须跑，不能只跑 extras：无选项剧情对话只有
+            # 内置链（剧情点屏兜底）会推进（同内层轮询空签名分支）。
             # 连续空签名逐步退避至 1.5s：外循环每轮全区域 OCR（约 1.2s），
             # 不退避会以 2Hz 空烧 CPU
             empty_sig_streak += 1
+            handled = False
             if extra_dialog_handler is not None:
-                extra_dialog_handler(win, items, img_np)
+                handled = extra_dialog_handler(win, items, img_np)
+            if not handled:
+                _dialogs(items, img_np, img)
             time.sleep(min(1.5, FOLLOW_POLL_INTERVAL * empty_sig_streak))
             continue
         empty_sig_streak = 0
@@ -1410,6 +1415,13 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             sig2 = _sig_of(items, img_np, task2)
             if not sig2:
                 changed_once = False  # 链接行未检出：不作变化信号（过渡帧）
+                # 对话处理不随签名一起停摆：面板 OCR 持续不可读时
+                # （半透明面板压在明亮背景上，2026-12-04 300环千古一题
+                # 实机：两行绿字被检测框合并误读、签名恒空），旧实现
+                # 在此直接 continue，连内置对话链也跳过——NPC 开场白
+                # 点屏推进永不触发，人物站定 15s+ 不动直到跟踪超时。
+                # extras 已在前面处理过本帧（返回 True 时不会走到这里）。
+                _dialogs(items, img_np, img)
                 continue
             text_changed = not _signatures_similar(sig2, sig, ratio=signature_ratio)
             key = None

@@ -686,6 +686,28 @@ POCHU_FAIL_CLOSE_INTERVAL = 0.5       # 关闭确认轮询间隔（秒）
 _pochu_fail_streak = 0                # 连续失败次数（小游戏成功/新一轮跟踪复位）
 _pochu_retry_at = 0.0                 # >0 = 待重试（到点后看门狗执行一次重走）
 _pochu_retry_watch_at = 0.0           # 看门狗上次检测时间（限频）
+# ---- 愿者上钩钓鱼小游戏（客栈任务「愿者上钩」）----
+# 2026-12-04 实机：与玄枢「钓鱼」共用同款窗口与标题美术（xuanshu_diaoyu.png
+# 匹配度 1.000）；点任务追踪「找处合适的垂钓地点参加活动」后游戏自动弹出
+# 面板，倒计时停在 10 秒等玩家点「开始」——脚本此前没有该分支，面板一直
+# 干等（follow 300s 超时后重走仍复现）。点「开始」后按钮变「长按」
+# （xuanshu_diaoyu_changan.png），10 秒倒计时结束时判定游标是否在目标
+# 括号带内：成功 → 任务推进到下一个钓点（多钓点重复出现）；失败 →
+# 面板显示「游戏失败」后自动关闭（实测 ~0.5s，无需点 X），任务文案不变。
+# 标题命中即按钓鱼处理（用户 2026-12-04 规则），无需 armed 门控；
+# 检测限频 DIAOYU_CHECK_INTERVAL（条带匹配 ~10ms）。
+DIAOYU_TITLE_ICON = "xuanshu_diaoyu.png"          # 窗口标题「钓鱼」（复用玄枢素材）
+DIAOYU_HOLD_ICON = "xuanshu_diaoyu_changan.png"   # 「长按」按钮（开始后出现）
+DIAOYU_CHECK_INTERVAL = 1.0                       # extras 链窗口检测限频（秒）
+# 失败重试：失败面板自动关闭后点任务追踪绿字重走（同一钓点重新拉杆）；
+# 连续失败超上限停止自动重试并告警一次（防控制参数失准时无限空转）。
+DIAOYU_FAIL_RETRY_MAX = 5             # 同一轮任务连续失败自动重试上限（次）
+DIAOYU_FAIL_RETRY_DELAY = 2.0         # 判负后等失败面板自动关闭/退场（秒）
+DIAOYU_RETRY_WATCH_INTERVAL = 1.0     # 重试看门狗检测限频（秒）
+_diaoyu_last_check = 0.0              # 上次 extras 窗口检测时间（限频）
+_diaoyu_fail_streak = 0               # 连续失败次数（成功/新一轮跟踪复位）
+_diaoyu_retry_at = 0.0                # >0 = 待重试（到点后看门狗执行一次重走）
+_diaoyu_retry_watch_at = 0.0          # 看门狗上次检测时间（限频）
 CLAIM_CHAIN_TIMEOUT = 30             # 整条领取对话链（含接取与任务对话）的总超时（秒）
 # ---- 特殊任务步骤：前往洛阳城大理寺墙外（追踪文案出现时手动寻路） ----
 DALI_TRACK_TEXT = "前往洛阳城大理寺墙外附近"   # 任务追踪文案（出现即需手动寻路）
@@ -2220,6 +2242,102 @@ def _maybe_retry_pochu_fail(win):
     return True
 
 
+def _play_diaoyu(win):
+    """愿者上钩钓鱼闭环（与玄枢钓鱼同款：长按运输 + 短段长按维持）。
+
+    窗口布局/开始按钮/目标带与破除封印完全一致，复用共享模块
+    pochufengyin；仅标题模板与推进方式不同（长按）。fail_detect=True
+    检测「游戏失败」提前返回（该变体失败面板会自动关闭、无需点 X，
+    重试由 _maybe_retry_diaoyu_fail 重追踪绿字负责）。
+    """
+    return _pochu_minigame.play_pochufengyin(
+        win, DIAOYU_TITLE_ICON, prefix="客栈", label="愿者上钩",
+        hold=True, action_icon=DIAOYU_HOLD_ICON, hold_catch=True,
+        fail_detect=True)
+
+
+def _reset_diaoyu_fail_state():
+    """钓鱼失败重试状态复位（小游戏成功/新一轮跟踪开始时调用）。"""
+    global _diaoyu_fail_streak, _diaoyu_retry_at, _diaoyu_retry_watch_at
+    _diaoyu_fail_streak = 0
+    _diaoyu_retry_at = 0.0
+    _diaoyu_retry_watch_at = 0.0
+
+
+def _schedule_diaoyu_retry():
+    """判负 → 计数并安排一次重走；超上限停止自动重试并告警一次。"""
+    global _diaoyu_fail_streak, _diaoyu_retry_at, _diaoyu_retry_watch_at
+    _diaoyu_fail_streak += 1
+    if _diaoyu_fail_streak > DIAOYU_FAIL_RETRY_MAX:
+        _diaoyu_retry_at = 0.0  # 封顶后清掉残留的待重试
+        if _diaoyu_fail_streak == DIAOYU_FAIL_RETRY_MAX + 1:
+            log(f"[客栈] 愿者上钩连续失败 {DIAOYU_FAIL_RETRY_MAX} 次，"
+                f"停止自动重试（检查小游戏控制参数/钓点站位）", "ERROR")
+        return
+    _diaoyu_retry_at = time.time() + DIAOYU_FAIL_RETRY_DELAY
+    _diaoyu_retry_watch_at = 0.0
+    log(f"[客栈] 愿者上钩失败，{DIAOYU_FAIL_RETRY_DELAY:.0f}s 后重点任务追踪"
+        f"重走（连续第 {_diaoyu_fail_streak}/{DIAOYU_FAIL_RETRY_MAX} 次）", "SYS")
+
+
+def _diaoyu_panel_present(bgr):
+    """愿者上钩钓鱼窗口标题在场（标题模板命中）。"""
+    if bgr is None:
+        return False
+    h, w = bgr.shape[:2]
+    if h < POCHU_REGION[3] or w < POCHU_REGION[2]:
+        return False  # 帧小于条带（异常帧/测试桩）：按未命中
+    return game_map.match_frame_np(
+        bgr, DIAOYU_TITLE_ICON, threshold=POCHU_THRESHOLD,
+        region=POCHU_REGION, fallback=False) is not None
+
+
+def _diaoyu_fail_panel_present(bgr):
+    """失败结果面板：标题 + 「游戏失败」双模板同一帧命中（场景锚点）。"""
+    if not _diaoyu_panel_present(bgr):
+        return False
+    return game_map.match_frame_np(
+        bgr, _pochu_minigame.POCHU_FAIL_ICON,
+        threshold=_pochu_minigame.POCHU_FAIL_THRESHOLD,
+        region=_pochu_minigame.POCHU_FAIL_REGION, fallback=False) is not None
+
+
+def _maybe_retry_diaoyu_fail(win):
+    """钓鱼失败重走看门狗（extras 链每轮询调用，限频）。
+
+    本变体失败结果面板会自动关闭（2026-12-04 实测 ~0.5s，与破除封印/
+    蛟魔探秘不同，无需点 X）。面板退场且失败提示对话不在场时，点任务
+    追踪绿字重走（同一钓点重新拉杆）。每次失败只点一次链接，点击失败
+    由 follow 超时后的下一轮兜底。返回是否已执行重试动作。
+    """
+    global _diaoyu_retry_at, _diaoyu_retry_watch_at
+    if _diaoyu_retry_at <= 0:
+        return False
+    now = time.time()
+    if now < _diaoyu_retry_at \
+            or now - _diaoyu_retry_watch_at < DIAOYU_RETRY_WATCH_INTERVAL:
+        return False
+    _diaoyu_retry_watch_at = now
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False
+    bgr = cv2.cvtColor(np.asarray(img)[:, :, :3], cv2.COLOR_RGB2BGR)
+    if _diaoyu_panel_present(bgr):
+        # 结果面板仍在（自动关闭中）：等它退场，不叠操作
+        return False
+    if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+        # 失败提示对话仍在：交给剧情兜底点屏关闭，不叠操作
+        return False
+    ok, info = task_tracker.track_task(win, TASK_TITLE,
+                                       green_order=GREEN_CLICK_ORDER,
+                                       green_picker=_pick_task_green)
+    _diaoyu_retry_at = 0.0  # 单次尝试：失败由 follow 超时轮次兜底
+    log(f"[客栈] 愿者上钩失败重试："
+        f"{'已点击任务追踪绿字重走' if ok else '任务追踪绿字点击失败'}"
+        f"（{info}）", "SYS" if ok else "WARN")
+    return True
+
+
 def _match_baoxiang(img):
     """神秘宝箱双模板比分数匹配。
 
@@ -2379,6 +2497,9 @@ def _handle_follow_extras(win, items, img_np):
     # （否则要等 follow 300s 超时后的下一轮才恢复）
     if _maybe_retry_pochu_fail(win):
         return True
+    # 愿者上钩钓鱼失败重试（失败面板自动关闭后退场才点绿字）
+    if _maybe_retry_diaoyu_fail(win):
+        return True
     task = task_tracker.find_task(
         task_tracker.group_tasks(items, task_tracker.panel_row_xmax(img_np)),
         TASK_TITLE)
@@ -2466,6 +2587,35 @@ def _handle_follow_extras(win, items, img_np):
                 log(f"[客栈] 检测到除异觉宝面板（匹配度 {score:.2f}），"
                     f"开始小游戏", "SYS")
                 ok, info = _play_chuyijuebao(win)
+                log(f"[客栈] {info}", "SYS" if ok else "WARN")
+                return True
+        # 愿者上钩钓鱼：标题模板命中即钓鱼（用户 2026-12-04 规则；与
+        # 玄枢钓鱼同款窗口，标题美术共用 xuanshu_diaoyu.png）。检测限频
+        # DIAOYU_CHECK_INTERVAL（条带匹配 ~10ms，热路径低开销）
+        global _diaoyu_last_check
+        if bgr is not None \
+                and bgr.shape[0] >= POCHU_REGION[3] \
+                and bgr.shape[1] >= POCHU_REGION[2] \
+                and time.time() - _diaoyu_last_check >= DIAOYU_CHECK_INTERVAL:
+            _diaoyu_last_check = time.time()
+            score, wpt = game_map.best_match_np(bgr, DIAOYU_TITLE_ICON,
+                                                region=POCHU_REGION)
+            if wpt is not None and score >= POCHU_THRESHOLD:
+                if _diaoyu_fail_panel_present(bgr):
+                    # 失败结果面板自动关闭中：不进闭环（结果态空点无意义），
+                    # 看门狗随后重走
+                    if _diaoyu_retry_at <= 0:
+                        _schedule_diaoyu_retry()
+                    return True
+                log(f"[客栈] 检测到愿者上钩钓鱼窗口 @({wpt[0]},{wpt[1]})"
+                    f"（匹配度 {score:.2f}）", "SYS")
+                ok, info = _play_diaoyu(win)
+                if ok:
+                    _reset_diaoyu_fail_state()
+                elif "游戏失败" in info:
+                    # 判负：安排失败重试看门狗（面板自动关闭后重点任务
+                    # 追踪绿字重走，见 _maybe_retry_diaoyu_fail）
+                    _schedule_diaoyu_retry()
                 log(f"[客栈] {info}", "SYS" if ok else "WARN")
                 return True
         if _task_needs_dali_walk(task) \
@@ -3340,6 +3490,7 @@ def _follow_kezhan(win):
     """客栈 follow_task 统一参数调用（智戏成空/四象/三才顺序绿字点击 +
     附加对话处理）。"""
     _reset_pochu_fail_state()  # 每轮跟踪重新计数（上一轮失败链不跨轮累积）
+    _reset_diaoyu_fail_state()  # 钓鱼失败重试同规则（新一轮跟踪重新计数）
     ok, info = follow_task(win, TASK_TITLE, prefix="客栈",
                            extra_dialog_handler=_handle_follow_extras,
                            green_order=GREEN_CLICK_ORDER,

@@ -379,12 +379,28 @@ MANUAL_NAME_SUFFIXES = ("修罗", "修羅")  # 名字后缀别名（游戏字体
 # 在修罗身上时任务标记/名字都找不到，名字上方 40px 的点击点也会落在人物
 # 自己身上（2026-12-03 11:29 洛阳城实机：目标 (172,65)、人物站位 (171,66)，
 # 标记 0、Alt+A 0、名字 OCR 读到「惧速修罗」但点击无反应，最终回城取消
-# 重领）。初始标记扫描没命中时，按步点右键走开拉开视角再重扫——同玄枢
-# 机关「走开拉开遮挡」规则（用户 2026-11-20：稍远处点击即可触发）。
-STEP_ASIDE_STEPS = ((0, 250), (260, 0), (-180, 60))  # 步点（屏幕中心偏移）
+# 重领）。
+# 2026-12-04 实机修正（龙窟七层 (45,4)）：到达后没有任务标记的目标一般
+# 在地图最上边/最下边（边缘不渲染小牌，用户确认）。此时相机被地图边缘
+# 钳制、人物不在屏幕中心，按屏幕中心偏移的步点换算出的世界距离不可控：
+# (0,250) 点击贴边「未走动」，(260,0) 实走 16+ 格把目标移出画面（11:10:05
+# 日志），随后名字 OCR 只能点到满屏其他「××修罗」。走开改为**按地图坐标
+# 轻推**：在小地图上点目标旁 N 格（开图/标定/悬停校验/点击复用
+# map_nav.start_navigation，与领取点/巫医同一条生产路径），距离精确且与
+# 相机位置无关；特殊地图/无坐标时退回小幅水平屏幕步点。
+STEP_ASIDE_NUDGE_CELLS = 6    # 轻推距离（格；沿目标所在行/列偏移）
+STEP_ASIDE_NUDGE_DIRS = ((STEP_ASIDE_NUDGE_CELLS, 0),
+                         (-STEP_ASIDE_NUDGE_CELLS, 0),
+                         (0, STEP_ASIDE_NUDGE_CELLS),
+                         (0, -STEP_ASIDE_NUDGE_CELLS))  # 右/左/上/下
+STEP_ASIDE_STEPS = ((90, 0), (-90, 0))  # 屏幕兜底步点（只小幅水平：上下
+                                        # 方向在贴边钳制下会被放大数倍）
 STEP_ASIDE_BOUNDS = (460, 120, 1260, 720)  # 步点允许范围（避开追踪面板/标题/底栏）
 STEP_ASIDE_NEAR = 12          # 触发距离（格；到达容差 10 + 2 余量）
-STEP_ASIDE_MAX = 3            # 每次回合最多走开次数（防来回走动；方向全试一遍）
+STEP_ASIDE_DRIFT_MAX = STEP_ASIDE_NEAR + STEP_ASIDE_NUDGE_CELLS  # 走开后
+                              # 离目标超过该距离 = 已走过头（目标多半出屏），
+                              # 不重扫、换下一个方向
+STEP_ASIDE_MAX = 4            # 每次回合最多走开次数（四个方向各一次）
 STEP_ASIDE_SETTLE = 4.0       # 等人物走完的上限（秒）
 STEP_ASIDE_POLL = 0.3         # 走位轮询间隔（秒，位置 OCR ≈0.1-0.2s/次）
 
@@ -2671,18 +2687,76 @@ def _rescan_target_visible(win):
     return _ocr_name_candidates_and_fight(win)
 
 
+def _nudge_aside_via_map(win, dest, cur, attempt):
+    """按地图坐标在目标旁 N 格处点地图点轻推（2026-12-04 实机修正）。
+
+    目标在地图最上/最下边时相机被边缘钳制、人物不在屏幕中心，屏幕中心
+    偏移换算出的世界距离会被放大（实测 260px 步点实走 16+ 格，目标移出
+    画面）。这里直接点地图坐标「目标旁 6 格」：开图/标定/悬停校验/点击
+    全部复用 map_nav.start_navigation（领取点/巫医同一条生产路径），走位
+    距离精确且与相机位置无关。方向按右/左/上/下轮换（上下用于贴边时
+    往里走）。返回 (状态, 位置, 描述)：状态 "settled"/"moved"/"stuck"/
+    "battle"；不可用返回 (None, None, "") —— 特殊地图（洞内无小地图）
+    或开图/点击失败，调用方回退屏幕步点。
+    """
+    map_name, tx, ty = dest
+    if map_nav.special_map_entry(map_name) is not None:
+        return None, None, ""
+    dx, dy = STEP_ASIDE_NUDGE_DIRS[attempt % len(STEP_ASIDE_NUDGE_DIRS)]
+    nx, ny = tx + dx, ty + dy
+    ok, info, _pt = map_nav.start_navigation(
+        win, map_name, nx, ny,
+        log_fn=lambda m: log(f"[修罗][手动] {m}", "INFO"),
+        # trusted 直点：轻推点容差大（差 1-2 格无所谓），只做一次悬停
+        # 校验、浮层不出也直接点。完整瞄准在贴边点被图标/NPC 名盖住时
+        # 要邻域试探（2026-12-04 12:18 实机多花 7.8s）；标定刚由本轮
+        # 初始导航验证/缓存过，几何漂移风险低。无标定则回退屏幕步点。
+        trusted=True)
+    if not ok:
+        log(f"[修罗][手动] 按 ({nx},{ny}) 点地图轻推失败（{info}），"
+            f"回退屏幕步点", "INFO")
+        return None, None, ""
+    # 轻推后地图保持打开（start_navigation 只点图不等到达）：走完必须关闭，
+    # 残留地图会盖住后续标记/名字识别；异常（含用户中断）同样收尾
+    try:
+        state, pos = _wait_step_movement(win, cur)
+    finally:
+        game_map.close_maps(win, quiet=True)
+    return state, pos, f"地图点 ({nx},{ny})"
+
+
+def _screen_step_aside(win, cur, attempt):
+    """屏幕步点走开（兜底）：小幅水平右键，返回 (状态, 位置, 描述)。
+
+    仅在地图坐标轻推不可用时使用（特殊地图/开图失败）。贴边钳制下
+    屏幕偏移的世界距离可能被放大数倍，故只用 ±90px 水平小幅，不再使用
+    大偏移和上下方向（2026-12-04 龙窟七层 260px 步点实走 16+ 格教训）。
+    """
+    dx, dy = STEP_ASIDE_STEPS[attempt % len(STEP_ASIDE_STEPS)]
+    sx, sy = SCREEN_CENTER_POS[0] + dx, SCREEN_CENTER_POS[1] + dy
+    left, top, right, bottom = STEP_ASIDE_BOUNDS
+    if not (left <= sx <= right and top <= sy <= bottom):
+        return "stuck", None, ""
+    human_click(win, sx, sy, button="secondary")
+    move_away(win)
+    state, pos = _wait_step_movement(win, cur)
+    return state, pos, f"步点 ({sx},{sy})"
+
+
 def _step_aside_rescan(win, dest):
     """目标可能被人物自身/坐骑特效压住：走开拉开视角并重扫（用户 2026-12-03）。
 
     手动寻路会把人物走到任务坐标格上（到达判定只是检查，客户端不会提前
     停），目标因此被压在人物/特效下面。只在到达后初始标记扫描没命中时
     调用：先读 HUD 位置确认人物确实停在目标坐标附近（±STEP_ASIDE_NEAR
-    格，容差外不浪费走位），再按 STEP_ASIDE_STEPS 右键走开（用户
-    2026-11-30：走位用右键），等走完重扫标记/名字；走不动/没命中换下一
-    个步点，最多 STEP_ASIDE_MAX 次。修罗没有暗雷（用户 2026-12-03），
-    走开途中若检测到战斗直接中止，交调用方按原战斗流程收尾。返回
-    (ok, info)；info 为空串表示未走开（条件不满足/对话框在场等），调用
-    方按原兜底链继续。
+    格，容差外不浪费走位），再走开（用户 2026-11-30：走位用右键），等
+    走完重扫标记/名字；走不动/没命中换下一个方向，最多 STEP_ASIDE_MAX 次。
+    走开优先按地图坐标轻推（_nudge_aside_via_map，2026-12-04：贴边时
+    屏幕步点会走过头）；轻推后离目标超过 STEP_ASIDE_DRIFT_MAX 格视为
+    走过头、目标多半出屏，不重扫直接换方向（重扫只会点到满屏其他修罗）。
+    修罗没有暗雷（用户 2026-12-03），走开途中若检测到战斗直接中止，交调用
+    方按原战斗流程收尾。返回 (ok, info)；info 为空串表示未走开（条件不
+    满足/对话框在场等），调用方按原兜底链继续。
     """
     if dest is None:
         return False, ""
@@ -2702,13 +2776,9 @@ def _step_aside_rescan(win, dest):
         return False, ""
     if max(abs(pos[1] - tx), abs(pos[2] - ty)) > STEP_ASIDE_NEAR:
         return False, ""
-    left, top, right, bottom = STEP_ASIDE_BOUNDS
-    cx, cy = SCREEN_CENTER_POS
     cur = pos
     attempts = 0
-    for dx, dy in STEP_ASIDE_STEPS:
-        if attempts >= STEP_ASIDE_MAX:
-            break
+    for attempt in range(STEP_ASIDE_MAX):
         img = win.capture(force_activate=False)
         if img is None:
             return False, ""
@@ -2716,23 +2786,29 @@ def _step_aside_rescan(win, dest):
             return False, "走开前已在战斗中"
         if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
             return False, ""
-        sx, sy = cx + dx, cy + dy
-        if not (left <= sx <= right and top <= sy <= bottom):
-            continue
         attempts += 1
-        human_click(win, sx, sy, button="secondary")
-        move_away(win)
-        state, moved_pos = _wait_step_movement(win, cur)
+        state, moved_pos, how = _nudge_aside_via_map(win, dest, cur, attempt)
+        if state is None:
+            # 地图轻推不可用（特殊地图/开图失败）：小幅屏幕步点兜底
+            state, moved_pos, how = _screen_step_aside(win, cur, attempt)
         if state == "battle":
             # 修罗没有暗雷（用户 2026-12-03）：防御性中止，交调用方
             # 按原战斗流程收尾（不得当本回合完成）
             return False, "走开途中进入战斗"
         cur = moved_pos or cur
         if state == "stuck":
-            log(f"[修罗][手动] 步点 ({sx},{sy}) 未走动，换下一个方向", "INFO")
+            log(f"[修罗][手动] {how or '步点'} 未走动，换下一个方向", "INFO")
             continue
-        log(f"[修罗][手动] 人物可能压住目标，已走开拉开视角（步点 "
-            f"({sx},{sy})，当前位置 {cur}），重扫目标", "SYS")
+        drift = max(abs(cur[1] - tx), abs(cur[2] - ty))
+        if drift > STEP_ASIDE_DRIFT_MAX:
+            # 走过头（贴边钳制/绕路）：目标多半已出屏，重扫只会点到满屏
+            # 其他「××修罗」，换方向回到目标旁再重扫（2026-12-04 教训）
+            log(f"[修罗][手动] 走开后离目标 {drift} 格"
+                f"（>{STEP_ASIDE_DRIFT_MAX}），目标可能已出屏，换下一个方向",
+                "WARN")
+            continue
+        log(f"[修罗][手动] 目标未识别（人物遮挡/贴地图边缘），已小幅走开"
+            f"（{how}，当前位置 {cur}），重扫目标", "SYS")
         ok, info = _rescan_target_visible(win)
         if ok:
             return ok, info
@@ -2931,7 +3007,10 @@ def _follow_to_done(win, first_items=None):
         task_gone_polls=1,
         battle_extras_tpl_gate=True, recovery=_walk_to_claim_spot,
         recovery_window=CLAIM_FOLLOW_RECOVER_WINDOW,
-        battle_end_handler=_on_battle_end)
+        battle_end_handler=_on_battle_end,
+        # 行走期跳过周期面板 OCR（追踪面板无倒计时行，任务文案只在
+        # 战斗结束/到达后变化；5s 安全帧 + 站定强制刷新）
+        walk_track_skip=True)
 
 
 def _task_still_tracked_before_return(win):

@@ -305,6 +305,21 @@ def describe_foreground():
 
 def _frame_stats(data, w, h):
     n = w * h
+    if n <= 0:
+        return {"w": w, "h": h, "mean": 0.0, "black": 0.0, "bright": 0.0}
+    try:
+        # 向量化快路径：整窗 1.1M/全屏 2.1M 像素的逐素 Python 循环约
+        # 1~3 秒，自检（四通道 + 激活复测）会明显超时。判定与下方循环
+        # 完全等价（三通道均 <16 判黑、均 ≥200 判亮）。
+        import numpy as np
+        a = np.frombuffer(data, dtype=np.uint8, count=n * 4).reshape(h, w, 4)
+        rgb = a[:, :, :3]
+        return {"w": w, "h": h,
+                "mean": float(rgb.astype(np.float32).mean()),
+                "black": float((rgb < 16).all(axis=2).mean() * 100.0),
+                "bright": float((rgb >= 200).all(axis=2).mean() * 100.0)}
+    except Exception:
+        pass  # numpy 缺失/字节数异常：回退逐素统计
     s_r = s_g = s_b = 0
     black = 0
     bright = 0
@@ -370,6 +385,9 @@ def capture_printwindow(hwnd, flags, label, log_fn):
         log_fn(f"[{label}] PrintWindow(flags={flags}) 返回={'TRUE' if ok else 'FALSE'} "
                f"err={err} 耗时={dt:.1f}ms GetDIBits={got}")
         _log_stats(log_fn, label, stats)
+        if stats is not None:
+            # ok/err 供结构化调用方（自检）区分「调用失败」与「真黑帧」
+            stats = dict(stats, ok=bool(ok), err=int(err))
         return stats
     finally:
         gdi32.SelectObject(mem, old)
@@ -392,6 +410,8 @@ def _capture_bitblt(hdc, w, h, label, log_fn, release_hdc, release_hwnd):
         log_fn(f"[{label}] BitBlt 返回={'TRUE' if ok else 'FALSE'} err={err} "
                f"耗时={dt:.1f}ms GetDIBits={got}")
         _log_stats(log_fn, label, stats)
+        if stats is not None:
+            stats = dict(stats, ok=bool(ok), err=int(err))
         return stats
     finally:
         gdi32.SelectObject(mem, old)
@@ -423,6 +443,67 @@ def capture_screen_bitblt(label, log_fn):
 
 
 # ---------------------------------------------------------------- 主流程
+
+def _noop(_msg):
+    """默认日志回调（结构化调用方不需要逐行输出时使用）。"""
+
+
+def probe_channels(hwnd, allow_activate=False, log_fn=None,
+                   restore_foreground=False):
+    """四通道探测 + 可选激活复测，返回结构化结果（诊断按钮与自检共用）。
+
+    返回 {"iconic", "client", "a", "b", "c", "d", "activated"}：
+    各通道为 capture_* 的统计 dict（含 ok/err/black/mean），失败为
+    None；activated 仅在 allow_activate 且窗口非最小化时非 None
+    （{"ok", "fg_is_game", "a2", "c2"}）。restore_foreground=True 时
+    激活复测后尽力把前台还给原窗口（自检用；诊断按钮保持原行为）。
+    """
+    if log_fn is None:
+        log_fn = _noop
+    cl = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(cl))
+    iconic = bool(user32.IsIconic(hwnd))
+    prev_fg = user32.GetForegroundWindow() if restore_foreground else 0
+
+    log_fn("---- 截屏通道对比 ----")
+    if iconic:
+        log_fn("注意：游戏窗口当前最小化，此时各通道黑帧属预期，请恢复窗口后重测")
+    time.sleep(0.3)
+    a = capture_printwindow(hwnd, PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                            "A 现状路径", log_fn)
+    time.sleep(0.3)
+    b = capture_printwindow(hwnd, 0, "B WM_PRINT 路径", log_fn)
+    time.sleep(0.3)
+    c = capture_window_bitblt(hwnd, "C 窗口 BitBlt", log_fn)
+    time.sleep(0.3)
+    d = capture_screen_bitblt("D 全屏 BitBlt", log_fn)
+
+    activated = None
+    if allow_activate and not iconic:
+        log_fn("---- 激活游戏窗口后复测 ----")
+        activated_ok = bool(user32.SetForegroundWindow(hwnd))
+        time.sleep(0.8)
+        fg_after = user32.GetForegroundWindow()
+        log_fn(f"SetForegroundWindow 返回={'TRUE' if activated_ok else 'FALSE'} | "
+               f"激活后前台: {'游戏窗口' if fg_after == hwnd else describe_foreground()}")
+        after_a = capture_printwindow(hwnd, PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                                      "A2 激活后现状路径", log_fn)
+        time.sleep(0.3)
+        after_c = capture_window_bitblt(hwnd, "C2 激活后窗口 BitBlt", log_fn)
+        activated = {"ok": activated_ok, "fg_is_game": fg_after == hwnd,
+                     "a2": after_a, "c2": after_c}
+        if restore_foreground and prev_fg and prev_fg != hwnd \
+                and user32.IsWindow(prev_fg):
+            try:
+                user32.SetForegroundWindow(prev_fg)
+                log_fn("已恢复原前台窗口")
+            except Exception:
+                pass
+    else:
+        log_fn("跳过激活复测" + ("（窗口最小化）" if iconic else "（任务运行中）"))
+    return {"iconic": iconic, "client": (int(cl.right), int(cl.bottom)),
+            "a": a, "b": b, "c": c, "d": d, "activated": activated}
+
 
 def run_diag(hwnd, log_fn, allow_activate=True):
     """对 hwnd 执行四通道截屏诊断 + 环境事实，逐行 log_fn(msg)。
@@ -473,33 +554,12 @@ def run_diag(hwnd, log_fn, allow_activate=True):
             log_fn(f"兼容模式: {layer}")
     log_fn(f"当前前台窗口: {describe_foreground()}")
 
-    log_fn("---- 截屏通道对比 ----")
-    if iconic:
-        log_fn("注意：游戏窗口当前最小化，此时各通道黑帧属预期，请恢复窗口后重测")
-    time.sleep(0.3)
-    a = capture_printwindow(hwnd, PW_CLIENTONLY | PW_RENDERFULLCONTENT, "A 现状路径", log_fn)
-    time.sleep(0.3)
-    b = capture_printwindow(hwnd, 0, "B WM_PRINT 路径", log_fn)
-    time.sleep(0.3)
-    c = capture_window_bitblt(hwnd, "C 窗口 BitBlt", log_fn)
-    time.sleep(0.3)
-    d = capture_screen_bitblt("D 全屏 BitBlt", log_fn)
-
-    after_a = after_c = None
-    activated_ok = None
-    if allow_activate and not iconic:
-        log_fn("---- 激活游戏窗口后复测 ----")
-        activated_ok = bool(user32.SetForegroundWindow(hwnd))
-        time.sleep(0.8)
-        fg_after = user32.GetForegroundWindow()
-        log_fn(f"SetForegroundWindow 返回={'TRUE' if activated_ok else 'FALSE'} | "
-               f"激活后前台: {'游戏窗口' if fg_after == hwnd else describe_foreground()}")
-        after_a = capture_printwindow(hwnd, PW_CLIENTONLY | PW_RENDERFULLCONTENT,
-                                      "A2 激活后现状路径", log_fn)
-        time.sleep(0.3)
-        after_c = capture_window_bitblt(hwnd, "C2 激活后窗口 BitBlt", log_fn)
-    else:
-        log_fn("跳过激活复测" + ("（窗口最小化）" if iconic else "（任务运行中）"))
+    ch = probe_channels(hwnd, allow_activate=allow_activate, log_fn=log_fn)
+    a, b, c, d = ch["a"], ch["b"], ch["c"], ch["d"]
+    activated = ch["activated"]
+    after_a = activated["a2"] if activated else None
+    after_c = activated["c2"] if activated else None
+    activated_ok = activated["ok"] if activated else None
 
     # ---- 判定 ----
     pa = a["black"] if a else None

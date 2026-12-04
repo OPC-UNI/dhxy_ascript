@@ -79,6 +79,69 @@ def test_kezhan_yinlv_arm_only_for_entry_option(monkeypatch):
     assert kezhan._yinlv_armed_at > 0
 
 
+# ---- 客栈：愿者上钩钓鱼（2026-12-04 用户规则：命中 xuanshu_diaoyu 即钓鱼）----
+def _patch_extras_for_diaoyu(monkeypatch, play_result, fail_present=False):
+    """装桩 extras 链：只让钓鱼标题检测命中，其余分支全部旁路。"""
+    import numpy as np
+
+    calls = []
+    monkeypatch.setattr(kezhan, "_kj_frame",
+                        lambda win, items: np.zeros((831, 1378, 3), np.uint8))
+    monkeypatch.setattr(kezhan, "is_in_battle_frame", lambda bgr: False)
+    monkeypatch.setattr(kezhan, "_maybe_retry_pochu_fail", lambda win: False)
+    monkeypatch.setattr(kezhan, "_maybe_retry_diaoyu_fail", lambda win: False)
+    monkeypatch.setattr(kezhan, "_bug_button_pt", lambda bgr: None)
+    monkeypatch.setattr(duchong, "_duchong_next_try", 0.0)
+    monkeypatch.setattr(kezhan, "_yinlv_armed_at", 0.0)
+    monkeypatch.setattr(kezhan, "_pochu_armed_at", 0.0)
+    # 除异觉宝与钓鱼同用 best_match_np：除异觉宝限频跳过，钓鱼标题命中
+    monkeypatch.setattr(kezhan, "_chuyijuebao_last_check", time.time())
+    monkeypatch.setattr(kezhan, "_diaoyu_last_check", 0.0)
+    monkeypatch.setattr(kezhan.game_map, "best_match_np",
+                        lambda bgr, icon, region=None: (0.99, (706, 488)))
+    monkeypatch.setattr(kezhan, "_diaoyu_fail_panel_present",
+                        lambda bgr: fail_present)
+    monkeypatch.setattr(kezhan, "_play_diaoyu",
+                        lambda win: calls.append(1) or play_result)
+    monkeypatch.setattr(kezhan.task_tracker, "find_task", lambda *a: None)
+    monkeypatch.setattr(kezhan.task_tracker, "group_tasks",
+                        lambda items, xmax=None: [])
+    monkeypatch.setattr(kezhan.task_tracker, "panel_row_xmax",
+                        lambda img: None)
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    return calls
+
+
+def test_kezhan_extras_enters_diaoyu_on_title_hit(monkeypatch):
+    """标题命中 → 阻塞执行长按闭环并返回已处理。"""
+    calls = _patch_extras_for_diaoyu(monkeypatch, (True, "愿者上钩结束"))
+    kezhan._reset_diaoyu_fail_state()
+    assert kezhan._handle_follow_extras(object(), [], None) is True
+    assert calls == [1]
+
+
+def test_kezhan_extras_diaoyu_fail_panel_skips_play(monkeypatch):
+    """失败结果面板在场：不进闭环空点按钮（结果态无内容），安排重试。"""
+    calls = _patch_extras_for_diaoyu(monkeypatch, (True, "x"),
+                                     fail_present=True)
+    kezhan._reset_diaoyu_fail_state()
+    assert kezhan._handle_follow_extras(object(), [], None) is True
+    assert calls == []
+    assert kezhan._diaoyu_retry_at > 0
+    kezhan._reset_diaoyu_fail_state()
+
+
+def test_kezhan_extras_diaoyu_play_failure_arms_retry(monkeypatch):
+    """判负 → 安排重走（面板自动关闭后由看门狗点追踪绿字）。"""
+    calls = _patch_extras_for_diaoyu(
+        monkeypatch, (False, "愿者上钩游戏失败（P=8.01，长按 6 次）"))
+    kezhan._reset_diaoyu_fail_state()
+    assert kezhan._handle_follow_extras(object(), [], None) is True
+    assert calls == [1]
+    assert kezhan._diaoyu_retry_at > 0
+    kezhan._reset_diaoyu_fail_state()
+
+
 # ---- 玄枢：钓鱼优先于机关；机关只在提示对话出现时触发 ----
 def test_xuanshu_wait_handler_diaoyu_before_jiguan(monkeypatch):
     calls = []

@@ -362,7 +362,7 @@ def follow_to_done(win, first_items=None, *, title, prefix,
                    pre_click_handler=_UNSET, post_track_handler=_UNSET,
                    task_gone_polls=_UNSET, battle_extras_tpl_gate=True,
                    recovery=None, recovery_window=30.0,
-                   battle_end_handler=_UNSET):
+                   battle_end_handler=_UNSET, walk_track_skip=False):
     """寻路 + 对话开打 + 战斗：跟踪任务直到本轮完成。
 
     可选 recovery(win) -> (ok, info)：仅在首次跟踪（first_items 非空）、
@@ -370,12 +370,17 @@ def follow_to_done(win, first_items=None, *, title, prefix,
     调用一次，用于修罗的领取点补偿重试。
     battle_end_handler：透传 follow_task 的战斗结束回调（修罗战斗失败
     判定用），默认不传、其它任务零影响。
+    walk_track_skip：透传 follow_task——行走期跳过周期追踪面板 OCR
+    （修罗/五倍开启；战斗帧本就不 OCR，任务文案只在战斗结束/到达时
+    变化，5s 安全帧 + 站定强制刷新兜底）。默认关，种族比武等调用方
+    零影响。
     """
     def _kwargs(include_first):
         kwargs = dict(prefix=prefix,
                       extra_dialog_handler=extra_dialog_handler,
                       fallback_keywords=fallback_keywords,
-                      battle_extras_tpl_gate=battle_extras_tpl_gate)
+                      battle_extras_tpl_gate=battle_extras_tpl_gate,
+                      walk_track_skip=walk_track_skip)
         if include_first:
             kwargs["first_items"] = first_items
         if skip_texts is not _UNSET:

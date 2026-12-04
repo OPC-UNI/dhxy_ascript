@@ -547,6 +547,85 @@ def test_play_pochufengyin_delegates_shared_module(monkeypatch):
 
 
 # ---- 破除封印失败重试（2026-11-20 用户规则）----
+# ---- 愿者上钩钓鱼（2026-12-04 用户规则：命中 xuanshu_diaoyu 即钓鱼）----
+def test_play_diaoyu_delegates_shared_module(monkeypatch):
+    """钓鱼闭环复用共享模块：长按运输 + 短段维持（玄枢钓鱼同款）与失败检测。"""
+    seen = {}
+
+    def _play(win, icon, prefix="客栈", label="破除封印", hold=False,
+              action_icon=None, mash=False, hold_catch=False,
+              fail_detect=False):
+        seen.update(icon=icon, prefix=prefix, label=label, hold=hold,
+                    action_icon=action_icon, hold_catch=hold_catch,
+                    fail_detect=fail_detect)
+        return True, "愿者上钩结束"
+
+    monkeypatch.setattr(kezhan._pochu_minigame, "play_pochufengyin", _play)
+    assert kezhan._play_diaoyu(object()) == (True, "愿者上钩结束")
+    assert seen == {"icon": "xuanshu_diaoyu.png", "prefix": "客栈",
+                    "label": "愿者上钩", "hold": True,
+                    "action_icon": "xuanshu_diaoyu_changan.png",
+                    "hold_catch": True, "fail_detect": True}
+
+
+def test_diaoyu_fail_retry_schedule_and_reset():
+    """判负 → 计数并安排重走；成功/新一轮复位。"""
+    kezhan._reset_diaoyu_fail_state()
+    kezhan._schedule_diaoyu_retry()
+    assert kezhan._diaoyu_fail_streak == 1
+    assert kezhan._diaoyu_retry_at > 0.0
+    kezhan._reset_diaoyu_fail_state()
+    assert kezhan._diaoyu_fail_streak == 0
+    assert kezhan._diaoyu_retry_at == 0.0
+    assert kezhan._diaoyu_retry_watch_at == 0.0
+
+
+def test_diaoyu_retry_watchdog_waits_panel_and_dialog(monkeypatch):
+    """看门狗：失败面板自动关闭中/失败对话在场不叠操作；都退场后点任务
+    追踪绿字一次并清除待重试（本变体失败面板自动关闭，不需要点 X）。"""
+    import numpy as np
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return np.zeros((831, 1378, 3), dtype=np.uint8)
+
+    win = _Win()
+    calls = {"track": 0}
+    state = {"panel": True, "dialog": False}
+    monkeypatch.setattr(kezhan, "_diaoyu_panel_present",
+                        lambda bgr: state["panel"])
+    monkeypatch.setattr(kezhan, "dialog_frame_score",
+                        lambda img: 0.99 if state["dialog"] else 0.10)
+
+    def _track(w, title, **kw):
+        calls["track"] += 1
+        return True, "已点击绿字"
+
+    monkeypatch.setattr(kezhan.task_tracker, "track_task", _track)
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+
+    kezhan._reset_diaoyu_fail_state()
+    kezhan._diaoyu_retry_at = 1.0  # 已到点（time.time() 恒远大于 1）
+    # 1) 失败结果面板仍在（自动关闭中）：等待，不点追踪
+    kezhan._diaoyu_retry_watch_at = 0.0
+    assert kezhan._maybe_retry_diaoyu_fail(win) is False
+    assert calls == {"track": 0}
+    assert kezhan._diaoyu_retry_at > 0.0
+    # 2) 面板退场、失败对话在场：等剧情兜底点屏，不叠操作
+    state["panel"] = False
+    state["dialog"] = True
+    kezhan._diaoyu_retry_watch_at = 0.0
+    assert kezhan._maybe_retry_diaoyu_fail(win) is False
+    assert calls == {"track": 0}
+    # 3) 面板/对话都退场：点追踪绿字一次并清除待重试
+    state["dialog"] = False
+    kezhan._diaoyu_retry_watch_at = 0.0
+    assert kezhan._maybe_retry_diaoyu_fail(win) is True
+    assert calls == {"track": 1}
+    assert kezhan._diaoyu_retry_at == 0.0
+    kezhan._reset_diaoyu_fail_state()
+
+
 def test_pochu_fail_retry_schedule_and_reset():
     """判负 → 计数并安排重走；成功/新一轮复位。"""
     kezhan._reset_pochu_fail_state()

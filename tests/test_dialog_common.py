@@ -46,9 +46,12 @@ def _dismiss_env(monkeypatch, score=0.99, green=False, known=(),
     # 供行内高亮/整行选项的区分测试）
     check = green if callable(green) else (lambda img, rect: green)
     monkeypatch.setattr(dialog_common.task_tracker, "is_green_text", check)
+    monkeypatch.setattr(dialog_common, "_click_dialog_text",
+                        lambda win, pt, prefix="":
+                        clicks.append(("text", tuple(pt))))
     monkeypatch.setattr(dialog_common, "_click_screen_center",
                         lambda win, times=1, prefix="", settle=0.3:
-                        clicks.append(times))
+                        clicks.append(("center", times)))
     monkeypatch.setattr(dialog_common, "log", lambda msg, level="INFO": None)
     # 寻路保护：默认帧位置区像素不变（站定）+ 从未点过追踪寻路
     monkeypatch.setattr(dialog_common.app_utils, "track_walk_idle_seconds",
@@ -74,45 +77,57 @@ def _paint_rect(frame, rect, color, count, start=0):
 
 
 def test_story_dismiss_static_polls_then_click(monkeypatch):
-    """连续 2 轮询命中 + 人物站定（位置区像素连续 2 次不变）才点屏。
-
-    2026-11-11 用户实机：剧情对话不挡路时人物照常自动寻路，点屏幕
-    中间会取消寻路（人物停下不再走）——须先确认站定。
-    """
+    """连续 2 轮询命中后点对话框文字行推进（文字行目标优先）。"""
     gate, clicks, frame = _dismiss_env(monkeypatch)
     assert _dismiss(gate, frame, "测试") is False
-    assert _dismiss(gate, frame, "测试") is False
-    assert _dismiss(gate, frame, "测试") is True
-    assert clicks == [1]
+    assert _dismiss(gate, frame, "测试") is True  # 第 2 轮确认即点（文字行目标）
+    assert clicks == [("text", (485, 410))]
 
 
-def test_story_dismiss_skips_while_walking(monkeypatch):
-    """位置区像素持续变化（寻路中）绝不点屏——防取消自动寻路。"""
+def test_story_dismiss_walking_clicks_dialog_text(monkeypatch):
+    """行走中改点对话框文字行：点击被对话框消费，不取消自动寻路。
+
+    2026-12-04 实机（名望净化水晶·龙宫）：剧情页行走中左键点文字行，
+    对话推进/关闭且坐标连续变化（寻路继续）；同一时刻点选项对话框
+    正文（未被消费）会穿透到世界、寻路停止——故无文字行目标时仍不点。
+    """
     import numpy as np
     gate, clicks, _ = _dismiss_env(monkeypatch)
     monkeypatch.setattr(dialog_common, "STORY_MOVE_BACKOFF", 0.0)  # 每次都比对
     for i in range(10):
         frame = np.zeros((831, 1378, 3), np.uint8)
         frame[60:90, 45:222] = (i * 10) % 256  # 坐标文字区域逐次变化
-        assert _dismiss(gate, frame) is False
+        _dismiss(gate, frame)
+    assert clicks == [("text", (485, 410))]
+
+
+def test_story_dismiss_walking_no_text_target_waits(monkeypatch):
+    """行走中只读到单行碎片（无法确认正文位置）：不冒险点屏。"""
+    import numpy as np
+    gate, clicks, _ = _dismiss_env(monkeypatch)
+    monkeypatch.setattr(dialog_common, "STORY_MOVE_BACKOFF", 0.0)
+    for i in range(6):
+        frame = np.zeros((831, 1378, 3), np.uint8)
+        frame[60:90, 45:222] = (i * 10) % 256
+        assert gate.try_dismiss(None, _STORY[:1], frame, img=frame) is False
     assert clicks == []
 
 
-def test_story_dismiss_skips_after_track_walk(monkeypatch):
-    """刚点过任务追踪：寻路起步窗口（位置文字刷新滞后）不点屏。"""
+def test_story_dismiss_track_grace_clicks_dialog_text(monkeypatch):
+    """刚点过任务追踪：起步窗口内也按文字行点屏（点击被对话框消费）。"""
     gate, clicks, frame = _dismiss_env(
         monkeypatch, idle=dialog_common.STORY_MOVE_TRACK_GRACE - 0.5)
     for _ in range(10):
-        assert _dismiss(gate, frame) is False
-    assert clicks == []
+        _dismiss(gate, frame)
+    assert clicks == [("text", (485, 410))]
 
 
 def test_story_dismiss_no_frame_allows_click(monkeypatch):
-    """无帧可查（截窗失败/无窗口）按未寻路放行：保持旧行为。"""
+    """无帧可查（截窗失败/无窗口）按未寻路放行：点文字行推进。"""
     gate, clicks, _ = _dismiss_env(monkeypatch)
     for _ in range(5):
         gate.try_dismiss(None, _STORY, None, img=None)
-    assert clicks == [1]
+    assert clicks == [("text", (485, 410))]
 
 
 def test_story_dismiss_requires_dialog_frame(monkeypatch):
@@ -153,9 +168,8 @@ def test_story_dismiss_inline_green_highlight_not_option(monkeypatch):
     _paint_rect(frame, _STORY[0][1], (255, 255, 255), 900, start=300)
     _paint_rect(frame, _STORY[1][1], (255, 255, 255), 900)
     assert _dismiss(gate, frame) is False
-    assert _dismiss(gate, frame) is False
     assert _dismiss(gate, frame) is True
-    assert clicks == [1]
+    assert clicks == [("text", (485, 410))]
 
 
 def test_story_dismiss_skips_known_text(monkeypatch):
@@ -184,21 +198,20 @@ def test_story_dismiss_page_changed_clicks_without_two_poll_confirm(monkeypatch)
     gate, clicks, frame = _dismiss_env(monkeypatch)
     monkeypatch.setattr(dialog_common.time, "sleep", lambda s: None)
     assert _dismiss(gate, frame) is False        # 首屏第 1 轮
-    assert _dismiss(gate, frame) is False        # 寻路判定首帧基线
     assert _dismiss(gate, frame) is True         # 第 2 轮确认后点击
-    assert clicks == [1]
+    assert clicks == [("text", (485, 410))]
     # 同页不变：仍需 2 轮确认（间隔按测试时钟归零）
     gate.last_click_at = 0.0
     assert _dismiss(gate, frame) is False
     gate.last_click_at = 0.0
     assert _dismiss(gate, frame) is True
-    assert clicks == [1, 1]
+    assert clicks == [("text", (485, 410))] * 2
     # 换页（文字区像素变化）：单轮直接点击
     gate.last_click_at = 0.0
     l, t, r, b = dialog_common.DIALOG_BOX_REGION
     frame[t:b, l:r] = 200
     assert _dismiss(gate, frame) is True
-    assert clicks == [1, 1, 1]
+    assert clicks == [("text", (485, 410))] * 3
 
 
 def test_fast_advance_waits_out_walking_then_clicks(monkeypatch):
