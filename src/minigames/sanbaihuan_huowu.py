@@ -28,35 +28,62 @@
   时优先找特殊棋子；确无特殊棋子时 Esc 关面板交回跟踪（本环被跳过），
   若实测无特殊棋子常见再补技能链。
 
+2026-12-04 实机补充：
+- 特殊棋子外观不固定（2026-12-03 白发人物头像，2026-12-04 绿色问号
+  方块）：配色均值规则把绿色问号误判成普通绿货物，无解时「特殊棋子
+  候选 []」卡死。用户规则：**普通棋子只有五种，其余全部按特殊棋子
+  处理**——识别改为五种货物实机裁片模板匹配（正确类型 ≥0.98、异类
+  ≤0.70、特殊棋子 ≤0.61），未达阈值一律 "?"。
+- 「货物成山」书页面板可被拖动（实测拖走后面板左移 44px：固定网格
+  坐标错位、窄条带漏检并误判「面板已关闭」）：网格原点改由书脊模板
+  匹配中心推导（GRID_FROM_SPINE），条带加宽容忍拖动；play() 内条带
+  未命中再全帧兜底。
+- 跟踪线程的 is_ready 条带未命中时加**限频全帧兜底**（5s 一次）：
+  面板被拖出条带时跟踪线程仍能发现并接管——否则 wait_handler 看不到
+  面板，人物被模态面板挡住站定 15s，寻路停滞看门狗会补点任务链接
+  （2026-12-04 23:07 实况：整理货物进行中连补两次追踪链接）。
+
 import 期零副作用；面板内交互全部阻塞在 play() 内，任务侧只做「面板
 在场即调用」（见 tasks/sanbaihuan.py `_wait_handler`）。
 """
 import time
 
+import cv2
+
 from ..core import debug_overlay
 from ..core.app_utils import human_click, log
 from ..device import map as game_map
 
-# ---- 网格几何（2026-12-03 实机四关一致）----
-GRID_ORIGIN = (438, 274)      # 首格中心（窗口相对坐标）
+# ---- 网格几何（2026-12-03 实机四关一致；网格随书页面板整体移动，
+# 原点 = 书脊模板匹配中心 + GRID_FROM_SPINE，见 locate）----
+GRID_FROM_SPINE = (60, -154)  # 书脊模板匹配中心 → 首格中心（窗口坐标）
 GRID_STEP = 43.3              # 格距（横纵实测 43.3）
 GRID_N = 8                    # 8×8
 CELL_HALF = 14                # 单格采样半宽（中心 28×28 区域均值/方差）
+CELL_SEARCH = 2               # 格心对齐余量（书脊匹配取整误差，模板 ±2px 滑移取最高分）
 
 # ---- 空位判定：格内亮度标准差/均值（背景纯色方差低，棋子图标高对比）----
-EMPTY_STD = 14.0              # 实测空位 std≤10，棋子 std≥35
+EMPTY_STD = 14.0              # 实测空位 std≤10，棋子 std≥41
 EMPTY_MEAN = 50.0             # 极暗空位（26,21,16）均值兜底
 
-# ---- 五种货物配色（RGB 均值，2026-12-03 四关实测稳定；BGR 帧解包后比较）----
-# b 蓝钱袋(113,139,162) r 红苹果(168,81,73) g 绿翡翠(100,145,126)
-# p 紫裙(127,111,155) o 金罐(133,112,70)；不匹配任何规则 → "?"（特殊
-# 棋子/未知棋子，无解换车时作为候选）
+# ---- 五种货物模板（2026-12-04 实机帧格心 28×28 灰度裁片）----
+# 用户规则：普通棋子只有五种，其余全部按特殊棋子处理（"?"）；
+# 颜色均值规则会被撞色特殊棋子击穿（绿色问号曾被判成绿货物）。
+GOODS_TEMPLATES = (
+    ("b", "sanbaihuan_huowu_goods_b.png"),   # 蓝钱袋
+    ("r", "sanbaihuan_huowu_goods_r.png"),   # 红苹果
+    ("g", "sanbaihuan_huowu_goods_g.png"),   # 绿信封
+    ("p", "sanbaihuan_huowu_goods_p.png"),   # 紫裙
+    ("o", "sanbaihuan_huowu_goods_o.png"),   # 金罐
+)
+GOODS_THRESHOLD = 0.85        # 实测：正确类型 ≥0.98，异类 ≤0.70，特殊棋子 ≤0.61
 
 # ---- 面板判据（用户 2026-12-03 指定：书脊模板消失=游戏结束）----
 PANEL_TEMPLATE = "sanbaihuan_huowu_panel.png"
-PANEL_BAND = (330, 280, 430, 580)   # 书脊搜索条带（含余量）
+PANEL_BAND = (240, 210, 500, 660)   # 书脊搜索条带（含面板拖动余量 ±~80px）
 PANEL_THRESHOLD = 0.9               # 面板帧 1.000 / 负帧 ≤0.144
 PANEL_MISS_POLLS = 3                # 连续未命中轮数 → 面板关闭
+FULL_CHECK_INTERVAL = 5.0           # 条带未命中后的全帧兜底限频（秒）
 
 # ---- 节奏（秒）----
 CLICK_GAP = 0.55              # 每次消除后等待盘面稳定（实测 <0.5s 落定，留余量）
@@ -78,52 +105,102 @@ MAX_FAIL_STREAK = 4           # 连续点击盘面不变（识别错误兜底）
 
 _DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _MEMO = {}
+_ORIGIN_CACHE = None   # (最近定位帧, 是否含全帧兜底, 网格原点或 None)
+_LAST_FULL_CHECK = 0.0  # 上次条带未命中后做全帧兜底的时刻（限频用）
 
 
-def classify_cell(cell):
-    """单格 BGR 像素 → 类型字符（"." 空 / b r g p o / "?" 未知）。
+def _goods_templates():
+    """五种货物灰度模板列表 [(letter, ndarray)]（map 模板缓存，缺失跳过）。"""
+    out = []
+    for letter, icon in GOODS_TEMPLATES:
+        tpl = game_map._load_template(icon)
+        if tpl is not None:
+            out.append((letter, tpl))
+    return out
 
-    cell: H×W×3 BGR ndarray（格中心采样区）。
+
+def classify_cell(cell, templates=None):
+    """单格 BGR 像素 → 类型字符（"." 空 / b r g p o / "?" 特殊棋子）。
+
+    cell: (2·(CELL_HALF+CELL_SEARCH))² × 3 BGR ndarray（格心采样区，
+    含对齐搜索余量）。中心平色 = 空位；其余对五种货物模板做灰度归一化
+    相关，最高分 ≥ GOODS_THRESHOLD 取字母，否则 "?"——普通棋子只有
+    五种，其余一律按特殊棋子处理（2026-12-04 用户规则）。
     """
-    mean_b, mean_g, mean_r = cell.reshape(-1, 3).mean(axis=0)
-    bright = cell.mean(axis=2)
+    m = CELL_HALF + CELL_SEARCH
+    center = cell[m - CELL_HALF:m + CELL_HALF, m - CELL_HALF:m + CELL_HALF]
+    bright = center.mean(axis=2)
     if bright.std() < EMPTY_STD or bright.mean() < EMPTY_MEAN:
         return "."
-    if mean_r - mean_g > 60:
-        return "r"
-    if mean_g - mean_r > 30 and mean_g - mean_b > 10:
-        return "g"
-    if mean_b - mean_g > 25 and mean_r - mean_g > 5:
-        return "p"
-    if mean_b - mean_g > 18 and mean_r <= mean_g:
-        return "b"
-    if mean_r - mean_g > 15 and mean_g - mean_b > 30:
-        return "o"
-    return "?"
+    if templates is None:
+        templates = _goods_templates()
+    if not templates:
+        return "?"
+    gray = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
+    best_letter, best_score = "?", GOODS_THRESHOLD
+    for letter, tpl in templates:
+        if tpl.shape[0] > gray.shape[0] or tpl.shape[1] > gray.shape[1]:
+            continue
+        score = float(cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED).max())
+        if score >= best_score:
+            best_letter, best_score = letter, score
+    return best_letter
 
 
-def cell_center(row, col):
-    """格 (row, col) → 窗口相对点击中心坐标。"""
-    x = int(GRID_ORIGIN[0] + GRID_STEP * col)
-    y = int(GRID_ORIGIN[1] + GRID_STEP * row)
+def locate(frame_bgr, fallback=False):
+    """书脊模板定位 → 网格原点（窗口坐标）或 None（面板不在场）。
+
+    同一帧对象重复调用命中缓存（is_ready 与 read_board 共享一次匹配）。
+    fallback=True 时条带未命中再全帧兜底——面板在场语境（play 内）直接
+    使用；跟踪线程 is_ready 条带未命中走 5s 限频兜底（见 is_ready）。
+    """
+    global _ORIGIN_CACHE
+    if frame_bgr is None:
+        return None
+    cached = _ORIGIN_CACHE
+    # 条带结果（不含兜底）可被后续兜底调用复用并升级；兜底结果直接复用
+    if cached is not None and cached[0] is frame_bgr \
+            and (cached[1] or not fallback):
+        return cached[2]
+    score, pt = game_map.best_match_np(
+        frame_bgr, PANEL_TEMPLATE, region=PANEL_BAND)
+    if score < PANEL_THRESHOLD and fallback:
+        score, pt = game_map.best_match_np(frame_bgr, PANEL_TEMPLATE)
+    origin = None
+    if score >= PANEL_THRESHOLD:
+        origin = (pt[0] + GRID_FROM_SPINE[0], pt[1] + GRID_FROM_SPINE[1])
+    _ORIGIN_CACHE = (frame_bgr, fallback, origin)
+    return origin
+
+
+def cell_center(row, col, origin):
+    """格 (row, col) → 窗口相对点击中心坐标（origin 为 locate 返回值）。"""
+    x = int(origin[0] + GRID_STEP * col)
+    y = int(origin[1] + GRID_STEP * row)
     return x, y
 
 
-def read_board(bgr):
-    """整盘读取 → 8×8 类型网格（元组套元组，可作 memo 键）。"""
+def read_board(bgr, origin=None):
+    """整盘读取 → 8×8 类型网格（元组套元组，可作 memo 键）；面板不在场返回 None。"""
+    if origin is None:
+        origin = locate(bgr)
+        if origin is None:
+            return None
     h, w = bgr.shape[:2]
+    m = CELL_HALF + CELL_SEARCH
+    templates = _goods_templates()
     rows = []
     for r in range(GRID_N):
-        y = int(GRID_ORIGIN[1] + GRID_STEP * r)
+        y = int(origin[1] + GRID_STEP * r)
         line = []
         for c in range(GRID_N):
-            x = int(GRID_ORIGIN[0] + GRID_STEP * c)
-            l, t = max(0, x - CELL_HALF), max(0, y - CELL_HALF)
-            rr, bb = min(w, x + CELL_HALF), min(h, y + CELL_HALF)
-            if rr - l < 8 or bb - t < 8:
+            x = int(origin[0] + GRID_STEP * c)
+            l, t = max(0, x - m), max(0, y - m)
+            rr, bb = min(w, x + m), min(h, y + m)
+            if rr - l < 2 * m or bb - t < 2 * m:
                 line.append("?")
                 continue
-            line.append(classify_cell(bgr[t:bb, l:rr]))
+            line.append(classify_cell(bgr[t:bb, l:rr], templates))
         rows.append(tuple(line))
     return tuple(rows)
 
@@ -212,12 +289,22 @@ def mask_cells(grid, cells):
 
 
 def is_ready(frame_bgr):
-    """单帧判定面板是否在场（wait_handler 每轮询触发，条带匹配 ~10ms）。"""
+    """单帧判定面板是否在场（wait_handler 每轮询触发，条带匹配 ~3ms）。
+
+    条带未命中时限频全帧兜底（≥FULL_CHECK_INTERVAL 一次，~28ms）：
+    面板被拖出条带时跟踪线程仍能发现并接管，避免人物被模态面板挡住
+    站定、寻路停滞看门狗补点任务链接（2026-12-04 实机）。
+    """
+    global _LAST_FULL_CHECK
     if frame_bgr is None:
         return False
-    score, _pt = game_map.best_match_np(
-        frame_bgr, PANEL_TEMPLATE, region=PANEL_BAND)
-    return score >= PANEL_THRESHOLD
+    if locate(frame_bgr) is not None:
+        return True
+    now = time.time()
+    if now - _LAST_FULL_CHECK < FULL_CHECK_INTERVAL:
+        return False
+    _LAST_FULL_CHECK = now
+    return locate(frame_bgr, fallback=True) is not None
 
 
 def _ocr_score(img):
@@ -231,8 +318,8 @@ def _ocr_score(img):
     return int(digits) if digits else None
 
 
-def _click_cell(win, row, col):
-    x, y = cell_center(row, col)
+def _click_cell(win, row, col, origin):
+    x, y = cell_center(row, col, origin)
     human_click(win, x, y)
 
 
@@ -260,7 +347,7 @@ def _confirm_gone(win, polls=PANEL_MISS_POLLS):
     """面板连续未命中确认消失（防单帧掉分误判；消失后禁止再点世界）。"""
     for _ in range(polls):
         _img, bgr = _capture_bgr(win)
-        if bgr is not None and is_ready(bgr):
+        if bgr is not None and locate(bgr, fallback=True) is not None:
             return False
         time.sleep(POLL_GAP)
     return True
@@ -273,11 +360,12 @@ def _wait_filled(win, deadline):
     stable = 0
     while time.time() < deadline and time.time() - t0 < FILL_TIMEOUT:
         _img, bgr = _capture_bgr(win)
-        if bgr is None or not is_ready(bgr):
+        origin = locate(bgr, fallback=True) if bgr is not None else None
+        if origin is None:
             time.sleep(POLL_GAP)
             continue
-        grid = read_board(bgr)
-        if grid == last:
+        grid = read_board(bgr, origin)
+        if grid is not None and grid == last:
             stable += 1
             if stable >= 1 and find_groups(grid):
                 return grid
@@ -314,7 +402,8 @@ def play(win, first_img=None, prefix="300环"):
             time.sleep(0.1)
             continue
         bgr = game_map.bgr_frame(img)
-        if not is_ready(bgr):
+        origin = locate(bgr, fallback=True)
+        if origin is None:
             panel_miss += 1
             img = None
             if panel_miss >= PANEL_MISS_POLLS:
@@ -323,7 +412,7 @@ def play(win, first_img=None, prefix="300环"):
             time.sleep(POLL_GAP)
             continue
         panel_miss = 0
-        grid = read_board(bgr)
+        grid = read_board(bgr, origin)
         # 上一步无效兜底：盘面与点击前完全一致 → 该格识别错误，屏蔽后重选
         if clicked_grid is not None and clicked_cell is not None \
                 and grid == clicked_grid:
@@ -348,7 +437,7 @@ def play(win, first_img=None, prefix="300环"):
             if cells is None:
                 cells = max(moves, key=len)
             y, x = cells[0]
-            _click_cell(win, y, x)
+            _click_cell(win, y, x, origin)
             clicked_grid = grid
             clicked_cell = (y, x)
             clicks += 1
@@ -356,7 +445,7 @@ def play(win, first_img=None, prefix="300环"):
             time.sleep(CLICK_GAP)
             if clicks % SCORE_LOG_EVERY == 0:
                 im_chk, bgr_chk = _capture_bgr(win)
-                if bgr_chk is not None and is_ready(bgr_chk):
+                if bgr_chk is not None and locate(bgr_chk, fallback=True):
                     last_score = _ocr_score(im_chk)
                     log(f"[{prefix}]整理货物：已消除 {clicks} 次，"
                         f"当前分数 {last_score}，本步组大小 {len(cells)}"
@@ -369,17 +458,18 @@ def play(win, first_img=None, prefix="300环"):
         switched = None
         panel_lost = False
         for (y, x) in cands:
-            _click_cell(win, y, x)
+            _click_cell(win, y, x, origin)
             time.sleep(SPECIAL_WAIT)
             _im2, bgr2 = _capture_bgr(win)
-            if bgr2 is None:
-                continue
-            if not is_ready(bgr2):
+            origin2 = locate(bgr2, fallback=True) if bgr2 is not None else None
+            if origin2 is None:
                 # 面板可能已关闭：确认后立即停手（绝不再点世界）
-                if _confirm_gone(win):
+                if bgr2 is not None and _confirm_gone(win):
                     panel_lost = True
+                else:
+                    continue
                 break
-            grid2 = read_board(bgr2)
+            grid2 = read_board(bgr2, origin2)
             if grid2 != grid:
                 switched = grid2
                 break
@@ -390,14 +480,13 @@ def play(win, first_img=None, prefix="300环"):
             # 特殊棋子可能延迟刷出：等一下重读
             time.sleep(STUCK_WAIT)
             _im3, bgr3 = _capture_bgr(win)
-            if bgr3 is None:
-                continue
-            if not is_ready(bgr3):
-                if _confirm_gone(win):
+            origin3 = locate(bgr3, fallback=True) if bgr3 is not None else None
+            if origin3 is None:
+                if bgr3 is not None and _confirm_gone(win):
                     reason = "面板已关闭"
                     break
                 continue
-            grid3 = read_board(bgr3)
+            grid3 = read_board(bgr3, origin3)
             if find_groups(grid3) or special_candidates(grid3) != cands:
                 switched = grid3
         if switched is None:
@@ -428,7 +517,8 @@ def play(win, first_img=None, prefix="300环"):
         ok = True
     else:
         check_img = win.capture(force_activate=False)
-        if check_img is not None and is_ready(game_map.bgr_frame(check_img)):
+        check_bgr = game_map.bgr_frame(check_img) if check_img is not None else None
+        if check_bgr is not None and locate(check_bgr, fallback=True):
             log(f"[{prefix}]整理货物：{reason}，面板仍在，Esc 兜底关闭"
                 f"（本环大概率被跳过）", "WARN")
             _press_esc(win)

@@ -770,7 +770,10 @@
             flex-direction: row; align-items: center; gap: 12px; padding: 12px;
         }
         .dash-status-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-        .dash-status-line1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
+        .dash-status-line1 {
+            display: flex; align-items: center; gap: 7px;
+            min-width: 0; overflow: hidden;
+        }
         .dash-status-name {
             font-size: 14px; font-weight: 600; color: var(--text);
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -800,6 +803,17 @@
         .dash-pnum {
             font-family: 'Consolas', monospace; font-size: 11px;
             color: var(--text-dim); flex-shrink: 0; white-space: nowrap;
+        }
+        /* 人物/召唤兽默认战斗动作：看板弱化小标签（只读，设置页修改；
+           直接跟在 ID 后，不单独占行） */
+        .dash-battle-line {
+            display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+        }
+        .dash-battle-tag {
+            display: inline-flex; align-items: center;
+            padding: 0 7px; line-height: 16px; border-radius: 9px;
+            border: 1px solid var(--border); color: var(--text-dim);
+            font-size: 10px; white-space: nowrap;
         }
         .dash-status-actions {
             display: flex; flex-direction: column; align-items: stretch;
@@ -1357,6 +1371,8 @@
                     <div class="dash-status-line1">
                         <span class="dash-status-name" id="dash-name">未选择窗口</span>
                         <span class="dash-rid" id="dash-rid"></span>
+                        <!-- 人物/召唤兽默认战斗动作：弱化小标签（只读，设置页修改） -->
+                        <span class="dash-battle-line" id="dash-battle-line"></span>
                         <span id="dash-badges"></span>
                     </div>
                     <div class="dash-status-meta" id="dash-meta"></div>
@@ -2704,6 +2720,7 @@
     let startErrTimer = null;  // 启动拦截横幅自动隐藏计时器
     let bossHotkey = '';    // 老板键名（启动/停止按钮文案提示；none 时为空）
     let runtimeStatus = null;   // 任务运行状态（get_runtime_status 轮询，看板展示）
+    let currentBattleActions = null;  // 当前角色默认战斗动作（看板人物/召唤兽小标签）
     let progressData = null;    // 任务进度汇总（get_task_progress 轮询）
     let verifying = false;      // 验证请求在途标记（防连点，回程/领取/巫医共用）
     /* ---- 多窗口舰队（2026-11-22） ---- */
@@ -2742,6 +2759,7 @@
     const dashRid = document.getElementById('dash-rid');
     const dashBadges = document.getElementById('dash-badges');
     const dashMeta = document.getElementById('dash-meta');
+    const dashBattleLine = document.getElementById('dash-battle-line');
     const dashBarFill = document.getElementById('dash-bar-fill');
     const dashPnum = document.getElementById('dash-pnum');
     const dashStart = document.getElementById('dash-start');
@@ -3029,6 +3047,8 @@
             const type = container.querySelector('input:checked');
             const v = (type && type.value === '法术') ? skillSel.value
                 : (type ? type.value : '攻击');
+            if (currentBattleActions) currentBattleActions[name] = v;
+            renderDash();  // 看板人物/召唤兽小标签即时同步
             callPython('save_battle_action', name, v);
         };
         BATTLE_TYPES[name].forEach(t => {
@@ -3421,6 +3441,33 @@
         winTabList.addEventListener('scroll', updateTabScrollHints);
     }
 
+    /* 看板人物/召唤兽默认战斗动作小标签：设置与当前行角色一致才显示，
+       避免切换窗口过渡帧回显上一个角色的配置。 */
+    function renderDashBattleTags(row) {
+        if (!dashBattleLine) return;
+        const acts = currentBattleActions;
+        const match = !!row && !!acts && !!acts.role && !!row.role_id
+            && String(row.role_id) === acts.role;
+        if (!match || (!acts.char && !acts.beast)) {
+            dashBattleLine.innerHTML = '';
+            dashBattleLine.style.display = 'none';
+            return;
+        }
+        dashBattleLine.style.display = '';
+        // 法术技能存的是「技能C-R」，展示压成「法术C-R」；攻击/防御等原样
+        const fmt = function (v) {
+            if (!v) return '—';
+            return /^技能/.test(v) ? '法术' + v.slice(2) : v;
+        };
+        const charText = fmt(acts.char);
+        const beastText = fmt(acts.beast);
+        // 单个胶囊：人物/召唤兽按固定顺序，斜杠前=人物、斜杠后=召唤兽
+        dashBattleLine.innerHTML = '<span class="dash-battle-tag" title="'
+            + esc('人物 ' + charText + ' · 召唤兽 ' + beastText
+                  + '（设置页可修改）')
+            + '">' + esc(charText + '/' + beastText) + '</span>';
+    }
+
     /* 当前窗口状态卡：印章 / 名称 / 阶段 / 今日进度 / 本窗口启停 / 方案。 */
     function renderDashStatus(row, state) {
         if (!dashSeal) return;
@@ -3433,6 +3480,7 @@
             dashMeta.innerHTML = '<span class="phase-chip">未选择窗口</span>';
             dashBarFill.style.width = '0%';
             dashPnum.innerText = '';
+            renderDashBattleTags(null);
             dashStart.innerText = '启动本窗口';
             dashStart.disabled = true;
             dashStart.title = '请先到「多开管理」选择窗口';
@@ -3464,6 +3512,7 @@
         if (row.other_instance) badges.push('<span class="fleet-badge warn">另一实例运行中</span>');
         if (row.window_busy) badges.push('<span class="fleet-badge warn">窗口占用中</span>');
         dashBadges.innerHTML = badges.join('');
+        renderDashBattleTags(row);
         // 阶段/任务/场次/队伍（运行中）；未启动给今日计划
         const meta = [];
         if (runningRow) {
@@ -5772,6 +5821,9 @@
             if (el && counts[mode] !== undefined) el.innerText = counts[mode];
         }
         const battle = info.battle || {};
+        // 看板小标签（本包设置属于哪个角色；切换窗口过渡帧靠角色比对避免回显旧配置）
+        currentBattleActions = {role: info.role ? String(info.role) : '',
+                                char: battle.char || '', beast: battle.beast || ''};
         for (const [name, b] of [['char', charBattle], ['beast', beastBattle]]) {
             const v = battle[name];
             if (!v) continue;
