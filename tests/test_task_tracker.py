@@ -253,6 +253,125 @@ def test_track_task_link_line_missed_by_ocr_uses_underline(monkeypatch):
     assert ok and clicks == [(68, 261)]
 
 
+def test_track_task_missing_link_evidence_enhanced_recover(monkeypatch):
+    """绿字存在但无链接证据时，增强二次识别找回被漏读的链接行。
+
+    2026-12-04 实证：同帧区域快引擎漏读带下划线的链接行，3x 对比度
+    增强后可读全。行级兜底在「有绿字但没有下划线/坐标证据」时触发
+    增强重识别一次，用完整行集重走锚点/内容/绿字选择。
+    """
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[252:270, 31:110:8] = (0, 255, 0)   # 正文绿字（散碎笔画）
+    img[268:290, 54:227:8] = (0, 255, 0)
+    # 被漏读的链接行在正文下方：文字 + 45px 下划线（正文框底 +8px
+    # 的像素下划线扫描窗口够不到，只有增强行集才带出该行）
+    img[294:311, 28:229:8] = (0, 255, 0)
+    img[314, 46:91] = (0, 255, 0)
+    normal = [("相助[江湖历练任务]", [55, 223, 198, 247], 0.99),
+              ("宝（猴宝宝、", [31, 252, 110, 270], 0.94),
+              ("宝宝）并将其带回给主人", [54, 268, 227, 290], 0.97)]
+    enhanced = normal + [("到五指山抓回出逃的召唤兽宝",
+                          [28, 294, 229, 312], 0.99)]
+    clicks, calls = [], []
+
+    class FakeWin:
+        def capture(self, force_activate=False):
+            return Image.fromarray(img)
+
+    monkeypatch.setattr(task_tracker, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(task_tracker, "ocr_track_enhanced",
+                        lambda img_np, title_rect=None:
+                        calls.append(title_rect) or enhanced)
+    ok, info = task_tracker.track_task(FakeWin(), "江湖历练任务", retries=2,
+                                       pre_items=(normal, img))
+    assert ok
+    assert calls == [[55, 223, 198, 247]]  # 增强一次，标题条透传贴回原帧
+    assert clicks == [(68, 312)]           # 链接行下划线上方 2px
+
+
+def test_track_task_missing_link_evidence_no_gain_falls_back(monkeypatch):
+    """增强重识别没有新行：只增强一次，仍退回原行级点击（不空转）。"""
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[252:270, 31:110:8] = (0, 255, 0)
+    img[268:290, 54:227:8] = (0, 255, 0)
+    items = [("相助[江湖历练任务]", [55, 223, 198, 247], 0.99),
+             ("宝（猴宝宝、", [31, 252, 110, 270], 0.94),
+             ("宝宝）并将其带回给主人", [54, 268, 227, 290], 0.97)]
+    clicks, calls = [], []
+
+    class FakeWin:
+        def capture(self, force_activate=False):
+            return Image.fromarray(img)
+
+    monkeypatch.setattr(task_tracker, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(task_tracker, "ocr_track_enhanced",
+                        lambda img_np, title_rect=None:
+                        calls.append(title_rect) or items)
+    ok, info = task_tracker.track_task(FakeWin(), "江湖历练任务", retries=2,
+                                       pre_items=(items, img))
+    assert ok and len(calls) == 1  # 每次跟踪至多增强一次
+    assert len(clicks) == 1        # 退回原行级选择（正文绿字行之一）
+    x, y = clicks[0]
+    assert (31 <= x <= 110 and 252 <= y <= 270) \
+        or (54 <= x <= 227 and 268 <= y <= 290)
+
+
+def test_track_task_require_coord_enhanced_recovers_link(monkeypatch):
+    """require_coord 坐标行漏读时，增强二次识别找回链接行后正常点击。"""
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[255:268, 25:145:8] = (0, 255, 0)   # 替身行文字
+    img[287, 24:115] = (0, 255, 0)         # 替身行下划线
+    img[255:268, 60:215:8] = (0, 255, 0)   # 链接行文字
+    img[270, 189:220] = (0, 255, 0)        # 链接行下划线
+    normal = [("五环[五环]", [14, 233, 100, 253], 0.99),
+              ("24载的替身[1/5]", [19, 262, 139, 293], 0.90)]
+    enhanced = normal + [("去找大雁塔二层(13，47)情缘",
+                          [20, 249, 224, 276], 0.96)]
+    clicks, calls = [], []
+
+    class FakeWin:
+        def capture(self, force_activate=False):
+            return Image.fromarray(img)
+
+    monkeypatch.setattr(task_tracker, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(task_tracker, "ocr_track_enhanced",
+                        lambda img_np, title_rect=None:
+                        calls.append(title_rect) or enhanced)
+    ok, info = task_tracker.track_task(FakeWin(), "五环", retries=2,
+                                       pre_items=(normal, img),
+                                       require_coord=True)
+    assert ok and len(calls) == 1
+    assert clicks == [(204, 268)]  # 链接下划线上方 2px（同正常坐标路径）
+
+
+def test_track_task_link_evidence_present_skips_enhanced(monkeypatch):
+    """正常帧已有下划线链接证据：不触发增强二次识别（零额外开销）。"""
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[255:268, 60:215:8] = (0, 255, 0)
+    img[270, 189:220] = (0, 255, 0)
+    items = [("五环[五环]", [14, 233, 100, 253], 0.99),
+             ("去找大雁塔二层(13，47)情缘", [20, 249, 224, 276], 0.96)]
+    clicks = []
+
+    class FakeWin:
+        def capture(self, force_activate=False):
+            return Image.fromarray(img)
+
+    monkeypatch.setattr(task_tracker, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+
+    def no_enh(*a, **k):
+        raise AssertionError("有下划线证据时不应增强重识别")
+
+    monkeypatch.setattr(task_tracker, "ocr_track_enhanced", no_enh)
+    ok, info = task_tracker.track_task(FakeWin(), "五环", retries=0,
+                                       pre_items=(items, img))
+    assert ok and clicks == [(204, 268)]
+
+
 def test_track_task_low_contrast_enhanced_fallback(monkeypatch):
     """正常 OCR 漏行无绿字时，增强重识别补偿把绿字链接行找回。
 

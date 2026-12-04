@@ -67,6 +67,7 @@ import re
 import time
 from datetime import datetime
 
+import numpy as np
 from PIL import Image
 
 from ..core import app_utils
@@ -75,6 +76,7 @@ from ..core import poem_bank
 from ..core import settings
 from ..core import user_data
 from ..core.app_utils import log, norm_text
+from ..device import bag
 from ..device import items as item_catalog
 from ..device import map as game_map
 from ..device import map_nav
@@ -793,6 +795,12 @@ def _wait_tracked(win, prefix=TAG, timeout=TRACK_VERIFY_TIMEOUT):
 # 追踪行「<NPC名>正到处找饱学之士回答他的千古谜题，前往一试吧！」，
 # 行首 NPC 名是本环唯一可变部分（灵儿/马面…）。
 QUIZ_TRACK_MARKER = "正到处找"
+# 灵心巧手追踪行前缀标记（2026-12-04 用户实机，见 _track_sig_key）：
+# 追踪行「<NPC名>收藏了神秘宝贝，过去打听一下吧！。」——环名不在正文，
+# 行首 NPC 名是本环唯一可变部分（飞龙神兵→灵兽大仙→顶天柱…）。默认
+# 标题+首行签名相似度 0.818 被当 OCR 抖动过滤，任务推进后不点新链接，
+# 人物站定不动（2026-12-04 21:38 实机：灵兽大仙腿空等 ~2 分钟）。
+LINGXIN_TRACK_MARKER = "收藏了神秘宝贝"
 
 
 def _track_sig_key(items, img_np):
@@ -815,7 +823,14 @@ def _track_sig_key(items, img_np):
     立即检出；行首名未读出（过渡帧）返回空串——不作变化信号也不点击，
     等下一轮复读。
 
-    环名不在首行的其他环（给与/挖宝等，如「快去找到一个9-12属性的
+    2026-12-04 用户实机（灵心巧手）：追踪行「X收藏了神秘宝贝，过去
+    打听一下吧！。」环名不在正文，行首 NPC 名频繁变化（飞龙神兵→
+    灵兽大仙→顶天柱…），默认签名相似度 0.818 同样被当抖动过滤——
+    任务已变灵兽大仙、追踪链接可点，人物却站定不动约 2 分钟。按
+    标记词取行首 NPC 名后：名称切换立即检出，标点/单字抖动仍过滤；
+    行首名未读出返回空串，等下一轮复读。
+
+    未列标记词的其他环（给与/挖宝等，如「快去找到一个9-12属性的
     炼妖石…」）沿用默认标题+首行签名，行为不变。
     """
     task = task_tracker.find_task(
@@ -835,7 +850,158 @@ def _track_sig_key(items, img_np):
         if target and target != body:
             return norm_text(f"千古一题|{target}")
         return ""
+    if "灵心巧手" in ring:  # 灵心巧手：正文不含环名，行首 NPC 名是变量
+        target = body.split(LINGXIN_TRACK_MARKER, 1)[0]
+        if target and target != body:
+            return norm_text(f"灵心巧手|{target}")
+        return ""
     return task_tracker.task_signature(task)
+
+
+# ---- 对话区 OCR 补充门控（2026-12-04 性能方案，用户确认 1+2）----
+# 300环 NPC 选项对话没有标准对话框边框（2026-11-26 实机：萧举人与
+# 「一切就交给我吧」同款），此前为保险直接关闭 follow 的对话模板门控
+# （dialog_tpl_gate=False），代价是无对话框的寻路帧也每 0.5s 全量 OCR
+# 对话区——py-spy 实测占任务线程忙时 56.5%，单项 ~0.6 CPU 核。
+# 现改为「补充门控 + 重开模板门控」，标准模板未命中时按以下条件放行：
+#   1. 当前环型依赖对话区 OCR：给与环（给与/双选一面板只能用对话区
+#      OCR 文本判定，2026-11-27 实机：模板在掩码帧上只有 0.267）、
+#      千古一题（无边框暗色问答对话框靠绿字选项行兜底）、灵心巧手
+#      （「一切就交给我吧」无边框）、天下无贼（入口选项/规则面板靠
+#      对话区文本判定）。**站定才逐轮放行**：这些环的选项/面板都
+#      在人物站定后出现，行走途中交给条件 2/3（2026-12-04 实跑：
+#      给与环行走段逐轮 OCR 仍烧 ~1.15 核）；给与环另加给与面板
+#      条带模板，站定判定被背景动画干扰时也能及时接管面板；
+#   2. 对话区存在「暗底亮绿文字行」——无边框选项对话的通用廉价判据，
+#      误报只多付一次 OCR，不产生动作；
+#   3. 距上次放行满 DIALOG_GATE_FALLBACK 秒——兜底周期，任何漏检的
+#      对话/面板最多延迟 5s 被读到（300环选项对话都在人物站定时出现、
+#      不会像巫医弹窗那样等久自动消失）。
+# 追踪文案不可读时不启用条件 1（退出到条件 3 的 5s 兜底），避免猜测。
+DIALOG_GATE_FALLBACK = 5.0        # 无信号时的兜底 OCR 周期（秒）
+DIALOG_GATE_STILL_SECONDS = 1.0    # 位置文字区连续静止该秒数才按站定逐轮放行
+DIALOG_GATE_OPTION_MIN_PX = 30     # 绿字行最少亮绿像素数
+DIALOG_GATE_OPTION_SPAN = 120      # 绿字行最少横向跨度（像素）
+DIALOG_GATE_OPTION_RUNS = 12       # 绿字行最少文字笔画段数（排除大块植被）
+DIALOG_GATE_OPTION_AVG_RUN = 10.0  # 笔画段平均长度上限（文字笔画短而碎）
+DIALOG_GATE_OPTION_BG = 95         # 行内非绿像素亮度中位数上限（暗色对话框底）
+# 给与面板标题（give_title 32x114 横幅）搜索条带：2026-12-04 实机帧
+# 标定，标题中心 (503,346)，面板范围 x510-865/y260-630，四周留 ≥50px；
+# 面板可拖动，条带外漏检由条件 3 的 5s 兜底自愈（只用于「提前放行」，
+# 不用于「判定不在场」）
+GIVE_PANEL_BAND = (440, 240, 900, 660)
+
+# 最近一次可读的追踪面板文本（_extra_dialog_handler 每轮更新；
+# 空/不可读时不覆盖，环型放行判据见 _dialog_ring_needs_ocr）
+_DIALOG_GATE_TEXT = ""
+# 上次放行对话区 OCR 的时间（兜底周期计时）
+_DIALOG_GATE_LAST_FORCE = 0.0
+# 位置文字区像素静止计时（站定判定，零 OCR ~0.1ms/次）
+_DIALOG_GATE_STILL = PositionStillness()
+
+
+def _reset_dialog_gate():
+    """复位门控状态（每次 follow 轮次开始前调用，防跨轮残留）。"""
+    global _DIALOG_GATE_TEXT, _DIALOG_GATE_LAST_FORCE
+    _DIALOG_GATE_TEXT = ""
+    _DIALOG_GATE_LAST_FORCE = 0.0
+    _DIALOG_GATE_STILL.reset()
+
+
+def _dialog_ring_needs_ocr(text):
+    """当前环型是否依赖对话区 OCR（给与/答题/画符/无贼，见门控说明）。"""
+    text = text or ""
+    if not text:
+        return False  # 文案不可读：不猜环型，靠 5s 兜底
+    if "千古" in text or _fuzzy_contains(text, "千古谜题", threshold=0.75):
+        return True
+    if "灵心巧手" in text or "收藏了神秘宝贝" in text:
+        return True
+    if "无贼" in text or "遭贼骚扰" in text:
+        return True
+    if _give_ring_text(text):
+        return True
+    return False
+
+
+def _give_ring_text(text):
+    """追踪文本是否给与环（面板只能用对话区 OCR 文本判定）。"""
+    text = text or ""
+    return "急人所急" in text or "雅誉" in text \
+        or any(k in text for k in ("交给", "给予", "给与"))
+
+
+def _give_panel_band_present(img):
+    """给与面板标题条带命中（站定判定被动画干扰时的及时放行信号）。"""
+    try:
+        bgr = game_map.bgr_frame(img)
+        return game_map.match_frame_np(
+            bgr, bag.GIVE_TITLE_ICON, region=GIVE_PANEL_BAND) is not None
+    except Exception:  # noqa: BLE001 —— 判定失败按未命中（走兜底周期）
+        return False
+
+
+def _green_option_row_present(img):
+    """对话区是否存在「暗底亮绿文字行」（无边框选项对话的廉价判据）。
+
+    亮绿（链接/选项同色，GREEN_BRIGHT_MIN）像素按行统计：选项文字是
+    短笔画碎段、横向跨度长（≥120px），且压在暗色对话框底上（非绿像素
+    亮度中位数 ≤95）；植被/亮背景的亮绿是连续大块或高亮背景，不满足
+    笔画段数与暗底条件。判据只用于「放不放行 OCR」：误报仅多付一次
+    对话区 OCR，不会触发任何点击。
+    """
+    try:
+        arr = np.asarray(img)
+        l, t, r, b = task_tracker.DIALOG_REGION
+        roi = arr[t:b, l:r, :3].astype(np.int16)
+        mask = task_tracker.green_mask(roi, task_tracker.GREEN_BRIGHT_MIN)
+        row_px = mask.sum(axis=1)
+        for y in np.nonzero(row_px >= DIALOG_GATE_OPTION_MIN_PX)[0]:
+            row = mask[y]
+            cols = np.nonzero(row)[0]
+            if cols.size < DIALOG_GATE_OPTION_RUNS:
+                continue
+            span = int(cols[-1] - cols[0] + 1)
+            if span < DIALOG_GATE_OPTION_SPAN:
+                continue
+            n_runs = int(np.count_nonzero(np.diff(cols) > 1)) + 1
+            if n_runs < DIALOG_GATE_OPTION_RUNS \
+                    or cols.size / n_runs > DIALOG_GATE_OPTION_AVG_RUN:
+                continue
+            gray = roi[y].mean(axis=1)
+            bg = gray[~row]
+            if bg.size and float(np.median(bg)) <= DIALOG_GATE_OPTION_BG:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 —— 判定异常按放行处理（安全优先）
+        return True
+
+
+def _dialog_extra_gate(img):
+    """follow dialog_extra_gate 回调：补充放行对话区 OCR（见上方说明）。"""
+    global _DIALOG_GATE_LAST_FORCE
+    now = time.time()
+    text = _DIALOG_GATE_TEXT
+    if _dialog_ring_needs_ocr(text):
+        # 站定才逐轮放行：选项/面板都出现在人物站定后；行走途中交给
+        # 绿字判据与 5s 兜底（2026-12-04 实跑：给与环行走段逐轮 OCR
+        # 仍烧 ~1.15 核）。位置区像素判定被背景动画干扰时最坏退化为
+        # 5s 兜底，不误点、不卡死。
+        if _DIALOG_GATE_STILL.seconds(img) >= DIALOG_GATE_STILL_SECONDS:
+            _DIALOG_GATE_LAST_FORCE = now
+            return True
+        if _give_ring_text(text) and (
+                _give_panel_band_present(img)
+                or give_flow.give_choice_panel_open(img)):
+            _DIALOG_GATE_LAST_FORCE = now
+            return True
+    if _green_option_row_present(img):
+        _DIALOG_GATE_LAST_FORCE = now
+        return True
+    if now - _DIALOG_GATE_LAST_FORCE >= DIALOG_GATE_FALLBACK:
+        _DIALOG_GATE_LAST_FORCE = now
+        return True
+    return False
 
 
 def _claim_or_continue(win, state, prefix=TAG):
@@ -1003,6 +1169,7 @@ def run_loop(win, cycle_interval=3.0):
         # 会重新注入（防上一轮超时/异常后计划残留到其它环的战斗）
         battle_lib.clear_battle_plan()
         _capture_reset()
+        _reset_dialog_gate()
         ok, info = follow_task(
             win, TASK_TITLE,
             timeout=TRACK_WAIT_TIMEOUT if waiting_tracker else FOLLOW_TIMEOUT,
@@ -1011,10 +1178,15 @@ def run_loop(win, cycle_interval=3.0):
             # 剧情过渡（200环剧情环，2026-11-28）：任务栏复核确认任务仍在
             # 时，追踪面板缺席不判完成——照常处理剧情对话，等面板回归
             panel_absent_gone=not waiting_tracker,
-            # 300环 NPC 对话框没有标准对话框边框：关闭模板门控，保证
-            # 「一切就交给我吧」等任务选项能被 OCR 并点击（用户 2026-11-26
-            # 实机对话框与萧举人同款无边框）
-            dialog_tpl_gate=False,
+            # 300环 NPC 选项对话没有标准对话框边框（2026-11-26 实机）：
+            # 重开模板门控省掉无对话框寻路帧的每轮全量 OCR，无边框对话
+            # 由 _dialog_extra_gate 补充放行（见该函数说明）
+            dialog_tpl_gate=True,
+            dialog_extra_gate=_dialog_extra_gate,
+            # 行走期跳过周期追踪面板 OCR（与修罗/五环/客栈/玄枢/五倍
+            # 同款）：任务文案只在到达/交互后变化，5s 安全帧 + 站定首帧
+            # 强制刷新兜底
+            walk_track_skip=True,
             known_green_options=tuple(DEFAULT_KNOWN_GREEN_OPTIONS)
             + TASK_ACCEPT_OPTIONS,
             extra_dialog_handler=_extra_dialog_handler,
@@ -1240,29 +1412,16 @@ def _underline_link_below(img_np, clause_rect, x0, x1):
     「…并将其交给村」+ 下一行「长夫人」）：after 只剩首字，子句行上的
     短下划线 <20px 进不了 green_text_center 的下划线路径，绿块回退点
     (218,278) 落在字底与下划线之间的空档，点击不触发寻路。向下紧邻行
-    扫亮绿实线（规则同 green_text_center：≥20px 连续段），点段中心上方
+    扫亮绿实线（规则统一在 task_tracker.underline_runs），点段中心上方
     2px；窗口只到子句行底 +34px，不会误点后续任务块的链接。
     """
-    h, w = img_np.shape[:2]
     y0 = max(0, int(clause_rect[3]))
-    y1 = min(h, int(clause_rect[3]) + GIVE_UNDERLINE_BELOW_DY)
-    l = max(0, int(x0))
-    r = min(w, int(x1))
-    if y1 - y0 < 3 or r - l < 20:
+    y1 = int(clause_rect[3]) + GIVE_UNDERLINE_BELOW_DY
+    runs = task_tracker.underline_runs(img_np, x0, y0, x1, y1)
+    if not runs:
         return None
-    mask = task_tracker.green_mask(img_np[y0:y1, l:r],
-                                   task_tracker.GREEN_BRIGHT_MIN)
-    for row_i in range(mask.shape[0]):
-        cols = mask[row_i].nonzero()[0]
-        if cols.size < 20:
-            continue
-        runs = task_tracker._col_runs(cols)
-        best = max(runs, key=lambda run: run[1] - run[0])
-        if best[1] - best[0] + 1 < 20:
-            continue
-        return (int(l + (best[0] + best[1]) // 2),
-                int(y0 + row_i - 2))
-    return None
+    row_y, start, end = runs[0]
+    return (int((start + end) // 2), int(row_y - 2))
 
 
 def _give_link_picker(items, img_np):
@@ -1271,8 +1430,10 @@ def _give_link_picker(items, img_np):
     几何约束同 track_task 内容采集：面板左列、锚点下方 _GIVE_LINK_MAX_DY
     内、至下一标题行为止；左列外行（任务变化浮字/对话框行）不参与并
     抹黑像素（防绿色残留污染定位，2026-11-08 玄枢轶闻 / 2026-11-19
-    五环同款教训）。目标行最右侧绿块由 green_text_center 定位（下划线
-    ≥20px 时优先下划线；单字短下划线退回绿块底部）。
+    五环同款教训）。下划线优先：目标名在子句行时由 green_text_center
+    定位（下划线 ≥20px 优先、单字短下划线退回绿块底部）；目标名整段在
+    下一行时先像素扫下一行链接下划线（_underline_link_below，无 OCR），
+    找不到才用下一行 OCR 框/条带补读——OCR 只负责确认子句语义。
     """
     region = task_tracker.track_content_region(img_np)
     base = region[0] if region is not None else None
@@ -1348,6 +1509,13 @@ def _give_link_picker(items, img_np):
             if alt is not None:
                 return alt
     else:
+        # 目标名整段在下一行：下划线优先——链接行即使被区域快引擎整行
+        # 漏读，下划线像素仍可定位（2026-12-04 同帧实证：增强/全帧 OCR
+        # 可读、区域快引擎漏读）；OCR 只用于确认子句语义。找不到下划线
+        # 才退回下一行 OCR 框/条带补读。
+        alt = _underline_link_below(img_np, clause_rect, col_lo, col_hi)
+        if alt is not None:
+            return alt
         target_rect = (lines[line_i + 1][0]
                        if line_i + 1 < len(lines) else None)
         if target_rect is None \
@@ -2873,7 +3041,12 @@ def _extra_dialog_handler(win, items, img_np):
     会话（对话关闭而追踪文案未变时补点追踪链接，见 _quiz_session_tick），
     再交给答题处理（非对应环零开销）。
     """
-    global _LAST_GIVE_TRY
+    global _LAST_GIVE_TRY, _DIALOG_GATE_TEXT
+    text = _task_text_from_items(items)
+    if TASK_TITLE in text:
+        # 环型放行判据的输入：只在读到追踪标题行时更新，战斗 UI/过渡帧的
+        # 文本不覆盖（防把战斗文本当环型猜错）
+        _DIALOG_GATE_TEXT = text
     if _capture_tick(win, items):
         return True
     # 双选一面板用对话区 OCR 文本判定：follow 传入的 img_np 是 OCR 掩码帧

@@ -1906,16 +1906,11 @@ def _locate_panel_link(items, img_np, kw):
         y1 = min(img_np.shape[0], rect[3] + 9)
         x0 = max(0, rect[0] - 2)
         x1 = min(img_np.shape[1], rect[2] + 60)
-        mask = task_tracker.green_mask(img_np[y0:y1, x0:x1].astype(int),
-                                       task_tracker.GREEN_BRIGHT_MIN)
-        runs = []
-        for rr in range(mask.shape[0]):
-            cols = np.where(mask[rr])[0]
-            if cols.size < 20 or task_tracker._longest_run_len(cols) < 20:
-                continue
-            for a, b in (seg for seg in task_tracker._col_runs(cols)
-                         if seg[1] - seg[0] + 1 >= 20):
-                runs.append((y0 + rr, x0 + (a + b) // 2))
+        # 下划线规则统一在 task_tracker.underline_runs（同行多段全取，
+        # 按关键词估计 x 配对最近段）
+        runs = [(row_y, (start + end) // 2) for row_y, start, end in
+                task_tracker.underline_runs(img_np, x0, y0, x1, y1,
+                                            all_runs=True)]
         if runs:
             yr, cx = min(runs, key=lambda r: abs(r[1] - est_cx))
             return cx, yr - 2

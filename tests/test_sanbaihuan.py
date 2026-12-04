@@ -1237,6 +1237,30 @@ def test_quiz_ring_signature_target_only():
     assert sig("的千古谜题，前往一试吧！") == ""  # 行首名未读出：不作信号
 
 
+def test_lingxin_ring_signature_target_only():
+    """灵心巧手签名只取行首目标 NPC 名（2026-12-04 用户实机）。
+
+    追踪行「X收藏了神秘宝贝，过去打听一下吧！。」环名不在正文，任务
+    推进只改行首 NPC 名（飞龙神兵→灵兽大仙：默认标题+首行签名相似度
+    0.818 ≥ 0.8 被当 OCR 抖动过滤，任务已变、链接可点却不点，人物
+    站定约 2 分钟）。签名只取目标名后切换立即检出、标点抖动仍过滤；
+    行首名未读出（过渡帧）返回空串，不作变化信号。
+    """
+    from src.workflows.follow import _signatures_similar
+
+    def sig(line):
+        return sb._track_sig_key(
+            _track_items("灵心巧手[江湖历练任务]", line), None)
+
+    a = sig("飞龙神兵收藏了神秘宝贝，过去打听一下吧！。")
+    b = sig("灵兽大仙收藏了神秘宝贝，过去打听一下吧！。")
+    assert a and b and a != b
+    assert not _signatures_similar(a, b)      # 飞龙神兵 → 灵兽大仙：立即检出
+    assert _signatures_similar(
+        b, sig("灵兽大仙收藏了神秘宝贝，过去打听一下吧"))  # 标点抖动过滤
+    assert sig("收藏了神秘宝贝，过去打听一下吧！。") == ""  # 行首名未读出
+
+
 # ---- 庭院打造类给与（灵宝物品，用户 2026-11-27） ----
 
 def _give_track_items(first, second):
@@ -1538,12 +1562,13 @@ def test_give_link_picker_target_first_char_merged_into_clause_row():
 
 
 def test_give_link_picker_recovers_target_missed_by_region_ocr(monkeypatch):
-    """目标名行被区域 OCR 漏检：子句行条带补读后点目标名（2026-11-30）。
+    """目标名行被区域 OCR 漏检：下划线优先，找不到才条带补读。
 
     实机「…9-12属性的炼 / 妖石(2点雅誉)，并将其交给 / 山贼之灵」：整块
-    追踪区 OCR 漏读「山贼之灵」整行，行级兜底只能点到物品名行
-    (187,276)，点击不触发寻路。补读条带（子句行行顶起 + 下方 30px）检出
-    目标行后按 green_text_center 点下划线 (61,311)。
+    追踪区 OCR 漏读「山贼之灵」整行。下划线是链接专属标记——子句行
+    下方扫到目标名下划线即点击 (61,311)，不再依赖条带补读；下划线不存在
+    时才退回补读（补读成功按 green_text_center 绿块回退点击目标行），
+    补读也失败返回 None 交回行级选择。
     """
     img = np.zeros((831, 1378, 3), dtype=np.uint8)
     img[280:292, 30:229:4] = (0, 255, 0)    # 子句行笔画
@@ -1554,14 +1579,22 @@ def test_give_link_picker_recovers_target_missed_by_region_ocr(monkeypatch):
         ("快去找到一个9-12属性的炼", [29, 260, 228, 280], 0.99),
         ("妖石(2点雅誉)，并将其交给", [30, 276, 229, 297], 0.96),
     ]
+    calls = []
 
     def _strip_ocr(img_, region=None):
         # 条带 OCR（坐标相对裁剪；裁剪 l=12、t=274）补读出目标行
+        calls.append(1)
         return [("山贼之灵", [18, 20, 80, 42], 0.99)], None
 
     monkeypatch.setattr(sb.game_map, "ocr_region", _strip_ocr)
     assert sb._give_link_picker(items, img) == (61, 311)
-    # 补读也失败：返回 None（与旧行为一致，交回行级选择）
+    assert calls == []  # 下划线已定位：不需要条带补读
+    # 下划线缺失：退回条带补读，补读成功仍点击目标行
+    img[313, 30:93] = 0
+    pt = sb._give_link_picker(items, img)
+    assert calls == [1]
+    assert pt is not None and 30 <= pt[0] <= 92 and 294 <= pt[1] <= 316
+    # 下划线与补读都失败：返回 None（交回行级选择）
     monkeypatch.setattr(sb.game_map, "ocr_region",
                         lambda img_, region=None: ([], None))
     assert sb._give_link_picker(items, img) is None
@@ -2060,6 +2093,96 @@ def test_run_loop_skips_continue_when_pause_quota_exhausted(monkeypatch):
     ret = sb.run_loop(object())
     assert "本周免费暂停次数已用完" in ret
     assert claim_calls == [] and follow_calls == []
+
+
+# ---- 对话区 OCR 补充门控（2026-12-04 性能方案 1+2）----
+
+def test_run_loop_follow_uses_dialog_gate_and_walk_skip(monkeypatch):
+    """300环 follow 必须开对话模板门控（配补充门控）与行走期面板 OCR
+    跳过，否则无对话框寻路帧每轮全量 OCR 对话区。"""
+    follow_calls, claim_calls = [], []
+    _prep_run_loop(monkeypatch,
+                   ("paused", 168, 300, "任务栏状态读取完成"),
+                   follow_calls, claim_calls)
+    with pytest.raises(_StopLoop):
+        sb.run_loop(object())
+    kw = follow_calls[0]
+    assert kw["dialog_tpl_gate"] is True
+    assert callable(kw["dialog_extra_gate"])
+    assert kw["walk_track_skip"] is True
+
+
+def test_dialog_gate_ring_predicates():
+    """给与/答题/画符/无贼环必须放行对话区 OCR；其它环不猜。"""
+    assert sb._dialog_ring_needs_ocr(
+        "急人所急江湖历练任务快去找到一个天书残卷三或十(3点雅誉)，并将其交给胜天霸")
+    assert sb._dialog_ring_needs_ocr("千古一题江湖历练任务老头正到处找饱学之士")
+    assert sb._dialog_ring_needs_ocr("灵心巧手江湖历练任务陈小胖收藏了神秘宝贝")
+    assert sb._dialog_ring_needs_ocr("天下无贼江湖历练任务雷鸟频频遭贼骚扰")
+    assert not sb._dialog_ring_needs_ocr("见多识广江湖历练任务阿三见多识广")
+    assert not sb._dialog_ring_needs_ocr("")
+
+
+def test_green_option_row_present_synthetic():
+    """暗底亮绿文字行才放行；亮绿大块背景/暗底无绿不触发。"""
+    from PIL import Image, ImageDraw
+    w, h = 1378, 831
+    pos = Image.new("RGB", (w, h), (15, 15, 15))
+    d = ImageDraw.Draw(pos)
+    for y in (380, 410, 440):
+        x = 470
+        for _ in range(28):
+            d.rectangle([x, y, x + 6, y + 12], fill=(0, 208, 17))
+            x += 14
+    assert sb._green_option_row_present(pos)
+    assert not sb._green_option_row_present(
+        Image.new("RGB", (w, h), (0, 208, 17)))  # 亮绿大块（植被）
+    assert not sb._green_option_row_present(
+        Image.new("RGB", (w, h), (15, 15, 15)))  # 无绿字
+    bright = Image.new("RGB", (w, h), (180, 180, 180))
+    d = ImageDraw.Draw(bright)
+    for y in (380, 410, 440):
+        x = 470
+        for _ in range(28):
+            d.rectangle([x, y, x + 6, y + 12], fill=(0, 208, 17))
+            x += 14
+    assert not sb._green_option_row_present(bright)  # 亮底不是对话框
+
+
+def test_dialog_extra_gate_force_and_fallback(monkeypatch):
+    """强制环：站定时逐轮放行、行走中退回 5s 兜底；非强制环只在站定
+    信号命中/兜底周期时放行。"""
+    clock = _Clock(1000.0)
+    monkeypatch.setattr(sb.time, "time", clock.time)
+    monkeypatch.setattr(sb, "_green_option_row_present", lambda img: False)
+    band = {"v": False}
+    monkeypatch.setattr(sb, "_give_panel_band_present", lambda img: band["v"])
+    monkeypatch.setattr(sb.give_flow, "give_choice_panel_open",
+                        lambda img: False)
+    still = {"v": 0.0}
+    monkeypatch.setattr(sb._DIALOG_GATE_STILL, "seconds", lambda img: still["v"])
+    sb._reset_dialog_gate()
+    # 给与环 + 站定：每轮放行
+    sb._DIALOG_GATE_TEXT = ("急人所急江湖历练任务快去找到一个天书残卷三或十"
+                            "(3点雅誉)，并将其交给胜天霸")
+    still["v"] = 2.0
+    assert sb._dialog_extra_gate(None) is True
+    assert sb._dialog_extra_gate(None) is True
+    # 给与环 + 行走：不逐轮放行；满 5s 兜底一次
+    still["v"] = 0.0
+    assert sb._dialog_extra_gate(None) is False
+    clock.t += sb.DIALOG_GATE_FALLBACK + 0.1
+    assert sb._dialog_extra_gate(None) is True
+    assert sb._dialog_extra_gate(None) is False
+    # 给与环 + 行走 + 给与面板条带命中：立即放行（站定判定被动画干扰）
+    band["v"] = True
+    clock.t += 1.0
+    assert sb._dialog_extra_gate(None) is True
+    band["v"] = False
+    # 非放行环：即使站定也不逐轮放行
+    sb._DIALOG_GATE_TEXT = "见多识广江湖历练任务阿三见多识广"
+    still["v"] = 5.0
+    assert sb._dialog_extra_gate(None) is False
 
 
 # ---- 双选一面板：等级类别给与 + 缺物庭院打造（用户 2026-11-28）----

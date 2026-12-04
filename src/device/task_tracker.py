@@ -306,7 +306,10 @@ def ocr_track_enhanced(img_np, title_rect=None):
     像素已贴当前帧）。区域引擎参数不变（'max'/736、无角度分类），
     只对裁剪做对比度增强；rect 映射回全帧坐标，下游绿字判定仍用
     原始 img_np 像素（增强帧只影响 OCR 检出，不参与颜色判定）。
-    仅由 track_task 在正常 OCR 无绿字时调用一次（失败补偿）。
+    仅由 track_task 按需调用、每次跟踪至多一次：正常 OCR 无绿字时
+    做失败补偿；绿字存在但链接证据（下划线/坐标行）缺失时做二次
+    识别，用完整行集重走锚点/内容/绿字选择（2026-12-04 实证同帧
+    区域快引擎漏读的链接行，增强帧可读全）。
 
     title_rect：正常 OCR 读出的锚点标题矩形（同帧全帧坐标）。3x
     对比度增强会扭曲标题字形——实测「玄枢轶闻」被确定性误读成
@@ -479,21 +482,6 @@ def is_green_text(img_np, rect):
     return green_ratio(img_np, rect) > GREEN_MIN_RATIO
 
 
-def _longest_run_center(cols):
-    """最长连续列段的中点（下划线为实线，比文字噪点列段显著更长）。"""
-    best_start = best_len = 0
-    start = None
-    prev = 0
-    for c in cols:
-        if start is None or c != prev + 1:
-            start = c
-        prev = c
-        if c - start + 1 > best_len:
-            best_len = c - start + 1
-            best_start = start
-    return best_start + best_len // 2
-
-
 def _col_runs(cols):
     """列号序列拆为连续段，返回 [(start, end), ...]（升序）。"""
     runs = []
@@ -509,16 +497,41 @@ def _col_runs(cols):
     return runs
 
 
-def _longest_run_len(cols):
-    """最长连续列段长度（下划线实线判定；文字行笔画为散碎列）。"""
-    best = run = 0
-    prev = None
-    for c in cols:
-        run = run + 1 if prev is not None and c == prev + 1 else 1
-        prev = c
-        if run > best:
-            best = run
-    return best
+def underline_runs(img_np, x0, y0, x1, y1, min_len=20, all_runs=False):
+    """区域内亮绿实线下划线（逐行取最长段或全部达标段），全帧坐标。
+
+    统一「下划线 = 链接专属标记」的像素规则（亮绿 GREEN_BRIGHT_MIN、
+    色相占优、连续 ≥min_len：文字笔画连排实测 ≤13px、下划线 ≥30px，
+    20px 可区分）。下划线可能只覆盖行尾可点击部分、也可能落在 OCR
+    框外——has_underline / green_text_center / content_underline_point /
+    给与链接下一行定位 / 客栈阵法关键词定位共用本函数，规则单点维护。
+
+    返回 [(row_y, start_x, end_x), ...]（自上而下）；无命中返回 []。
+    默认每行只返回最长段（单选链接定位）；all_runs=True 返回该行全部
+    达标段（同行多个链接按 x 配对时使用，如客栈阵法/印关键词）。
+    按 x 在同行多段中选最近段（min_len 更小、gap 合并）走
+    underline_point（规则不同，不共用）。
+    """
+    x0, y0 = max(0, int(x0)), max(0, int(y0))
+    x1 = min(img_np.shape[1], int(x1))
+    y1 = min(img_np.shape[0], int(y1))
+    if x1 - x0 < min_len or y1 - y0 < 1:
+        return []
+    mask = green_mask(img_np[y0:y1, x0:x1], GREEN_BRIGHT_MIN)
+    runs = []
+    for row_i in range(mask.shape[0]):
+        cols = np.where(mask[row_i])[0]
+        if cols.size < min_len:
+            continue
+        row_runs = [run for run in _col_runs(cols)
+                    if run[1] - run[0] + 1 >= min_len]
+        if not row_runs:
+            continue
+        if not all_runs:
+            row_runs = [max(row_runs, key=lambda run: run[1] - run[0])]
+        for start, end in row_runs:
+            runs.append((y0 + row_i, x0 + int(start), x0 + int(end)))
+    return runs
 
 
 def green_text_center(img_np, rect, prefer_underline=True):
@@ -558,16 +571,10 @@ def green_text_center(img_np, rect, prefer_underline=True):
         # 2026-10-31 五环链接），框内检不到即退化为点碎片文字中点、
         # 点不中链接；纵向仍限框底 -10~+8px 带（邻行下划线不在此带），
         # 右探不会误抓邻行下划线
-        x0 = max(0, rect[0] - 2)
-        x1 = min(img_np.shape[1], rect[2] + 60)
-        mask = green_mask(img_np[y0:y1, x0:x1], GREEN_BRIGHT_MIN)
-        for y_row in range(mask.shape[0]):
-            cols = np.where(mask[y_row])[0]
-            if cols.size < 20 or _longest_run_len(cols) < 20:
-                continue
-            cx = int(x0 + _longest_run_center(cols))
-            cy = int(y0 + y_row - 2)  # 下划线上方 2px，容 ±2px 点击抖动
-            return cx, cy
+        for row_y, start, end in underline_runs(
+                img_np, rect[0] - 2, y0, rect[2] + 60, y1):
+            # 下划线上方 2px，容 ±2px 点击抖动；中心取段起点 + 段长//2
+            return (int(start + (end - start + 1) // 2), int(row_y - 2))
     # 亮绿/绿色像素回退：链接是行尾部分（描述+链接同行，如「去找大唐
     # 边境(193,144)惯骗」仅「惯骗」可点击）——下划线未检测到时取最右侧
     # 文字块中心（≥8px 段优先），落在行尾链接上而非描述行中间
@@ -613,20 +620,11 @@ def has_underline(img_np, rect):
     故窗口下探到 +8；窗口上探到 -10（OCR 框底可能比文字底低出数 px，
     下划线在框内被旧 -3 窗口漏检——2026-10-23 玄枢轶闻实测框底 291、
     下划线 287）；邻行文字顶部（行距仅 ~18px）会落进检测窗口但
-    连排长度不达标，不构成误判。
+    连排长度不达标，不构成误判。右探与 green_text_center 同款 +60
+    （坐标碎片框不含行尾下划线，2026-10-31 五环实测）。
     """
-    y0 = max(0, rect[3] - 10)
-    y1 = min(img_np.shape[0], rect[3] + 9)
-    x0 = max(0, rect[0] - 2)
-    # 右探与 green_text_center 同款 +60（坐标碎片框不含行尾下划线，
-    # 2026-10-31 五环实测）
-    x1 = min(img_np.shape[1], rect[2] + 60)
-    mask = green_mask(img_np[y0:y1, x0:x1], GREEN_BRIGHT_MIN)
-    for y_row in range(mask.shape[0]):
-        cols = np.where(mask[y_row])[0]
-        if cols.size >= 20 and _longest_run_len(cols) >= 20:
-            return True
-    return False
+    return bool(underline_runs(img_np, rect[0] - 2, rect[3] - 10,
+                               rect[2] + 60, rect[3] + 9))
 
 
 def underline_point(img_np, rect, x):
@@ -694,19 +692,11 @@ def content_underline_point(img_np, arect, content):
     x0 = max(0, min([int(arect[0])] + [int(it[1][0]) for it in content]))
     x1 = min(img_np.shape[1],
              max([int(arect[2])] + [int(it[1][2]) for it in content]))
-    if y1 - y0 < 3 or x1 - x0 < 20:
+    runs = underline_runs(img_np, x0, y0, x1, y1)
+    if not runs:
         return None
-    mask = green_mask(img_np[y0:y1, x0:x1], GREEN_BRIGHT_MIN)
-    for row_i in range(mask.shape[0]):
-        cols = np.where(mask[row_i])[0]
-        if cols.size < 20:
-            continue
-        runs = _col_runs(cols)
-        best = max(runs, key=lambda run: run[1] - run[0])
-        if best[1] - best[0] + 1 < 20:
-            continue
-        return (int(x0 + (best[0] + best[1]) // 2), int(y0 + row_i - 2))
-    return None
+    row_y, start, end = runs[0]
+    return (int((start + end) // 2), int(row_y - 2))
 
 
 def merge_same_line(rows, overlap=0.6):
@@ -1055,6 +1045,8 @@ def track_task(win, title, text=None, green_index=0, retries=4, retry_interval=1
     同为亮绿带下划线）或沾绿的剩余时间行（OCR 框重叠，实测
     2026-10-31）；启用后坐标行未检出即等待重试、最终失败，绝不
     做行级兜底点击。关键词兜底同样按坐标过滤。
+    链接证据缺失（绿字存在但既无下划线行、也无坐标行）时，按需做
+    一次增强重识别并用完整行集重走选择（见绿字选择分支注释）。
     返回 (是否成功, 描述)。
     """
     last_img_np = None
@@ -1269,16 +1261,36 @@ def track_task(win, title, text=None, green_index=0, retries=4, retry_interval=1
                 coord_pool = [it for it in pool if MAP_COORD_RE.search(it[0])]
                 if coord_pool:
                     pool = coord_pool
-                elif require_coord:
-                    # 坐标行未检出：链接行被区域 OCR 漏读/拆碎，行级兜底
-                    # 会点错——五环实测点中子目标行（同为亮绿带下划线）
-                    # 与沾绿的剩余时间行（2026-10-31）。等待重试而非兜底
-                    if attempt < retries:
-                        log(f"[任务追踪] 「{title}」链接行坐标未检出"
-                            f"（第 {attempt + 1} 次），等待后重试", "INFO")
-                        time.sleep(retry_interval)
-                        continue
-                    return False, f"「{title}」链接行坐标未检出，已拒绝行级兜底点击"
+                elif require_coord or (
+                        not underline_pool and text is None
+                        and green_index == 0):
+                    # 链接证据缺失（下划线/坐标行都没有）：链接行可能被
+                    # 区域快引擎整行漏读。增强重识别一次（每次跟踪至多
+                    # 一次），用完整行集重走锚点/内容/绿字选择——不仅修
+                    # 点击目标，也让坐标行等文本判定恢复。默认单选路径
+                    # 已先做过像素下划线兜底（无命中才到这里）；名称/
+                    # 描述绿字无链接的帧会多付一次区域增强 OCR（~0.2s，
+                    # 按需限次），换来漏读帧的正确目标。
+                    if not enhanced_tried and attempt < retries:
+                        enhanced_tried = True
+                        enh = ocr_track_enhanced(img_np, title_rect=arect)
+                        if enh:
+                            log(f"[任务追踪] 「{title}」链接证据缺失"
+                                f"（无下划线/坐标行），增强重识别 "
+                                f"{len(enh)} 行后重试", "INFO")
+                            pending_enhanced = (enh, img_np)
+                            continue
+                    if require_coord:
+                        # 坐标行未检出：链接行被区域 OCR 漏读/拆碎，行级
+                        # 兜底会点错——五环实测点中子目标行（同为亮绿带
+                        # 下划线）与沾绿的剩余时间行（2026-10-31）。等待
+                        # 重试而非兜底
+                        if attempt < retries:
+                            log(f"[任务追踪] 「{title}」链接行坐标未检出"
+                                f"（第 {attempt + 1} 次），等待后重试", "INFO")
+                            time.sleep(retry_interval)
+                            continue
+                        return False, f"「{title}」链接行坐标未检出，已拒绝行级兜底点击"
             tgt = pool[min(green_index, len(pool) - 1)]
             wrap_note = ""
             if green_order:

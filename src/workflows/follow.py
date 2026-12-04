@@ -1110,6 +1110,46 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         # （2026-12-03 py-spy 实测 tobytes/np.asarray 为热路径成本之一）
         walk_watch = MoveWatch()
 
+        def _stall_guard(img, dlg_handled):
+            """寻路停滞看门狗（见 STALL_RECHECK_*）：站定且无对话时补点链接。
+
+            两条等待路径共用：签名可读的正常轮询、签名不可读（空签名）
+            的过渡帧。空签名帧旧实现直接 continue，看门狗永不运行——
+            面板文字恒读不出且人物站定时只能空等到超时（2026-12-04
+            千古一题实机：两行绿字被检测框合并误读）。extras/wait 已
+            处理的帧在调用点之前 continue，不会走到这里。
+            """
+            nonlocal stall_reclicks
+            if stall_watch is None:
+                return
+            if dlg_handled:
+                stall_watch.reset()  # 本帧有对话动作：静止计时重新开始
+                return
+            still = stall_watch.seconds(img)
+            if still < STALL_DIALOG_CHECK_SECONDS:
+                return
+            if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+                stall_watch.reset()  # 对话框在场：站定属正常
+                return
+            if still < STALL_RECHECK_SECONDS \
+                    or stall_reclicks >= STALL_RECHECK_MAX:
+                return
+            ok_s, info_s = task_tracker.track_task(
+                win, title, green_order=green_order,
+                green_picker=green_picker,
+                fallback_keywords=fallback_keywords,
+                require_coord=require_coord)
+            stall_reclicks += 1
+            stall_watch.reset()
+            if ok_s:
+                app_utils.mark_track_walk()
+                log(f"[{prefix}] 寻路停滞 {still:.0f}s"
+                    f"（无对话框/战斗），已补点任务链接恢复寻路",
+                    "WARN")
+            else:
+                log(f"[{prefix}] 寻路停滞 {still:.0f}s，"
+                    f"补点任务链接失败: {info_s}", "WARN")
+
         while time.time() < deadline:
             # 会话级中止（顶号）：检测线程只置标志（战斗帧/守卫内 OCR
             # 命中），内层等待循环可能长时间不回外层，必须每轮检查
@@ -1421,7 +1461,10 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 # 在此直接 continue，连内置对话链也跳过——NPC 开场白
                 # 点屏推进永不触发，人物站定 15s+ 不动直到跟踪超时。
                 # extras 已在前面处理过本帧（返回 True 时不会走到这里）。
-                _dialogs(items, img_np, img)
+                # 看门狗同链补跑：签名不可读时分不清「任务已推进/寻路
+                # 已断」，人物站定且无对话时按同一规则补点链接。
+                dlg_handled = _dialogs(items, img_np, img)
+                _stall_guard(img, dlg_handled)
                 continue
             text_changed = not _signatures_similar(sig2, sig, ratio=signature_ratio)
             key = None
@@ -1503,32 +1546,9 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # （~0.1ms）；静止 ≥STALL_DIALOG_CHECK_SECONDS 才查对话框模板
             # （~9ms/次，只在疑似停滞时付），对话框在场按「站定正常」重新
             # 计时；无对话框且静止 ≥STALL_RECHECK_SECONDS 补点一次任务
-            # 追踪链接恢复寻路（2026-11-13 徐卿卿腿空等 300s 实测）
-            if stall_watch is not None:
-                if dlg_handled:
-                    stall_watch.reset()  # 本帧有对话动作：静止计时重新开始
-                else:
-                    still = stall_watch.seconds(img)
-                    if still >= STALL_DIALOG_CHECK_SECONDS:
-                        if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
-                            stall_watch.reset()  # 对话框在场：站定属正常
-                        elif still >= STALL_RECHECK_SECONDS \
-                                and stall_reclicks < STALL_RECHECK_MAX:
-                            ok_s, info_s = task_tracker.track_task(
-                                win, title, green_order=green_order,
-                                green_picker=green_picker,
-                                fallback_keywords=fallback_keywords,
-                                require_coord=require_coord)
-                            stall_reclicks += 1
-                            stall_watch.reset()
-                            if ok_s:
-                                app_utils.mark_track_walk()
-                                log(f"[{prefix}] 寻路停滞 {still:.0f}s"
-                                    f"（无对话框/战斗），已补点任务链接恢复寻路",
-                                    "WARN")
-                            else:
-                                log(f"[{prefix}] 寻路停滞 {still:.0f}s，"
-                                    f"补点任务链接失败: {info_s}", "WARN")
+            # 追踪链接恢复寻路（2026-11-13 徐卿卿腿空等 300s 实测）。
+            # 空签名帧同链补跑（见上方分支），不因面板文字不可读而失去兜底。
+            _stall_guard(img, dlg_handled)
         else:
             return False, f"第 {rounds} 轮跟踪后任务信息无变化（超时）"
     return False, f"跟踪任务超时（{timeout}s）"
