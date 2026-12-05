@@ -1215,11 +1215,14 @@ def test_shadu_scan_npc_prefers_template(monkeypatch):
     assert "模板" in info
 
 
-def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300)):
+def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300),
+                        engaged=True):
     """沙都搜索桩（坐标化唯一路径）：按发生顺序记录导航与 NPC 点击。
 
     calls 元素：("nav", (x, y)) 为一次 start_navigation 调用，
-    ("click", (x, y)) 为一次点击（NPC）。
+    ("click", (x, y)) 为一次点击（NPC）。路点顺序桩成原顺序（调用
+    顺序不是本组用例的断言目标，就近排序另有专项用例）；点击接管
+    默认成功，engaged=False 模拟「点中但未进战斗/对话」。
     """
     from src.device import map_nav
 
@@ -1234,9 +1237,14 @@ def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300)):
                         lambda w, img=None: pos)
     monkeypatch.setattr(mingwang.game_map, "near_and_still",
                         lambda w, name, x, y, tol=5: (False, (x, y)))
-    monkeypatch.setattr(mingwang, "human_click",
-                        lambda w, x, y, button="primary":
-                        calls.append(("click", (x, y))))
+    monkeypatch.setattr(mingwang, "_shadu_waypoint_order",
+                        lambda p: list(enumerate(mingwang.SHADU_WAYPOINTS, 1)))
+    monkeypatch.setattr(mingwang, "_shadu_wait_still",
+                        lambda w, t: True)
+    monkeypatch.setattr(
+        mingwang, "_shadu_click_and_verify",
+        lambda w, pt: (calls.append(("click", (pt[0], pt[1]))),
+                       (engaged, "点击后已进入战斗"))[1])
     monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
     monkeypatch.setattr(mingwang, "_shadu_wait_arrive",
                         lambda w, t: (True, "已到达"))
@@ -1270,9 +1278,29 @@ def test_shadu_search_falls_back_through_waypoints(monkeypatch):
         + [("click", (600, 200))]
 
 
+def test_shadu_search_unverified_click_stays_local(monkeypatch):
+    """点中文案但未接管：立即返回失败留在本区域，不得继续走远路点。
+
+    2026-12-05 死循环回归：点击后角色走到怪旁未进战斗，旧逻辑继续
+    下一个路点/冷却后从第 1 路点重走，越走越远。现要求「未接管」
+    直接返回 False 交给限频重试，且只发生一次导航与一次点击。
+    """
+    calls = []
+    order_fn = mingwang._shadu_waypoint_order
+    _patch_shadu_search(monkeypatch, calls,
+                        pos=(mingwang.SHADU_MAP, 111, 130), engaged=False)
+    # 本用例验证就近优先：站在第 5 路点，重搜应从第 5 路点开始
+    monkeypatch.setattr(mingwang, "_shadu_waypoint_order", order_fn)
+    monkeypatch.setattr(mingwang, "_shadu_scan_npc",
+                        lambda w: ((640, 280), "找到「沙都修罗」"))
+    ok, info = mingwang._shadu_search_npc(object())
+    assert ok is False and "未接管" in info
+    assert calls == [("nav", (111, 130)), ("click", (640, 280))]
+
+
 def test_shadu_search_coord_nav_uses_waypoint_coords(
         monkeypatch):
-    """沙都路点全走 map_nav 坐标点击（6 个路点全走一遍）。"""
+    """沙都路点全走 map_nav 坐标点击（全部路点都走一遍）。"""
     from src.device import map_nav
     calls = []
 
@@ -1286,6 +1314,8 @@ def test_shadu_search_coord_nav_uses_waypoint_coords(
                         lambda w: (mingwang.SHADU_MAP, 1, 1))
     monkeypatch.setattr(mingwang.game_map, "near_and_still",
                         lambda w, name, x, y, tol=5: (False, (x, y)))
+    monkeypatch.setattr(mingwang, "_shadu_wait_still",
+                        lambda w, t: True)
     monkeypatch.setattr(mingwang, "_shadu_wait_arrive",
                         lambda w, t: (True, "已到达"))
     monkeypatch.setattr(mingwang, "_shadu_scan_npc",
@@ -1294,8 +1324,11 @@ def test_shadu_search_coord_nav_uses_waypoint_coords(
     monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
     ok, info = mingwang._shadu_search_npc(object())
     assert ok is False and "未找到" in info
-    assert calls == [(mingwang.SHADU_MAP, t[0], t[1])
-                     for t in mingwang.SHADU_WAYPOINTS]
+    # 全部路点各导航一次；从 (1,1) 出发应先走最近的 (66,87)
+    assert len(calls) == len(mingwang.SHADU_WAYPOINTS)
+    assert set(calls) == {(mingwang.SHADU_MAP, t[0], t[1])
+                          for t in mingwang.SHADU_WAYPOINTS}
+    assert calls[0] == (mingwang.SHADU_MAP, 66, 87)
 
 
 def test_shadu_search_skips_nav_when_already_at_waypoint(
@@ -1313,6 +1346,10 @@ def test_shadu_search_skips_nav_when_already_at_waypoint(
     monkeypatch.setattr(
         mingwang.game_map, "near_and_still",
         lambda w, name, x, y, tol=5: ((x, y) == first, (x, y)))
+    monkeypatch.setattr(mingwang, "_shadu_waypoint_order",
+                        lambda p: list(enumerate(mingwang.SHADU_WAYPOINTS, 1)))
+    monkeypatch.setattr(mingwang, "_shadu_wait_still",
+                        lambda w, t: True)
     monkeypatch.setattr(mingwang, "_shadu_wait_arrive",
                         lambda w, t: (True, "已到达"))
     monkeypatch.setattr(mingwang, "_shadu_scan_npc",
@@ -1321,8 +1358,50 @@ def test_shadu_search_skips_nav_when_already_at_waypoint(
     monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
     ok, info = mingwang._shadu_search_npc(object())
     assert ok is False and "未找到" in info
-    # 第 1 个路点已在附近跳过，第 2-6 个路点各导航一次
+    # 第 1 个路点已在附近跳过，第 2-7 个路点各导航一次
     assert len(calls) == len(mingwang.SHADU_WAYPOINTS) - 1
+
+
+def test_shadu_waypoint_order_nearest_first():
+    """路点按当前位置由近到远；不在蟠桃园时保持原顺序。"""
+    order = mingwang._shadu_waypoint_order((mingwang.SHADU_MAP, 111, 130))
+    assert order[0][0] == 5  # (111,130) 本身最近
+    assert sorted(i for i, _t in order) == \
+        list(range(1, len(mingwang.SHADU_WAYPOINTS) + 1))
+    assert mingwang._shadu_waypoint_order(None) == \
+        list(enumerate(mingwang.SHADU_WAYPOINTS, 1))
+    assert mingwang._shadu_waypoint_order(("长安", 1, 1)) == \
+        list(enumerate(mingwang.SHADU_WAYPOINTS, 1))
+
+
+def test_shadu_click_and_verify_reclicks_until_battle(monkeypatch):
+    """首点未接管 → 用新鲜文字框追点；战斗出现即成功。"""
+    import numpy as _np
+    clicks = []
+    monkeypatch.setattr(mingwang, "human_click",
+                        lambda w, x, y, button="primary":
+                        clicks.append((x, y)))
+    monkeypatch.setattr(mingwang, "log", lambda *a, **k: None)
+    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mingwang, "SHADU_RECLICK_INTERVAL", 0.0)
+    monkeypatch.setattr(mingwang, "SHADU_RECLICK_MAX", 4)
+    monkeypatch.setattr(mingwang, "_shadu_locate_frame",
+                        lambda img: ((300, 200), "文案找到", [], None))
+    monkeypatch.setattr(mingwang, "dialog_frame_score", lambda bgr: 0.1)
+    frames = [_np.zeros((831, 1378, 3), dtype=_np.uint8) for _ in range(6)]
+    win = _FakeWin(frames)
+    # 第 1 次判定未进战斗（触发追点），第 2 次命中战斗
+    calls = {"n": 0}
+
+    def _battle(bgr):
+        calls["n"] += 1
+        return calls["n"] >= 2
+    monkeypatch.setattr(mingwang, "is_in_battle_frame", _battle)
+    ok, info = mingwang._shadu_click_and_verify(win, (100, 100))
+    assert ok and "战斗" in info
+    # 首点 + 追点（最新文字框位置）
+    assert clicks[0] == (100, 100)
+    assert clicks[1] == (300, 200)
 
 
 def _shadu_win():
@@ -1975,11 +2054,15 @@ def test_seal_dialog_walking_clicks_dialog_text(monkeypatch):
     monkeypatch.setattr(mingwang, "_click_screen_center",
                         lambda *a, **k: (_ for _ in ()).throw(
                             AssertionError("有文字目标应点对话框")))
-    items = [("这该怎么办呢，好担心", [500, 300, 800, 330], 0.95),
-             ("那老龙王还坚持水晶丛林安然无恙", [500, 332, 940, 360], 0.96)]
+    # 文字行须在对话框面板文字区内（框外浮字不参与点击，2026-12-05）
+    from src.device import dialog_common
+    l, t, r, _b = dialog_common.DIALOG_BOX_REGION
+    items = [("这该怎么办呢，好担心", [l + 70, t + 10, l + 405, t + 30], 0.95),
+             ("那老龙王还坚持水晶丛林安然无恙",
+              [l + 70, t + 35, r - 10, t + 60], 0.96)]
     for _ in range(4):
         mingwang._seal_dialog_blocking(object(), items, frame)
-    assert clicked == [(720, 346)]  # 最宽行中心
+    assert clicked == [((l + 70 + r - 10) // 2, t + 47)]  # 框内最宽行中心
     mingwang._reset_seal_state()
 
 

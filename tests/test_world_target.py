@@ -7,7 +7,8 @@
 - 修罗「xx修罗」后缀匹配：行尾 4 字换算子串框（合并行不点玩家）
 - 任务追踪面板同名文案按动态标题条矩形排除；标题条未命中不静态排除
 """
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw
 
 from src.device import world_target
 
@@ -19,6 +20,8 @@ def _img():
 def _env(monkeypatch, items, panel=None):
     monkeypatch.setattr(world_target.game_map, "ocr_regions",
                         lambda img, bands: (list(items), None))
+    monkeypatch.setattr(world_target.game_map, "ocr_zoom",
+                        lambda img: ([], None))
     monkeypatch.setattr(world_target.task_tracker, "track_content_region",
                         lambda img_np: panel)
 
@@ -82,6 +85,13 @@ def test_find_suffix_points_takes_last_four_chars(monkeypatch):
     assert pts == [("20可乐可口狂风修罗", (340, 460))]
 
 
+def test_find_suffix_targets_returns_click_point_and_box(monkeypatch):
+    """三元组带参与换算的名字子框（正式日志/诊断帧对照本体用）。"""
+    _env(monkeypatch, [("20可乐可口狂风修罗", (100, 500, 400, 520), 0.9)])
+    assert world_target.find_suffix_targets(_img(), ("修罗", "修羅")) == [
+        ("20可乐可口狂风修罗", (340, 460), (280, 500, 400, 520))]
+
+
 def test_find_suffix_points_requires_suffix_and_dedupes(monkeypatch):
     """非后缀行不点；两段条带重叠区的重复命中按点击点去重。"""
     items = [("消灭修罗阻止它为非作歹", (100, 500, 400, 520), 0.9),
@@ -95,6 +105,84 @@ def test_find_suffix_points_requires_suffix_and_dedupes(monkeypatch):
 def test_find_suffix_points_empty_suffixes(monkeypatch):
     _env(monkeypatch, [])
     assert world_target.find_suffix_points(_img(), ()) == []
+
+
+def _img_with(rects, color=(255, 200, 40)):
+    """黑底帧 + 指定矩形填色（黄字/非黄字过滤测试用）。"""
+    img = Image.new("RGB", (1378, 831))
+    draw = ImageDraw.Draw(img)
+    for rect in rects:
+        draw.rectangle([rect[0], rect[1], rect[2], rect[3]], fill=color)
+    return img
+
+
+def test_yellow_text_detects_monster_name_only():
+    """怪名黄字判定：饱和黄/浅黄达标；紫字、米白（玩家名/称谓）不达标。"""
+    yellow = (600, 500, 680, 520)
+    assert world_target.is_yellow_text(
+        np.asarray(_img_with([yellow])), yellow)
+    pale = (600, 560, 680, 580)          # 瑶池怪名浅黄 (240,240,121)
+    assert world_target.is_yellow_text(
+        np.asarray(_img_with([pale], (240, 240, 121))), pale)
+    purple = (900, 300, 980, 320)
+    assert not world_target.is_yellow_text(
+        np.asarray(_img_with([purple], (160, 60, 200))), purple)
+    cream = (900, 360, 980, 380)         # 玩家米白名 (255,246,220)
+    assert not world_target.is_yellow_text(
+        np.asarray(_img_with([cream], (255, 246, 220))), cream)
+
+
+def test_find_suffix_targets_yellow_only_skips_player_lines(monkeypatch):
+    """黄字过滤：怪名黄字保留，玩家名/称谓行（非黄字）跳过。"""
+    yellow = (600, 500, 680, 520)
+    gray = (900, 300, 980, 320)
+    _env(monkeypatch, [("狂风修罗", yellow, 0.9), ("虚无修罗", gray, 0.9)])
+    pts = world_target.find_suffix_targets(
+        _img_with([yellow]), ("修罗",), yellow_only=True)
+    assert [t for t, _pt, _rect in pts] == ["狂风修罗"]
+
+
+def test_yellow_text_lines_recovers_overlapped_name(monkeypatch):
+    """叠绘合并行读丢的怪名：黄色段隔离放大 OCR 能补回并成为候选。"""
+    rect = (600, 500, 680, 520)
+    img = _img_with([rect], (240, 240, 121))
+    _env(monkeypatch, [])
+    # 3x 放大帧内的框映射回裁剪区（裁剪余量 3px）→ 全帧 (600,500,677,516)
+    monkeypatch.setattr(world_target.game_map, "ocr_zoom",
+                        lambda im: ([("惊涛修罗", [9, 9, 240, 57], 0.99)],
+                                    None))
+    lines = world_target.yellow_text_lines(img)
+    assert [t for t, _rect, _score in lines] == ["惊涛修罗"]
+    pts = world_target.find_suffix_targets(
+        img, ("修罗",), yellow_only=True)
+    assert [(t, pt) for t, pt, _r in pts] == [("惊涛修罗", (638, 460))]
+
+
+def test_find_named_points_yellow_only_skips_player_lines(monkeypatch):
+    """黄字过滤对完整目标名匹配同样生效（五倍名字兜底）。"""
+    yellow = (600, 500, 680, 520)
+    gray = (900, 300, 980, 320)
+    _env(monkeypatch, [("智慧魔尊", yellow, 0.9), ("岩慧魔尊", gray, 0.9)])
+    pts = world_target.find_named_points(
+        _img_with([yellow]), ("智慧魔尊", "岩慧魔尊"), yellow_only=True)
+    assert [t for t, _pt in pts] == ["智慧魔尊"]
+
+
+def test_player_map_edge_and_order_edge_points():
+    """上下边判定与候选过滤/排序；过滤后为空回退完整列表。"""
+    assert world_target.player_map_edge(766) == "bottom"
+    assert world_target.player_map_edge(400) == "top"
+    assert world_target.player_map_edge(581) is None
+    assert world_target.player_map_edge(None) is None
+    pts = [("A", (100, 200)), ("B", (100, 600)), ("C", (100, 500))]
+    assert [t for t, _pt in
+            world_target.order_edge_points(pts, "bottom")] == ["B", "C"]
+    assert [t for t, _pt in
+            world_target.order_edge_points(pts, "top")] == ["A"]
+    assert [t for t, _pt in
+            world_target.order_edge_points(pts, None)] == ["A", "B", "C"]
+    assert [t for t, _pt in world_target.order_edge_points(
+        [("A", (100, 100))], "bottom")] == ["A"]
 
 
 def test_scan_name_lines_returns_scored_triples(monkeypatch):

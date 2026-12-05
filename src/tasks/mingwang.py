@@ -787,8 +787,13 @@ _diaoyu_fail_streak = 0              # 连续失败重试次数（成功/新领�
 # 按 x<400 整列排除，而 NPC 名可出现在窗口左缘（实测文案框
 # (331,622,400,646) 正好被旧条带 x≥400 完全切掉，路点 3 已站在 NPC
 # 旁仍「均未找到」，见 _shadu_npc_point）。
-# 全部路点均未找到 → 限频重试整条搜索链（NPC 可能在移动）；点击成功后
-# 冷却一段时间让对话/战斗接管，防同一次寻路重复点击 NPC。
+# 全部路点均未找到 → 限频重试整条搜索链（名字漏检/被遮挡）；点击后
+# **必须确认战斗/对话接管**：窗口内未接管则用新鲜文字框追点（见
+# SHADU_ENGAGE_*）；确认接管后才进入冷却，防同一次寻路重复点击 NPC。
+# 路点遍历按当前位置由近到远（_shadu_waypoint_order）——2026-12-05
+# 死循环教训：站在第 5 路点、点击未接管后的重搜若固定从第 1 路点
+# 重走，角色会离怪物越来越远。点击前还要求站定（_shadu_wait_still）：
+# 寻路未完全停下时点击可能被游戏当作继续移动吞掉。
 SHADU_KEYWORD = "根据三张蟠桃园残像所示位置"
 SHADU_KEYWORD_SHORT = "蟠桃园残像"      # OCR 漏读前缀/尾字时的兜底触发词
 SHADU_MAP = "蟠桃园"  # 世界地图标签统一由 map.WORLD_MAP_LABELS 维护
@@ -833,10 +838,20 @@ SHADU_WAYPOINTS = (                    # 目标地图坐标（2026-11-30 起唯�
 SHADU_POS_TOLERANCE = 10               # 到达搜索点容差（附近即可）
 SHADU_ARRIVE_TIMEOUT = 30              # 单个搜索点寻路超时（秒）
 SHADU_STUCK_POLLS = 8                  # 位置连续不变轮询数 → 寻路停滞（约 12s）
+SHADU_STANDSTILL_TIMEOUT = 2.5         # 到达后等站定上限（秒，走动中点击会被吞）
 SHADU_NPC_SCAN_TIMEOUT = 5.0           # 到达后等待 NPC 文案出现的时限（秒）
 SHADU_NPC_SCAN_INTERVAL = 0.4          # NPC 扫描间隔（秒）
 SHADU_RETRY_AFTER = 5.0                # 全部路点失败后的重试间隔（秒）
-SHADU_CLICK_COOLDOWN = 20.0            # 点击 NPC 后冷却（对话/战斗接管，防重复点）
+SHADU_CLICK_COOLDOWN = 20.0            # 点击 NPC 并确认接管后冷却（防重复点）
+# 点击后接管确认（2026-12-05 实机教训）：旧实现点击即算成功、20s 冷却后
+# 从第 1 路点重新寻路——角色走到怪旁但没进战斗，冷却结束反而走远，任务
+# 死循环。现将「点击 → 战斗/对话出现」作为成功判据：限时窗口内逐轮复查，
+# 未接管就用新鲜文字框追点（怪物不会移动，首点失手多为点击点未落到本体/
+# 被前景遮挡；本日实机：站定后静默点击怪物本体 1s 内进战斗）。
+SHADU_ENGAGE_TIMEOUT = 8.0             # 点击后等待战斗/对话接管的时限（秒）
+SHADU_ENGAGE_POLL = 0.6                # 接管检测轮询间隔（秒）
+SHADU_RECLICK_INTERVAL = 1.5           # 追点最小间隔（秒，给点击生效留出时间）
+SHADU_RECLICK_MAX = 4                  # 接管窗口内追点次数上限（不含首点）
 SHADU_ABSENT_RESET = 5                 # 触发词连续缺失轮询数 → 状态复位
 _shadu_next_try_at = 0.0               # 下次允许执行搜索链的时间（全链失败限频）
 _shadu_click_until = 0.0               # 点击 NPC 后的冷却截止时间
@@ -2129,21 +2144,20 @@ def _shadu_panel_rect(img):
     return task_tracker.TRACK_REGION
 
 
-def _shadu_npc_point(items, panel_rect=None):
-    """从世界区 OCR 行定位「沙都修罗」，返回文案上方点击点或 None。
+def _shadu_npc_match(items, panel_rect=None):
+    """从世界区 OCR 行匹配「沙都修罗」，返回 (rect, 原文, 分数) 或 None。
 
     排除追踪面板同名文案——用户 2026-11-10 明确「注意不是任务追踪中的
     文案」：与面板矩形相交的行一律跳过（panel_rect 为动态面板内容区，
     缺省回退静态 TRACK_REGION）。**不得改回按 x<400 整列排除**：
     2026-11-19 实机 NPC 文案框 (331,622,400,646) 在窗口左缘，旧整列
     排除把世界区目标连带切掉，路点 3 站在原地认不出 NPC。
-    点击点取文案框中心正上方 SHADU_NPC_CLICK_OFFSET 像素（游戏 NPC
-    名字渲染在角色下方，名字上方即角色本体，用户标定）。
 
     **精确优先、模糊兜底**：两段 OCR 条带重叠 76px 后，压边界的名字
     会同时出现碎框（如「沙都」/「修罗」）和完整框——碎框的 3 字模糊
     命中（「沙都修」vs 4 字名 0.857 达 0.85 阈值）不得抢先，先扫一遍
     精确包含，全部未命中才用第一个模糊命中。
+    返回原始行框/文字/分数供命中日志（点击点另由 _shadu_npc_point 换算）。
     """
     if panel_rect is None:
         panel_rect = task_tracker.TRACK_REGION
@@ -2158,14 +2172,25 @@ def _shadu_npc_point(items, panel_rect=None):
             continue
         text = norm_text(txt)
         if any(name in text for name in SHADU_NPC_TEXTS):
-            exact = rect
+            exact = (rect, txt, score)
             break
         if fuzzy is None and _fuzzy_contains(text, SHADU_NPC_TEXT,
                                              threshold=0.85):
-            fuzzy = rect
-    rect = exact if exact is not None else fuzzy
-    if rect is None:
+            fuzzy = (rect, txt, score)
+    return exact if exact is not None else fuzzy
+
+
+def _shadu_npc_point(items, panel_rect=None):
+    """从世界区 OCR 行定位「沙都修罗」，返回文案上方点击点或 None。
+
+    点击点取文案框中心正上方 SHADU_NPC_CLICK_OFFSET 像素（游戏 NPC
+    名字渲染在角色下方，名字上方即角色本体，用户标定）。匹配规则见
+    _shadu_npc_match（面板同名文案排除、精确优先/模糊兜底）。
+    """
+    match = _shadu_npc_match(items, panel_rect)
+    if match is None:
         return None
+    rect = match[0]
     x = (rect[0] + rect[2]) // 2
     y = rect[1] - SHADU_NPC_CLICK_OFFSET
     return int(x), int(y)
@@ -2206,44 +2231,144 @@ def _shadu_wait_arrive(win, target, timeout=SHADU_ARRIVE_TIMEOUT):
     return False, f"等待到达超时（{timeout}s）"
 
 
+def _shadu_locate_frame(img):
+    """单帧定位「沙都修罗」：模板优先，未命中查两段 OCR 文案。
+
+    模板匹配吃 BGR、OCR 吃 PIL 帧、面板定位复用同一帧；返回
+    (点击点或 None, 描述, items, panel_rect)，items/panel_rect 供
+    失败诊断与调用方复用（追点循环同一帧只定位一次）。
+    """
+    score, tpt = game_map.best_match_np(_bgr_frame(img), SHADU_NPC_ICON,
+                                        region=SHADU_WORLD_BAND)
+    if score >= SHADU_NPC_THRESHOLD:
+        return (int(tpt[0]), int(tpt[1])), \
+            f"模板命中「{SHADU_NPC_TEXT}」（匹配 {score:.3f}）", [], None
+    panel_rect = _shadu_panel_rect(img)
+    items, _ = game_map.ocr_regions(img, SHADU_NPC_BANDS)
+    match = _shadu_npc_match(items, panel_rect)
+    if match is not None:
+        rect, raw, mscore = match
+        x = (rect[0] + rect[2]) // 2
+        y = rect[1] - SHADU_NPC_CLICK_OFFSET
+        # 命中日志带原始行框/分数：同名文本但点不中时可回查是哪一条
+        return (int(x), int(y)), \
+            (f"文案找到「{SHADU_NPC_TEXT}」@({rect[0]},{rect[1]},"
+             f"{rect[2]},{rect[3]}) 分数{mscore:.2f} 原文「{raw}」"), \
+            items, panel_rect
+    return None, (f"模板/文案均未找到「{SHADU_NPC_TEXT}」"
+                  f"（模板最佳 {score:.3f}）"), items, panel_rect
+
+
 def _shadu_scan_npc(win, timeout=SHADU_NPC_SCAN_TIMEOUT):
     """到达搜索点后限时扫描「沙都修罗」NPC，返回 (点击点或 None, 描述)。
 
     用户 2026-11-10 规则：**先查 NPC 本体模板** mingwang_shaduxiuluo
     （阈值 0.75），命中直接点匹配中心；模板未命中才 OCR「沙都修罗」
     文案（按动态面板矩形排除追踪面板同名文案）并点文案上方 40px。
-    每轮询只截一帧：模板匹配吃 BGR、OCR 吃 PIL 帧、面板定位复用同一
-    帧的 RGB np。OCR 走 SHADU_NPC_BANDS 两段（均为原尺寸检出，见常量
-    注释），扫描为限频链路（全链失败 5s 后重试），双段成本可接受。
+    每轮询只截一帧并复用给模板/OCR/面板定位（见 _shadu_locate_frame）。
+    OCR 走 SHADU_NPC_BANDS 两段（均为原尺寸检出，见常量注释），扫描
+    为限频链路（全链失败 5s 后重试），双段成本可接受。
     """
     deadline = time.time() + timeout
     lines = []
-    score = 0.0
+    info = f"模板/文案均未找到「{SHADU_NPC_TEXT}」"
     while time.time() < deadline:
         img = win.capture(force_activate=False)
         if img is None:
             time.sleep(SHADU_NPC_SCAN_INTERVAL)
             continue
-        score, tpt = game_map.best_match_np(_bgr_frame(img), SHADU_NPC_ICON,
-                                            region=SHADU_WORLD_BAND)
-        if score >= SHADU_NPC_THRESHOLD:
-            return (int(tpt[0]), int(tpt[1])), \
-                f"模板命中「{SHADU_NPC_TEXT}」（匹配 {score:.3f}）"
-        panel_rect = _shadu_panel_rect(img)
-        items, _ = game_map.ocr_regions(img, SHADU_NPC_BANDS)
-        pt = _shadu_npc_point(items, panel_rect)
+        pt, info, items, panel_rect = _shadu_locate_frame(img)
         if pt is not None:
-            return pt, f"文案找到「{SHADU_NPC_TEXT}」"
-        lines = [norm_text(t) for t, r, s in items
-                 if s >= SHADU_OCR_MIN_SCORE
-                 and not _rects_intersect(r, panel_rect)]
+            return pt, info
+        if items:
+            lines = [norm_text(t) for t, r, s in items
+                     if s >= SHADU_OCR_MIN_SCORE
+                     and not _rects_intersect(r, panel_rect)]
         time.sleep(SHADU_NPC_SCAN_INTERVAL)
-    return None, (f"模板/文案均未找到「{SHADU_NPC_TEXT}」"
-                  f"（模板最佳 {score:.3f}，OCR 行 {lines[:8] or '(无)'}）")
+    return None, f"{info}（OCR 行 {lines[:8] or '(无)'}）"
+
+
+def _shadu_wait_still(win, target, timeout=SHADU_STANDSTILL_TIMEOUT):
+    """到达后等站定（位置两次读数相同），超时返回 False。
+
+    2026-12-05 沙都实测：寻路未完全停下就点击，角色走到怪物旁但未
+    进战斗（点击被当作继续移动）；站定后同样的点一次即进战斗。
+    复用 map.near_and_still 的两次读数语义（附近且未走出容差）。
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        still, _pos = game_map.near_and_still(
+            win, SHADU_MAP, target[0], target[1], SHADU_POS_TOLERANCE)
+        if still:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _shadu_click_and_verify(win, pt):
+    """点击 NPC 文案上方，限时确认战斗/对话接管；未接管则追点。
+
+    2026-12-05 实机教训：点击即判成功、20s 冷却后从第 1 路点重走的
+    旧逻辑，会在「角色走到怪旁但没进战斗」时把角色带离怪物，任务
+    死循环。现以「战斗/对话框出现」为唯一成功判据：窗口内逐轮检查，
+    未接管就用新鲜文字框追点（旧框可能没落到本体/被前景遮挡，追点间隔
+    SHADU_RECLICK_INTERVAL）。接管检查先于追点，防对话/战斗被补点
+    打断；每轮只截一帧，模板/OCR 同帧复用。
+    返回 (是否接管, 描述)。
+    """
+    human_click(win, pt[0], pt[1])
+    log(f"[名望] 沙都修罗：已点击文案上方 @({pt[0]},{pt[1]})，"
+        f"等待战斗/对话接管", "SYS")
+    deadline = time.time() + SHADU_ENGAGE_TIMEOUT
+    next_click = time.time() + SHADU_RECLICK_INTERVAL
+    reclicks = 0
+    while time.time() < deadline:
+        img = win.capture(force_activate=False)
+        if img is not None:
+            bgr = _bgr_frame(img)
+            if is_in_battle_frame(bgr):
+                return True, "点击后已进入战斗"
+            if dialog_frame_score(bgr) >= DIALOG_FRAME_THRESHOLD:
+                return True, "点击后对话框出现"
+            if reclicks < SHADU_RECLICK_MAX and time.time() >= next_click:
+                pt2, _info, _items, _panel = _shadu_locate_frame(img)
+                if pt2 is not None:
+                    human_click(win, pt2[0], pt2[1])
+                    reclicks += 1
+                    log(f"[名望] 沙都修罗：点击未接管，追点 @({pt2[0]},"
+                        f"{pt2[1]})（第 {reclicks}/{SHADU_RECLICK_MAX} 次）",
+                        "WARN")
+                # 本轮未定位到（画面里暂时没有名字）：同样按追点间隔
+                # 再扫描，避免每轮都跑双段 OCR
+                next_click = time.time() + SHADU_RECLICK_INTERVAL
+        time.sleep(SHADU_ENGAGE_POLL)
+    return False, (f"点击 {1 + reclicks} 次后仍未进入战斗/对话"
+                   f"（{SHADU_ENGAGE_TIMEOUT:.0f}s）")
+
+
+def _shadu_waypoint_order(pos):
+    """路点按当前位置由近到远排序，返回 [(原序号, 坐标), ...]。
+
+    2026-12-05 死循环教训：固定从第 1 路点重走会让站在第 5 路点、
+    刚点过怪物的角色离开怪物；改为就近优先，重试留在当前区域。
+    同距离保持原顺序（稳定排序）；位置不在蟠桃园时保持原顺序。
+    """
+    indexed = list(enumerate(SHADU_WAYPOINTS, 1))
+    if pos is None or pos[0].strip() != SHADU_MAP:
+        return indexed
+    px, py = pos[1], pos[2]
+    return sorted(indexed, key=lambda it: ((it[1][0] - px) ** 2
+                                           + (it[1][1] - py) ** 2, it[0]))
 
 
 def _shadu_search_npc(win):
-    """按用户标定的各路点依次寻找并点击沙都修罗，返回 (是否已点击, 描述)。"""
+    """按当前位置就近遍历路点，寻找并点击沙都修罗。
+
+    返回 (是否已确认接管, 描述)：只有点击后出现战斗/对话框才算成功；
+    点中但未接管返回 False（由限频重试在本区域再试），**不得继续
+    往远路点走**——否则会重现 2026-12-05 的「走到怪旁没点中→走远」
+    死循环。路点按当前位置由近到远（_shadu_waypoint_order）。
+    """
     close_scene_panels(win, "名望")
     pos = game_map.read_map_position(win)
     if pos is None or pos[0].strip() != SHADU_MAP:
@@ -2252,7 +2377,7 @@ def _shadu_search_npc(win):
         loc = "识别失败" if pos is None else f"{pos[0]}[{pos[1]},{pos[2]}]"
         log(f"[名望] 沙都修罗：不在{SHADU_MAP}（{loc}），"
             f"坐标寻路将自动前往", "SYS")
-    for idx, target in enumerate(SHADU_WAYPOINTS, 1):
+    for idx, target in _shadu_waypoint_order(pos):
         # 已在当前搜索点容差内且站定：跳过开图+标定点击，直接扫描 NPC
         still, _pos = game_map.near_and_still(
             win, SHADU_MAP, target[0], target[1], SHADU_POS_TOLERANCE)
@@ -2274,14 +2399,22 @@ def _shadu_search_npc(win):
         arrived, ainfo = _shadu_wait_arrive(win, target)
         if "战斗中" in ainfo:
             return False, ainfo
+        if arrived and not _shadu_wait_still(win, target):
+            log(f"[名望] 沙都修罗：第 {idx} 个搜索点到达后未确认站定"
+                f"（{SHADU_STANDSTILL_TIMEOUT:.1f}s），照常扫描", "INFO")
         pt, ninfo = _shadu_scan_npc(win)
         if pt is None:
             log(f"[名望] 沙都修罗：第 {idx} 个搜索点{ainfo}，{ninfo}，"
                 f"继续下一个", "INFO" if arrived else "WARN")
             continue
-        human_click(win, pt[0], pt[1])
+        engaged, einfo = _shadu_click_and_verify(win, pt)
+        if not engaged:
+            # 找到并点过但未接管：留在本区域由限频重试再点，不得走远
+            return False, (f"已点击{SHADU_NPC_TEXT}文案上方但未接管"
+                           f"（第 {idx} 个搜索点，{ainfo}，{ninfo}；"
+                           f"{einfo}）")
         return True, (f"已点击{SHADU_NPC_TEXT}上方 @({pt[0]},{pt[1]})"
-                      f"（第 {idx} 个搜索点，{ainfo}，{ninfo}）")
+                      f"（第 {idx} 个搜索点，{ainfo}，{ninfo}；{einfo}）")
     return False, (f"{len(SHADU_WAYPOINTS)} 个搜索点均未找到"
                    f"「{SHADU_NPC_TEXT}」")
 

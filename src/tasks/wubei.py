@@ -2575,11 +2575,25 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
     if names:
         img = win.capture(force_activate=False)
         pts = []
+        edge = None
         if img is not None and not is_in_battle_frame(img) \
                 and dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
-            pts = world_target.find_named_points(img, names)
+            # 黄字过滤：只点怪名标签（玩家名/称谓/聊天不是黄色）。
+            # 地图上/下边（目标边缘小牌不渲染）时按角色名标签屏幕位置
+            # 过滤屏幕另一半并优先点击边沿候选（同修罗名字兜底，
+            # 用户 2026-12-05）。
+            pts = world_target.find_named_points(img, names, yellow_only=True)
+            if pts:
+                anchor = world_target.player_anchor(win, img=img)
+                edge = world_target.player_map_edge(
+                    anchor[1] if anchor else None)
+                if edge is not None:
+                    pts = world_target.order_edge_points(pts, edge)
+        edge_tag = ""
+        if edge is not None:
+            edge_tag = f"（地图{'下边' if edge == 'bottom' else '上边'}优先）"
         _manual_phase(f"任务模板未命中，OCR 名字兜底 {names} → "
-                      f"{len(pts)} 处候选"
+                      f"{len(pts)} 处候选{edge_tag}"
                       f"{'：' + '、'.join(t for t, _ in pts) if pts else ''}")
         if pts:
             ok, info, hit = _manual_try_task_points(

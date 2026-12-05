@@ -373,6 +373,27 @@ MANUAL_ALT_KEY = "a"              # Alt+A 隐藏界面（用户指定：释放�
 # 小牌；Alt+A 后仍无标记 → 世界区 OCR 名字。领取对话框只有坐标没有
 # 完整名字，但目标名必为「xx修罗」（如 狂风修罗），按后缀匹配。
 MANUAL_NAME_SUFFIXES = ("修罗", "修羅")  # 名字后缀别名（游戏字体偶发繁体输出）
+# 2026-12-05 实机（万寿山 (109,5)「烈焰修罗」连点 3 轮无反应，Alt+A 后
+# 才进战斗）：候选点击点只按扫描帧算一次；点到别的修罗会让人物自动走近
+# （左键点地面不会走位，位置变化=点到 NPC），镜头随人物移动，后续候选
+# 的屏幕坐标全部过期。现在每次点击后读 HUD 位置：人物位置变了 → 等站定/
+# 接管（战斗/对话框）后重截帧重扫；位置没变 → 点击没落到本体，继续用
+# 原帧下一个候选。全候选失败保存诊断帧（名字框+点击点，限频）核对 offset。
+# 2026-12-05 龙窟七层（截图实证）：怪名标签是黄字，玩家名/称谓/聊天不是
+# 黄字——名字兜底只接受黄字行（world_target yellow_only），排除点到
+# 玩家；地图下边目标的怪名在屏幕最下方（名框实测 y782-799），旧 OCR
+# 条带底边 760 会漏，已延到 812；角色名标签屏幕位置判地图上/下边
+# （正常≈581、下边≈766），下边过滤屏幕中线以上、最下面优先点击
+# （上边反向，阈值待实机标定）。规则同样适用于五倍名字兜底。
+MANUAL_NAME_MAX_CLICKS = 8        # 名字兜底总点击次数上限（重扫后累计，
+                                  # 防走动重扫死循环）
+MANUAL_NAME_BUDGET = 60.0         # 名字兜底总耗时上限（秒；走动等待+重扫累计）
+NAME_SETTLE_MAX = 8.0             # 点击后人物被带走时等站定/接管的时长上限
+                                  # （秒；目标在领取坐标附近，1-2s 即到，
+                                  # 8s 覆盖点到远处修罗的走近）
+NAME_SETTLE_POLL = 0.4            # 走动等待轮询间隔（秒）
+NAME_DIAG_INTERVAL = 60.0         # 名字候选全失败诊断帧保存限频（秒）
+_name_diag_last = 0.0             # 最近一次名字诊断帧保存时间
 # ---- 到达后目标被人物/叠绘遮挡：走开拉开视角再重扫（用户 2026-12-03 确认）----
 # 手动寻路点击的地图点就是任务坐标本身，客户端会走到坐标格上（map_nav 的
 # ±10 到达判定只是我们的检查，不会让客户端提前停）。人物本体+坐骑特效压
@@ -2505,6 +2526,117 @@ def _wait_manual_battle_end(win):
     return True, "战斗已结束（手动寻路回合）"
 
 
+def _pos_changed(before, after):
+    """人物 HUD 位置是否变化（任一不可读按未变化；地名不比较）。"""
+    if before is None or after is None:
+        return False
+    return (before[1], before[2]) != (after[1], after[2])
+
+
+def _scan_name_targets(win, img):
+    """扫描世界区「xx修罗」怪名候选（黄字），日志带点击点与名字框。
+
+    2026-12-05：怪名标签是黄字，玩家名/称谓不是——yellow_only 过滤
+    避免点到玩家；再按角色名标签屏幕位置判地图上/下边，边沿候选优先
+    （下边保留屏幕中线以下、最下面优先；上边反向，见 world_target）。
+    """
+    targets = world_target.find_suffix_targets(
+        img, MANUAL_NAME_SUFFIXES, yellow_only=True)
+    found_n = len(targets)
+    anchor = world_target.player_anchor(win, img=img) if targets else None
+    edge = world_target.player_map_edge(anchor[1] if anchor else None)
+    if edge is not None:
+        targets = world_target.order_edge_points(targets, edge)
+    edge_tag = ""
+    if edge is not None and anchor is not None:
+        edge_tag = (f"（地图{'下边' if edge == 'bottom' else '上边'}优先，"
+                    f"角色名标签 y={anchor[1]}，边沿过滤后 {len(targets)} 个）")
+    detail = "；".join(
+        f"「{txt}」点击({pt[0]},{pt[1]}) 名字框{tuple(rect)}"
+        for txt, pt, rect in targets)
+    log(f"[修罗][手动] OCR 名字兜底识别到名字候选 {found_n} 个"
+        f"{edge_tag}" + (f": {detail}" if detail else ""), "SYS")
+    return targets
+
+
+def _pick_untried(targets, tried):
+    """按顺序取未点过的名字候选（同名重复按已点次数跳过）。"""
+    skip = dict(tried)
+    for txt, pt, rect in targets:
+        if skip.get(txt, 0) > 0:
+            skip[txt] -= 1
+            continue
+        return txt, pt, rect
+    return None
+
+
+def _wait_settle_or_dialog(win, timeout, last_pos):
+    """点击后人物被带走：等站定并检测战斗/对话框接管。
+
+    名字点到修罗本体后客户端会自动走近目标（左键点地面不会走位，
+    HUD 位置变化只可能来自点到别的 NPC），看打对话框要到走近才出现——
+    固定 3.5s 窗口会在走动途中误判「无反应」。这里最多再等 timeout 秒：
+    检测到战斗/对话框立即返回；位置连续两轮相同（站定）仍无接管返回
+    None。返回 (结果, 最新位置)，结果语义同 _wait_fight_dialog。
+    """
+    global _fight_via_kanda
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(NAME_SETTLE_POLL)
+        img = win.capture(force_activate=False)
+        if img is not None:
+            if is_in_battle_frame(img):
+                _fight_via_kanda = True
+                return "fight", last_pos
+            if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+                items, img_np = game_map.ocr_region(
+                    img, task_tracker.DIALOG_REGION)
+                if _handle_fight_dialog(win, items, img_np):
+                    return "dialog", last_pos
+                return "other", last_pos
+            pos = game_map.read_map_position(win, img=img)
+        else:
+            pos = game_map.read_map_position(win)
+        if pos is None:
+            continue
+        if last_pos is not None \
+                and (pos[1], pos[2]) == (last_pos[1], last_pos[2]):
+            return None, pos
+        last_pos = pos
+    return None, last_pos
+
+
+def _dump_name_diag(img, targets):
+    """名字候选全失败时保存现场帧（画名字框/点击点，限频 60s）。
+
+    正式日志无法看出点击落点与怪物本体的偏差（2026-12-05 实机排查
+    「烈焰修罗」连点无反应）：存帧供人工核对 offset/遮挡，不影响流程。
+    """
+    global _name_diag_last
+    now = time.time()
+    if now - _name_diag_last < NAME_DIAG_INTERVAL:
+        return
+    _name_diag_last = now
+    try:
+        from PIL import ImageDraw
+        frame = img.copy()
+        draw = ImageDraw.Draw(frame)
+        for _txt, pt, rect in targets:
+            draw.rectangle([int(rect[0]), int(rect[1]),
+                            int(rect[2]), int(rect[3])],
+                           outline=(255, 0, 0), width=2)
+            x, y = int(pt[0]), int(pt[1])
+            draw.line([x - 8, y, x + 8, y], fill=(0, 255, 0), width=2)
+            draw.line([x, y - 8, x, y + 8], fill=(0, 255, 0), width=2)
+        d = app_utils._LOG_DIR
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / f"diag_xiuluo_name_{time.strftime('%m%d-%H%M%S')}.png"
+        frame.save(str(p))
+        log(f"[修罗][手动] 名字候选均未触发战斗，现场帧已保存: {p}", "INFO")
+    except Exception as e:  # noqa: BLE001
+        log(f"[修罗][手动] 名字诊断帧保存失败: {e}", "WARN")
+
+
 def _ocr_name_candidates_and_fight(win):
     """OCR 世界区「xx修罗」名字兜底：逐个候选点击开打并等战斗结束。
 
@@ -2516,6 +2648,8 @@ def _ocr_name_candidates_and_fight(win):
     单个候选的处理对齐 Alt+A 标记路径：看打对话或直接进战斗都算命中，
     无反应/其他对话框则关闭换下一个。本兜底在 Alt+A 隐藏界面状态下
     执行（世界区更干净），调用方负责失败后右键点击屏幕中间释放 Alt+A。
+    2026-12-05：点击后读 HUD 位置，人物被带到别处（点到别的修罗自动
+    走近）就等站定/接管后重截帧重扫，其余候选的旧帧坐标不再使用。
     返回 (ok, info)。
     """
     global _fight_via_kanda
@@ -2527,30 +2661,73 @@ def _ocr_name_candidates_and_fight(win):
         return _wait_manual_battle_end(win)
     if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
         return False, "对话框在场，跳过名字 OCR 兜底"
-    pts = world_target.find_suffix_points(img, MANUAL_NAME_SUFFIXES)
-    log(f"[修罗][手动] OCR 名字兜底识别到名字候选 {len(pts)} 个"
-        f"{[t for t, _ in pts]}", "SYS")
-    for i, (txt, pt) in enumerate(pts, 1):
+    targets = _scan_name_targets(win, img)
+    if not targets:
+        return False, "OCR 名字兜底未找到可点击的「xx修罗」"
+    tried = {}       # 名字 → 已失败点击次数（重扫后跳过已点过的同名候选）
+    clicks = 0
+    pos = game_map.read_map_position(win, img=img)
+    last_img = img
+    deadline = time.time() + MANUAL_NAME_BUDGET
+    while clicks < MANUAL_NAME_MAX_CLICKS and time.time() < deadline:
+        cand = _pick_untried(targets, tried)
+        if cand is None:
+            break
+        txt, pt, rect = cand
+        tried[txt] = tried.get(txt, 0) + 1
+        clicks += 1
+        log(f"[修罗][手动] 名字候选「{txt}」点击 ({pt[0]},{pt[1]})"
+            f"，名字框 {tuple(rect)}（第 {clicks} 次）", "INFO")
         human_click(win, pt[0], pt[1])
         move_away(win)
         res = _wait_fight_dialog(win, MARKER_DIALOG_WAIT + 2.0)
+        moved = False
+        pos2 = None
+        if res in (None, "other"):
+            pos2 = game_map.read_map_position(win)
+            moved = _pos_changed(pos, pos2)
+            if res is None and moved:
+                # 点击把人物带走了（点到别的修罗自动走近）：等站定/接管，
+                # 别在走动途中用旧帧坐标点下一个候选
+                res, pos2 = _wait_settle_or_dialog(
+                    win, NAME_SETTLE_MAX, pos2)
         if res == "fight" or (res == "dialog" and _wait_battle_start(
                 win, MARKER_BATTLE_START_TIMEOUT)):
-            log(f"[修罗][手动] 名字候选 {i}/{len(pts)}「{txt}」已进战斗", "SYS")
+            log(f"[修罗][手动] 名字候选「{txt}」已进战斗"
+                f"（第 {clicks} 次点击）", "SYS")
             return _wait_manual_battle_end(win)
         if res == "dialog":
             # 看打对话框已出现 = 目标已确认（用户 2026-12-03）：不再试
             # 其他名字候选，就当前对话框重试看打点击
-            log(f"[修罗][手动] 名字候选 {i}/{len(pts)}「{txt}」看打对话框"
-                f"已确认目标但未进战斗，重试点击看打", "WARN")
+            log(f"[修罗][手动] 名字候选「{txt}」看打对话框已确认目标"
+                f"但未进战斗，重试点击看打", "WARN")
             return _retry_fight_from_dialog(win)
         if res == "other":
             _dismiss_current_dialog(win)
         else:
-            log(f"[修罗][手动] 名字候选 {i}/{len(pts)}「{txt}」无反应", "INFO")
-    return False, ("OCR 名字兜底未找到可点击的「xx修罗」"
-                   if not pts else
-                   f"OCR 名字候选 {len(pts)} 个均未触发战斗")
+            log(f"[修罗][手动] 名字候选「{txt}」无反应"
+                f"（第 {clicks} 次点击）", "INFO")
+        pos = pos2 if pos2 is not None else pos
+        if moved:
+            # 人物走动过：同帧算好的其余候选点击点已随镜头过期，重截帧
+            # 重扫（怪物本身不动，过期来自人物/镜头位移）
+            img2 = win.capture(force_activate=False)
+            if img2 is None:
+                break
+            if is_in_battle_frame(img2):
+                _fight_via_kanda = True
+                return _wait_manual_battle_end(win)
+            if dialog_frame_score(img2) >= DIALOG_FRAME_THRESHOLD:
+                break  # 对话框仍在前台，不在对话框上扫名字
+            last_img = img2
+            targets = _scan_name_targets(win, img2)
+            pos = game_map.read_map_position(win, img=img2)
+            if not targets:
+                break
+    if clicks:
+        _dump_name_diag(last_img, targets)
+        return False, f"OCR 名字候选均未触发战斗（点击 {clicks} 次）"
+    return False, "OCR 名字兜底未找到可点击的「xx修罗」"
 
 
 def _coord_screen_fight(win, dest):

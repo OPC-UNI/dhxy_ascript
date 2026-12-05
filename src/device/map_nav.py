@@ -243,6 +243,9 @@ SPECIAL_ANCHOR_MODEL_WIN_TOL = 8       # 窗口尺寸容差（px）
 # 引擎」识别：全帧引擎时好时坏、区域快引擎基本读不到（2026-11-23 实机），
 # 2x 裁剪实测 0.07~0.5s、置信度 0.9；允许 1 字误识别（可乐可口→同乐可口）。
 SPECIAL_NAME_REGION = (150, 180, 1250, 730)   # 游戏画面中部（排除标题/Tab/底栏）
+# 角色名标签搜索区（放宽版）：地图上/下边时相机被钳制，角色被压到屏幕
+# 边缘（下边实测名标签 y≈766，2026-12-05 龙窟七层），中部区会漏检。
+PLAYER_ANCHOR_BOX = (150, 100, 1250, 800)
 SPECIAL_NAME_ZOOM_SCALE = 2
 SPECIAL_NAME_MIN_SCORE = 0.6
 SPECIAL_NAME_FUZZY_DIST = 1
@@ -2531,6 +2534,29 @@ def _name_label_anchor(img, name, box=None):
         if best is None or cand[0] > best[0]:
             best = cand
     return best
+
+
+def player_screen_anchor(win, img=None, box=None):
+    """角色自身名字标签的屏幕位置 (x, y)；读不到返回 None。
+
+    窗口标题形如「… - 「角色名」（ID：…）」；名字标签在角色脚下，用
+    _name_label_anchor 的 2x 放大 OCR 识别。box 缺省 PLAYER_ANCHOR_BOX
+    （y 100~800）：地图上/下边时相机钳制会把角色压到屏幕边缘，默认
+    中部区（SPECIAL_NAME_REGION）会漏检。地图上/下边判定与名字兜底
+    候选排序（world_target.player_map_edge/order_edge_points）共用。
+    """
+    m = re.search(r"「([^」]+)」（ID：", getattr(win, "title", "") or "")
+    if not m:
+        return None
+    name = m.group(1)
+    if not name:
+        return None
+    if img is None:
+        img = win.capture(force_activate=False)
+    if img is None:
+        return None
+    best = _name_label_anchor(img, name, box=box or PLAYER_ANCHOR_BOX)
+    return (best[1], best[2]) if best else None
 
 
 def _special_self_anchor(win, emit):

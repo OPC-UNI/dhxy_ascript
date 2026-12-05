@@ -1109,7 +1109,7 @@ def _manual_alt_ocr_env(monkeypatch, points):
                         lambda win: (True, "战斗已结束（手动寻路回合）"))
     named = []
 
-    def _named(img, names):
+    def _named(img, names, **k):
         named.append(list(names))
         return [(t, pt) for t, pt in points.items()]
 

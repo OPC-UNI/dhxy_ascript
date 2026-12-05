@@ -441,12 +441,15 @@ def test_click_green_option_filters_abandon(monkeypatch):
 
 # ---- 任务消失确认：面板缺席即任务结束（用户 2026-11-12 规则） ----
 class _GoneClock:
-    """可控时钟：sleep 推进虚拟时间，time 返回虚拟时间。"""
+    """可控时钟：sleep 推进虚拟时间，time/perf_counter 返回虚拟时间。"""
 
     def __init__(self):
         self.t = 0.0
 
     def time(self):
+        return self.t
+
+    def perf_counter(self):
         return self.t
 
     def sleep(self, dt):

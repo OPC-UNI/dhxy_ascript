@@ -60,6 +60,15 @@ class _FakeUser32:
         self.msgs.append((hwnd, msg, wparam, lparam))
         return 0
 
+    def SendMessageTimeoutW(self, hwnd, msg, wparam, lparam, flags,
+                            timeout, result_ptr):
+        """生产投递路径（SMTO_BLOCK|SMTO_ABORTIFHUNG）；默认不超时。"""
+        value = self.SendMessageW(hwnd, msg, wparam, lparam)
+        res = ctypes.cast(result_ptr,
+                          ctypes.POINTER(ctypes.c_size_t)).contents
+        res.value = int(value) & 0xFFFFFFFFFFFFFFFF
+        return 1
+
     def GetForegroundWindow(self):
         return 0
 
@@ -192,6 +201,77 @@ def test_send_silent_click_invalid_button(monkeypatch):
     monkeypatch.setattr(silent_click.game, "list_tab_windows", lambda w: [])
     with pytest.raises(ValueError):
         silent_click.send_silent_click(_FakeWin(0x123), button="middle")
+
+
+# ---- 消息投递超时（2026-12-05 五环 87s 日志空洞教训） ----
+
+class _TimeoutUser32(_FakeUser32):
+    """超时模拟：timeout_msgs 里的消息按 SendMessageTimeout 超时返回
+    （0 且不写结果、不调 SendMessageW——模拟消息留在目标队列未处理）。
+    attempts 记录每次投递尝试（含超时消息，msgs 只记实际送达）。"""
+
+    def __init__(self, timeout_msgs=(), **kwargs):
+        super().__init__(**kwargs)
+        self.timeout_msgs = set(timeout_msgs)
+        self.attempts = []
+
+    def SendMessageTimeoutW(self, hwnd, msg, wparam, lparam, flags,
+                            timeout, result_ptr):
+        self.attempts.append(msg)
+        if msg in self.timeout_msgs:
+            return 0
+        return super().SendMessageTimeoutW(hwnd, msg, wparam, lparam,
+                                           flags, timeout, result_ptr)
+
+
+@pytest.fixture
+def _fast_move_retry(monkeypatch):
+    """超时重试间隔清零：用例不真等重试间隔。"""
+    monkeypatch.setattr(silent_click, "SILENT_MOVE_RETRY_INTERVAL", 0.0)
+
+
+def test_silent_click_move_timeout_aborts_before_press(
+        monkeypatch, _fast_move_retry):
+    """移动消息（兼作窗口响应探测）超时：放弃本次点击——不把按下/抬起
+    塞进积压队列（窗口恢复后重放会变成多余点击/双击）；移动按重试
+    次数重投。"""
+    fake = _TimeoutUser32(timeout_msgs={WM_MOUSEMOVE})
+    monkeypatch.setattr(silent_click, "user32", fake)
+    monkeypatch.setattr(silent_click.game, "list_tab_windows", lambda w: [])
+    info = silent_click.send_silent_click(_FakeWin(0x123), x=100, y=200)
+    assert info is not None and info["timed_out"] is True
+    assert WM_LBUTTONDOWN not in fake.attempts
+    assert WM_LBUTTONUP not in fake.attempts
+    assert fake.attempts.count(WM_MOUSEMOVE) == \
+        silent_click.SILENT_MOVE_RETRIES + 1
+
+
+def test_silent_click_down_timeout_keeps_pair_no_resend(
+        monkeypatch, _fast_move_retry):
+    """按下超时：仍补发抬起（成对、不留按住状态），且绝不重发按下
+    （超时消息可能稍后仍被处理，重发就是双击）。"""
+    fake = _TimeoutUser32(timeout_msgs={WM_LBUTTONDOWN})
+    monkeypatch.setattr(silent_click, "user32", fake)
+    monkeypatch.setattr(silent_click.game, "list_tab_windows", lambda w: [])
+    info = silent_click.send_silent_click(_FakeWin(0x123), x=100, y=200)
+    assert info["timed_out"] is True
+    assert fake.attempts == [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP]
+    assert fake.attempts.count(WM_LBUTTONDOWN) == 1
+    assert fake.msgs and fake.msgs[-1][1] == WM_LBUTTONUP  # 抬起已实际投递
+
+
+def test_silent_burst_stops_after_timeout(monkeypatch, _fast_move_retry):
+    """连点超时：当前击的抬起补投后立即停批，不逐击塞满积压队列。"""
+    fake = _TimeoutUser32(timeout_msgs={WM_LBUTTONUP})
+    monkeypatch.setattr(silent_click, "user32", fake)
+    monkeypatch.setattr(silent_click.game, "list_tab_windows", lambda w: [])
+    info = silent_click.send_silent_click_burst(
+        _FakeWin(0x123), x=100, y=200, times=5, press=0, interval=0)
+    assert info["timed_out"] is True
+    assert info["times"] == 1          # 第一击（按下成功、抬起超时）后停
+    assert fake.attempts.count(WM_LBUTTONDOWN) == 1
+    # 超时路径不投移出消息（少一次 2s 等待）
+    assert fake.attempts[-1] == WM_LBUTTONUP
 
 
 # ---- 纯投递流程（静默回蓝路径：只投递+日志，不做帧差判定） ----

@@ -241,7 +241,8 @@ def test_fast_advance_waits_out_walking_then_clicks(monkeypatch):
     monkeypatch.setattr(dialog_common.time, "sleep", lambda s: None)
     old = np.zeros((831, 1378, 3), np.uint8)
     new = old.copy()
-    new[350:360, 450:900] = 120
+    l, t, r, _b = dialog_common.DIALOG_BOX_REGION  # 换页像素落在面板文字区内
+    new[t + 20:t + 30, l + 20:r - 20] = 120
     frames["f"] = new
     gate = dialog_common.StoryDialogDismisser()
     walks = iter([True, True, False])  # 两次误判「移动」后坐标复核放行
@@ -259,7 +260,8 @@ def test_fast_advance_walking_wait_has_cap(monkeypatch):
     score = {"v": 0.99}
     new = np.zeros((831, 1378, 3), np.uint8)
     old = new.copy()
-    new[350:360, 450:900] = 120
+    l, t, r, _b = dialog_common.DIALOG_BOX_REGION  # 换页像素落在面板文字区内
+    new[t + 20:t + 30, l + 20:r - 20] = 120
 
     class _Win:
         def capture(self, force_activate=False):
@@ -780,3 +782,87 @@ def test_clean_task_leftovers_option_dialog_not_auto_chosen(monkeypatch):
     assert ok is False and "选项对话框" in info
     assert clicks == []
     assert any(level == "WARN" for _msg, level in logs)
+
+
+# ---- 点屏目标限定对话框面板内（2026-12-05 双窗口行走中误点实机） ----
+
+def test_dialog_click_target_ignores_float_text_outside_panel():
+    """框外世界浮字（玩家/NPC 名字）不得作为点击目标。
+
+    2026-12-05 双窗口实机：行走中对话区 OCR 读到面板上方的玩家名/NPC
+    名浮字（y≈346-372），旧实现按「最宽行」选中它点击 → 落点在对话框
+    外、穿透世界取消自动寻路。候选行中心必须在 DIALOG_BOX_REGION 内。
+    """
+    l, t, _r, _b = dialog_common.DIALOG_BOX_REGION
+    items = [
+        # 面板上方的长名字浮字（更宽）：框外，不参与
+        ("有情有义星想本成", [430, 340, 830, 370], 0.99),
+        ("短对话行", [l + 10, t + 20, l + 90, t + 40], 0.99),
+        ("第二条对话行", [l + 10, t + 45, l + 170, t + 65], 0.99),
+    ]
+    pt, txt = dialog_common._dialog_text_click_target(items)
+    assert txt == "第二条对话行"
+    assert pt == (l + 90, t + 55)
+
+
+def test_dialog_click_target_excludes_xp_float_text():
+    """「获得 xx 经验」瞬时飘字不参与点屏目标（内容兜底）。"""
+    l, t, _r, _b = dialog_common.DIALOG_BOX_REGION
+    items = [
+        ("您获得了125000经验", [l + 10, t + 20, l + 400, t + 40], 0.99),
+        ("对话正文行", [l + 10, t + 50, l + 200, t + 70], 0.99),
+        ("另一条正文", [l + 10, t + 80, l + 180, t + 100], 0.99),
+    ]
+    assert dialog_common._is_transient_float_line("您获得了125000经验")
+    assert dialog_common._is_transient_float_line("你得到120点经验")
+    assert dialog_common._is_transient_float_line(
+        "恭喜你，你的召唤兽小骨头得到了1500点经验")
+    # OCR 漏读「得到」但保留「恭喜」的召唤兽经验飘字同样排除
+    assert dialog_common._is_transient_float_line(
+        "恭喜你你的召唤兽小骨头提升了不少经验")
+    assert not dialog_common._is_transient_float_line("这位老者很有经验")
+    _pt, txt = dialog_common._dialog_text_click_target(items)
+    assert txt == "对话正文行"
+
+
+def test_story_dismiss_walking_no_click_when_only_outside_text(monkeypatch):
+    """行走中且框内无文字行（只有框外浮字）：不点屏、不取消寻路。"""
+    gate, clicks, frame = _dismiss_env(monkeypatch)
+    monkeypatch.setattr(gate, "_walking", lambda *a, **k: True)
+    items = [("长相思", [450, 346, 523, 372], 0.99)]  # 面板上方玩家名浮字
+    assert gate.try_dismiss(None, items, frame, img=frame) is False
+    assert gate.try_dismiss(None, items, frame, img=frame) is False
+    assert clicks == []
+
+
+def test_fast_advance_transient_overlay_not_clicked(monkeypatch):
+    """稳定后回到原页（瞬时飘字造成的假换页）：不点屏、继续等真换页。
+
+    2026-12-05 用户实报：带标准对话框时出现「获得 xx 经验」飘字，自动
+    消失前被当成换页 → 多点一次。快速翻页等稳定帧后与上一页快照比对，
+    回到原页即视为瞬时浮层。
+    """
+    import numpy as np
+    clicks = []
+    l, t, r, _b = dialog_common.DIALOG_BOX_REGION
+    old = np.zeros((831, 1378, 3), np.uint8)
+    changed = old.copy()
+    changed[t + 20:t + 30, l + 20:r - 20] = 120  # 瞬时浮层帧
+    seq = [changed, old, old]  # 循环首帧变化 → 等稳定后回到原页
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return seq.pop(0) if seq else old
+
+    monkeypatch.setattr(dialog_common, "dialog_frame_score",
+                        lambda img: 0.99)
+    monkeypatch.setattr(dialog_common, "_click_screen_center",
+                        lambda win, times=1, prefix="", settle=0.3:
+                        clicks.append(times))
+    monkeypatch.setattr(dialog_common.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dialog_common, "STORY_FAST_PAGE_TIMEOUT", 0.0)
+    monkeypatch.setattr(dialog_common, "log", lambda *a, **k: None)
+    gate = dialog_common.StoryDialogDismisser()
+    monkeypatch.setattr(gate, "_walking", lambda *a, **k: False)
+    assert gate._fast_advance(_Win(), prefix="测试", img=old) == 0
+    assert clicks == []

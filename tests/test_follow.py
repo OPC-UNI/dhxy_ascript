@@ -12,12 +12,15 @@ from src.workflows import follow as fw
 
 
 class _Clock:
-    """可控时钟：time 返回虚拟时间，sleep 推进虚拟时间。"""
+    """可控时钟：time/perf_counter 返回虚拟时间，sleep 推进虚拟时间。"""
 
     def __init__(self, t0=1000.0):
         self.t = t0
 
     def time(self):
+        return self.t
+
+    def perf_counter(self):
         return self.t
 
     def sleep(self, s):
@@ -222,3 +225,39 @@ def test_empty_signature_stall_watchdog_reclicks(monkeypatch):
     assert not ok and "第 1 轮跟踪后任务信息无变化" in info
     # 首次点链接 + 空签名站定看门狗补点一次（reset 后不再累计）
     assert len(clicks) == 2
+
+
+# ---- 外循环单轮耗时看门狗（2026-12-05 五环 87s 日志空洞诊断） ----
+
+def test_round_timer_warns_with_slowest_stage(monkeypatch):
+    """单轮 ≥5s：WARN 输出总耗时与最耗时阶段（定位卡在截屏/OCR/点击）。"""
+    logs = []
+    monkeypatch.setattr(fw, "log",
+                        lambda msg, level="INFO": logs.append((msg, level)))
+    clock = _Clock()
+    monkeypatch.setattr(fw, "time", clock)
+    timer = fw._RoundTimer("五环")
+    timer.start()
+    clock.t += 87.0      # 模拟同步窗口调用卡 87s
+    timer.lap("截屏")
+    clock.t += 0.5
+    timer.finish()
+    assert logs and logs[0][1] == "WARN"
+    assert "单轮耗时 87.5s" in logs[0][0]
+    assert "截屏 87.0s" in logs[0][0]
+
+
+def test_round_timer_fast_round_quiet_and_idempotent(monkeypatch):
+    """未超阈值不告警；finish 幂等（重复调用不重复计时/告警）。"""
+    logs = []
+    monkeypatch.setattr(fw, "log",
+                        lambda msg, level="INFO": logs.append((msg, level)))
+    clock = _Clock()
+    monkeypatch.setattr(fw, "time", clock)
+    timer = fw._RoundTimer("五环")
+    timer.start()
+    clock.t += 0.4
+    timer.lap("截屏")
+    timer.finish()
+    timer.finish()
+    assert logs == []

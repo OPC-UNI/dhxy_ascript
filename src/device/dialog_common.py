@@ -578,8 +578,15 @@ STORY_MOVE_VERIFY_INTERVAL = 1.2
 # 「对话框消失」「页面不再变化」才停；选项行用纯像素判据（与
 # green_option_row_present 同口径，零 OCR）。实测同页帧差 0.0、换页
 # 帧差 10~82（42 对真实帧），阈值 1.5 离两端余量充足。
-DIALOG_BOX_REGION = (425, 330, 950, 515)  # 对话框文字/选项区（框位置锚定，
-                                          # dialog_frame 匹配中心恒 (894,475)）
+# 对话框面板文字/选项区（框位置锚定，dialog_frame 匹配中心恒 (894,475)）。
+# 2026-12-05 双窗口实机 + 5 帧截图实测：半透明面板恒为 (422,369)-(955,513)；
+# 旧值 top=330 把面板上方约 40px 世界画面圈进文字区——行走时背景逐帧变化，
+# 像素换页判据（page_changed / 快速翻页）恒真、多页对话每轮都多点一次；
+# 面板上方的世界浮字（玩家/NPC 名字 y≈346-372、「获得 xx 经验」飘字）也会
+# 被对话区 OCR 读到，旧实现按「最宽行」可能选中它点击——落点在框外，
+# 穿透到世界取消自动寻路（玩家原地停下）。文字区收紧到面板内侧（四周
+# 留 4~6px），框外浮字不参与点击目标与换页判定。
+DIALOG_BOX_REGION = (426, 375, 951, 509)
 STORY_FAST_INTERVAL = 0.12      # 快速翻页轮询间隔（秒）
 STORY_FAST_CHANGE_EPS = 1.5     # 文字区平均像素差「换页」阈值
 STORY_FAST_PAGE_TIMEOUT = 1.2   # 点击后页面不变的放弃时限（交回正常链）
@@ -1094,8 +1101,27 @@ def _dialog_box_crop(img):
     return arr[t:b, l:r].astype(np.int16)
 
 
-def _dialog_text_click_point(region_items):
-    """无选项剧情对话的点屏目标：最宽文字行中心（保证落在对话框内）。
+def _is_transient_float_line(txt):
+    """瞬时飘字（获得经验提示等，面板上方自动消失）判定。
+
+    这类文本出现在对话框面板上方、随后自动消失；既不能作为点屏目标，
+    也不应参与换页/文字区判定。按内容排除是几何过滤（中心须在
+    DIALOG_BOX_REGION 内）之外的兜底——面板半透明浮字偶尔会透进
+    文字区边缘。实测变体（用户 2026-12-05 实报）：
+      「您获得了xx经验」/「你得到xx点经验」/
+      「恭喜你，你的召唤兽xx得到了xxx点经验」
+    共同特征：含「经验」且含「点经验」/「获得」/「得到」/「恭喜」
+    （「恭喜」兜 OCR 漏读「得到」的召唤兽经验飘字）。只用于点屏目标
+    排除——合法剧情行极少同时含这些词，被排除也只是换下一行点击。
+    """
+    t = norm_text(txt)
+    if "经验" not in t:
+        return False
+    return ("点经验" in t or "获得" in t or "得到" in t or "恭喜" in t)
+
+
+def _dialog_text_click_target(region_items):
+    """无选项剧情对话的点屏目标：(坐标, 行文本)；无安全目标返回 (None, "")。
 
     2026-12-04 实机验证（名望净化水晶，龙宫）：行走中左键点**剧情对话
     文字行**——对话推进/关闭，自动寻路继续（对话框消费了这次点击）；
@@ -1103,11 +1129,35 @@ def _dialog_text_click_point(region_items):
     固定屏幕中间可能落在文字行间或对话框外，2026-11-11 的取消寻路
     教训即此类穿透点击。最宽行（正文）中心保证点在渲染文字上；只读到
     单行碎片（无法确认正文位置）时返回 None，不冒险点屏。
+
+    2026-12-05 收紧（双窗口行走中误点实机）：候选行中心必须落在
+    对话框面板文字区（DIALOG_BOX_REGION）——对话区 OCR 会把面板上方
+    的世界浮字（玩家/NPC 名字、「获得 xx 经验」飘字）一并读进来，旧
+    实现按「最宽行」可能选中框外浮字点击，落点穿透世界、取消自动
+    寻路；瞬时飘字再按内容排除。框内行不足 2 行（无法确认正文）时
+    不点屏。
     """
-    if not region_items or len(region_items) < 2:
-        return None
-    l, t, r, b = max(region_items, key=lambda it: it[1][2] - it[1][0])[1]
-    return ((l + r) // 2, (t + b) // 2)
+    l, t, r, b = DIALOG_BOX_REGION
+    box_items = []
+    for txt, rect, score in region_items:
+        if score < 0.55:
+            continue
+        cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+        if l <= cx <= r and t <= cy <= b:
+            box_items.append((txt, rect, score))
+    if len(box_items) < 2:
+        return None, ""
+    cands = [it for it in box_items
+             if not _is_transient_float_line(it[0])]
+    if not cands:
+        return None, ""
+    txt, rect, _score = max(cands, key=lambda it: it[1][2] - it[1][0])
+    return ((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2), txt
+
+
+def _dialog_text_click_point(region_items):
+    """最宽文字行中心（兼容旧调用方，见 _dialog_text_click_target）。"""
+    return _dialog_text_click_target(region_items)[0]
 
 
 def _click_dialog_text(win, pt, prefix=""):
@@ -1148,14 +1198,18 @@ class StoryDialogDismisser:
        逐页推进，防连点）；**换页放行**：上一页点屏快照与当前帧对话
        文字区不同 = 新一页已渲染、上次点击已被对话框消费，跳过 2 轮
        确认直接点（2026-11-28，正常链兜底时每页省 ~1 轮）；
-    ⑦ 点屏目标落在对话框文字行上（最宽行中心，见
-       _dialog_text_click_point）——2026-12-04 实机验证：行走中左键点
+    ⑦ 点屏目标落在对话框文字行上（**框内**最宽行中心，见
+       _dialog_text_click_target）——2026-12-04 实机验证：行走中左键点
        剧情对话文字行，对话被推进/关闭且自动寻路继续；点选项对话框
        正文（未被对话框消费）会穿透到世界、寻路停止。固定屏幕中间
        可能落在文字行间/对话框外（2026-11-11 取消寻路的教训即穿透
-       点击）。**行走中**：有文字行目标 → 照常推进（不再等待站定）；
-       目标无法确认（单行碎片/未读到正文）→ 不点屏，交站定后处理。
-       行走中不跑快速翻页（翻页复用首页坐标，页行数变化后点可能落空）。
+       点击）。候选行中心必须落在 DIALOG_BOX_REGION（面板文字区）内
+       ——面板上方的世界浮字（玩家/NPC 名字、「获得 xx 经验」飘字）
+       会被对话区 OCR 读到，但绝不作为点击目标（2026-12-05 双窗口
+       行走中误点实机）。**行走中**：有文字行目标 → 照常推进（不再
+       等待站定）；目标无法确认（单行碎片/未读到正文）→ 不点屏，
+       交站定后处理。行走中不跑快速翻页（翻页复用首页坐标，页行数
+       变化后点可能落空）。
        刚点过任务追踪的 STORY_MOVE_TRACK_GRACE 秒内、背景动画误判
        「寻路中」等情况只影响无目标时的等待（有目标照常推进）；无目标
        时的站定判定由 WalkGuard 坐标复核兜底（2026-11-17 五庄观实机）。
@@ -1240,7 +1294,7 @@ class StoryDialogDismisser:
         if now - self.last_click_at \
                 < (STORY_FAST_INTERVAL if page_changed else 1.0):
             return False
-        click_pt = _dialog_text_click_point(region_items)
+        click_pt, click_txt = _dialog_text_click_target(region_items)
         walking = self._walking(win, img)
         if walking is True and click_pt is None:
             # 行走中且无法确认正文位置：不点屏——穿透点击会取消自动
@@ -1255,10 +1309,12 @@ class StoryDialogDismisser:
         if crop is None:
             crop = _dialog_box_crop(img)
         self._click_crop = crop
-        txt = region_items[0][0][:20]
+        # 日志打实际点击行（框内最宽行）；居中兜底时打最上方对话行
+        txt = (click_txt or region_items[0][0])[:20]
         if click_pt is not None:
             # 点对话框文字行：行走中也被对话框消费，不取消自动寻路
-            # （2026-12-04 实机：剧情页点击后人物继续走）
+            # （2026-12-04 实机：剧情页点击后人物继续走）；目标限定在
+            # 对话框面板内（框外浮字不点，2026-12-05 教训）
             log(f"[{prefix}] 检测到无选项剧情对话「{txt}」，点击对话框推进", "SYS")
             _click_dialog_text(win, click_pt, prefix=prefix)
         else:
@@ -1307,8 +1363,11 @@ class StoryDialogDismisser:
 
         每轮：截帧 → 对话框模板在场？→ 文字区相对上次点击时的快照是否
         变化（新一页渲染）→ 等页面稳定 → 无绿字选项行则点屏并更新快照。
-        对话框关闭/绿字选项页/页面不再变化（末页或点击未生效）即停，
-        交回正常轮询链（其 2 轮确认与 1s 间隔兜底）。
+        稳定帧回到快照（差异是瞬时浮层——「获得 xx 经验」飘字等自动
+        消失的提示，2026-12-05 用户实报）不算换页、不点屏，继续等真
+        换页；文字区只取面板内侧（DIALOG_BOX_REGION），行走画面变化
+        不再击穿换页判据。对话框关闭/绿字选项页/页面不再变化（末页或
+        点击未生效）即停，交回正常轮询链（其 2 轮确认与 1s 间隔兜底）。
         人物寻路中点屏会取消寻路（2026-11-11 用户实机），每页点击前
         复用 WalkGuard 复查。背景动画场景的像素「移动」误判由逐页复查
         （walking_page）兜底：已确认站定坐标按单次坐标读数放行，不等
@@ -1360,6 +1419,17 @@ class StoryDialogDismisser:
                     break
                 if green_option_row_present_px(np.asarray(frame)):
                     break  # 绿字选项页：交回正常对话链点击选项
+                stable = _dialog_box_crop(frame)
+                if stable is not None and snapshot is not None \
+                        and stable.shape == snapshot.shape \
+                        and float(np.abs(stable - snapshot).mean()) \
+                        < STORY_FAST_CHANGE_EPS:
+                    # 稳定后回到原页：之前的差异是瞬时浮层（「获得 xx
+                    # 经验」飘字等自动消失的提示），不是换页——不点，
+                    # 继续等真换页（2026-12-05 用户实报：会被当成换页
+                    # 多点一次）
+                    awaited = False
+                    continue
             if self._walking(win, frame, page=True):
                 # 点屏会取消寻路：等待（多为背景动画误判，坐标复核放行）
                 if walk_since is None:

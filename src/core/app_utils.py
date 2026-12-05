@@ -342,19 +342,34 @@ def press_alt_hotkey(win, key, label, prefix=""):
     return True, f"已按 {name} {label}"
 
 
+_SILENT_TIMEOUT_LOG_AT = 0.0       # 静默点击超时告警上次时间（限频用）
+_SILENT_TIMEOUT_LOG_INTERVAL = 10.0  # 持续窗口无响应时不刷屏
+
+
 def _silent_click(win, x, y, button="primary", park=True):
     """静默点击统一出口：延迟导入防循环（silent_click 反向导入本模块
     拿 _INPUT_LOCK）。
 
     投递失败（窗口/客户区解析失败，send_silent_click 返回 None）记 WARN：
     否则整次点击静默丢失、日志无痕（2026-11-16 地图点击失效排查——
-    点击是否送达无从确认）。返回投递描述供调用方诊断。
+    点击是否送达无从确认）。消息超时（游戏窗口线程不处理消息，点击
+    可能未送达 / 已排队待恢复后处理）同样记 WARN，按 10s 限频——这是
+    窗口无响应的直接报错点，配合 follow 单轮耗时告警定位卡顿（2026-12-05
+    五环 87s 日志空洞）。返回投递描述供调用方诊断。
     """
+    global _SILENT_TIMEOUT_LOG_AT
     from ..device import silent_click
     info = silent_click.send_silent_click(win, x=x, y=y, button=button,
                                           park=park)
     if info is None:
-        log(f"[点击] 静默点击投递失败 @({x},{y})（窗口/客户区获取失败）", "WARN")
+        log(f"[点击] 静默点击投递失败 @({x},{y})"
+            f"（窗口/客户区获取失败或窗口无响应）", "WARN")
+    elif info.get("timed_out"):
+        now = time.time()
+        if now - _SILENT_TIMEOUT_LOG_AT >= _SILENT_TIMEOUT_LOG_INTERVAL:
+            _SILENT_TIMEOUT_LOG_AT = now
+            log(f"[点击] 静默点击超时 @({x},{y})（游戏窗口无响应），"
+                f"本次点击可能未送达", "WARN")
     return info
 
 

@@ -1706,8 +1706,8 @@ def test_click_markers_alt_fallback_fails(monkeypatch):
     monkeypatch.setattr(xiuluo.app_utils, "press_alt_hotkey",
                         lambda win, key, label, prefix="": (
                             hotkeys.append(key) or (True, "alt")))
-    monkeypatch.setattr(xiuluo.world_target, "find_suffix_points",
-                        lambda img, suffixes: [])
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_targets",
+                        lambda img, suffixes, **k: [])
     logs = []
     monkeypatch.setattr(xiuluo, "log",
                         lambda msg, level="INFO": logs.append(msg))
@@ -1734,11 +1734,13 @@ def test_click_markers_ocr_name_fallback_fights(monkeypatch):
                         lambda *a, **k: (True, "alt"))
     seen = {}
 
-    def _suffix(img, suffixes):
+    def _suffix(img, suffixes, **k):
         seen["suffixes"] = suffixes
-        return [("狂风修罗", (300, 260))]
+        return [("狂风修罗", (300, 260), (280, 280, 320, 300))]
 
-    monkeypatch.setattr(xiuluo.world_target, "find_suffix_points", _suffix)
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_targets", _suffix)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: None)
     clicks = []
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append((x, y)))
@@ -1853,8 +1855,8 @@ def test_click_markers_step_aside_skipped_when_far(monkeypatch):
                         lambda win, dest: (False, "坐标反查不可用"))
     monkeypatch.setattr(xiuluo.app_utils, "press_alt_hotkey",
                         lambda *a, **k: (True, "alt"))
-    monkeypatch.setattr(xiuluo.world_target, "find_suffix_points",
-                        lambda img, suffixes: [])
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_targets",
+                        lambda img, suffixes, **k: [])
     clicks = []
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append(
@@ -1935,9 +1937,12 @@ def test_ocr_name_dialog_commits_no_other_candidates(monkeypatch):
     monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
     monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
     monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
-    monkeypatch.setattr(xiuluo.world_target, "find_suffix_points",
-                        lambda img, suffixes: [("惧速修罗", (300, 260)),
-                                               ("狂风修罗", (500, 300))])
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_targets",
+                        lambda img, suffixes, **k: [
+                            ("惧速修罗", (300, 260), (280, 280, 320, 300)),
+                            ("狂风修罗", (500, 300), (480, 320, 520, 340))])
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: None)
     clicks = []
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append((x, y)))
@@ -1954,6 +1959,101 @@ def test_ocr_name_dialog_commits_no_other_candidates(monkeypatch):
     assert not ok and "未进入战斗" in info
     assert clicks == [(300, 260)]  # 不点第二个名字候选
     assert retry == [1]
+
+
+def test_ocr_name_movement_rescans_before_next_candidate(monkeypatch):
+    """点击把人物带走（位置变化）：等站定后重截帧重扫，旧帧坐标不再使用。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    scans = iter([
+        [("虚无修罗", (100, 100), (80, 120, 120, 140)),
+         ("烈焰修罗", (300, 260), (280, 280, 320, 300))],
+        [("虚无修罗", (700, 700), (680, 720, 720, 740)),
+         ("烈焰修罗", (600, 500), (580, 520, 620, 540))],
+    ])
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_targets",
+                        lambda img, suffixes, **k: next(scans))
+    pos_reads = []
+
+    def _pos(win, img=None):
+        pos_reads.append(1)
+        # 首次读=点击前；其余=点击后已走到 (127,11)
+        return ("万寿山", 103, 5) if len(pos_reads) == 1 \
+            else ("万寿山", 127, 11)
+
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position", _pos)
+    monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
+                        lambda win, timeout: None)
+    settle = []
+    monkeypatch.setattr(
+        xiuluo, "_wait_settle_or_dialog",
+        lambda win, timeout, last: settle.append((timeout, last))
+        or (None, last))
+    clicks = []
+    monkeypatch.setattr(xiuluo, "human_click",
+                        lambda win, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "_dump_name_diag", lambda img, pts: None)
+    logs = []
+    monkeypatch.setattr(xiuluo, "log",
+                        lambda msg, level="INFO": logs.append(msg))
+    ok, info = xiuluo._ocr_name_candidates_and_fight(_FakeWin())
+    assert not ok and "未触发战斗" in info
+    # 第二个候选用的是重扫后的新坐标，不是旧帧的 (300,260)
+    assert clicks == [(100, 100), (600, 500)]
+    assert settle and settle[0][1] == ("万寿山", 127, 11)
+    # 正式日志带点击落点与名字框（诊断用）
+    assert any("(100,100)" in m and "名字框" in m for m in logs)
+
+
+def test_ocr_name_no_movement_keeps_frame(monkeypatch):
+    """点击后人物没动（没落到本体）：不重扫，继续用原帧下一个候选。"""
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    scans = []
+
+    def _scan(img, suffixes, **k):
+        scans.append(1)
+        return [("虚无修罗", (100, 100), (80, 120, 120, 140)),
+                ("烈焰修罗", (300, 260), (280, 280, 320, 300))]
+
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_targets", _scan)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: ("万寿山", 103, 5))
+    monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
+                        lambda win, timeout: None)
+    settle = []
+    monkeypatch.setattr(
+        xiuluo, "_wait_settle_or_dialog",
+        lambda *a, **k: settle.append(1) or (None, None))
+    clicks = []
+    monkeypatch.setattr(xiuluo, "human_click",
+                        lambda win, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "_dump_name_diag", lambda img, pts: None)
+    monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
+    ok, info = xiuluo._ocr_name_candidates_and_fight(_FakeWin())
+    assert not ok and "未触发战斗" in info
+    assert clicks == [(100, 100), (300, 260)]  # 原帧第二个候选
+    assert settle == []                        # 位置没变不进站定等待
+    assert len(scans) == 1                     # 不重扫
+
+
+def test_name_diag_frame_saved_with_marks(monkeypatch, tmp_path):
+    """全候选失败存现场帧（画名字框/点击点），供核对落点与本体偏差。"""
+    monkeypatch.setattr(xiuluo.app_utils, "_LOG_DIR", tmp_path)
+    monkeypatch.setattr(xiuluo, "_name_diag_last", 0.0)
+    monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
+    img = Image.new("RGB", (200, 200), (20, 20, 20))
+    xiuluo._dump_name_diag(
+        img, [("狂风修罗", (100, 120), (80, 140, 120, 160))])
+    files = list(tmp_path.glob("diag_xiuluo_name_*.png"))
+    assert len(files) == 1
+    saved = Image.open(files[0]).convert("RGB")
+    assert saved.getpixel((80, 150)) == (255, 0, 0)    # 名字框描边（红）
+    assert saved.getpixel((100, 120)) == (0, 255, 0)   # 点击点十字（绿）
 
 
 def test_step_aside_stuck_tries_next_direction(monkeypatch):
@@ -2097,8 +2197,8 @@ def test_click_markers_ocr_skipped_when_dialog_present(monkeypatch):
     monkeypatch.setattr(xiuluo.app_utils, "press_alt_hotkey",
                         lambda *a, **k: (True, "alt"))
     ocr_calls = []
-    monkeypatch.setattr(xiuluo.world_target, "find_suffix_points",
-                        lambda img, suffixes: ocr_calls.append(1) or [])
+    monkeypatch.setattr(xiuluo.world_target, "find_suffix_targets",
+                        lambda img, suffixes, **k: ocr_calls.append(1) or [])
     clicks = []
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append(

@@ -117,6 +117,15 @@ FOLLOW_POLL_INTERVAL = 0.5          # 任务信息变化轮询间隔（秒）；
                                     # 静止帧轮询几乎零成本，动画帧周期由 OCR 主导
 CONFIRM_POLL_INTERVAL = 0.2         # 变化确认轮询间隔（秒）；OCR 本身约 1.2s，
                                     # 确认轮询只需极短间隔留出渲染稳定余量
+# 外循环单轮耗时看门狗（2026-12-05 五环 87s 日志空洞诊断）：外循环每轮
+# 从开头记时到「点击任务绿字 / 本轮结束」，总耗时 ≥ SLOW_ROUND_SECONDS
+# 记一条 WARN 并附最耗时阶段（截屏/OCR/对话/点击）——同步窗口调用
+# （PrintWindow 截屏、静默点击 SendMessageTimeout 投递）在游戏窗口线程
+# 短暂不处理消息时会停住任务线程（五环实测 87s，屏幕可读可点、非识别
+# 逻辑等待），此告警让下次一眼定位卡在哪一步。阶段计时只覆盖点击前的
+# 判定段，不含后续等待任务变化的分钟级等待；持续卡顿时按间隔限频。
+SLOW_ROUND_SECONDS = 5.0            # 单轮耗时告警阈值（秒）
+SLOW_ROUND_LOG_INTERVAL = 10.0      # 告警限频（秒）
 # 寻路停滞看门狗（2026-11-13 玄枢轶闻实测，仅点徐卿卿这一腿开启）：
 # 点「再去找徐卿卿接受他的考验」链接后寻路偶发起步即卡住（人物原地
 # 不动、无对话框、任务签名不变），follow 只能空等到 300s 超时——
@@ -650,6 +659,68 @@ def _handle_dialogs(win, items, img_np, img, title="", prefix="",
         story_gate.try_dismiss(win, items, img_np, prefix=prefix, img=img)
     return handled
 
+
+class _RoundTimer:
+    """follow 外循环单轮耗时看门狗（诊断用；见 SLOW_ROUND_SECONDS）。
+
+    用法：外循环每轮开头 start()；在关键调用返回后 lap(阶段名)（记录
+    距上一 lap 的耗时，标注该阶段）；本轮离开「点击任务绿字前」判定段
+    （点击成功进入等待 / continue 回循环头 / 失败返回）时 finish()。
+    finish() 幂等；总耗时达到阈值时 WARN 输出总耗时与最耗时阶段（按
+    耗时降序取前 3，忽略 <0.1s 的碎片），并按 SLOW_ROUND_LOG_INTERVAL
+    限频——持续卡顿时不刷屏，但每次卡顿的首条告警必到。
+
+    计时用 perf_counter（墙钟跳变不影响），每轮只有几次 lap，热路径
+    开销可忽略。根因背景：游戏窗口线程短暂不处理消息时，截屏
+    （PrintWindow）与静默点击（SendMessageTimeout 投递）都是同步等待，
+    任务线程会整段停住且无日志（2026-12-05 五环领取后点追踪 87s）。
+    """
+
+    def __init__(self, prefix, limit=SLOW_ROUND_SECONDS):
+        self._prefix = prefix
+        self._limit = limit
+        self._t0 = None
+        self._last = 0.0
+        self._parts = []
+        self._last_warn = 0.0
+
+    def start(self):
+        self._t0 = self._last = time.perf_counter()
+        self._parts = []
+
+    def lap(self, label):
+        """记录距上一 lap 的耗时并标注阶段名。未在计时时忽略。"""
+        if self._t0 is None:
+            return
+        now = time.perf_counter()
+        self._parts.append((label, now - self._last))
+        self._last = now
+
+    def finish(self):
+        """结束本轮计时；超阈值且未被限频时记 WARN。幂等。"""
+        if self._t0 is None:
+            return
+        now = time.perf_counter()
+        total = now - self._t0
+        parts = self._parts + [("其余", now - self._last)]
+        self._t0 = None
+        self._parts = []
+        if total < self._limit \
+                or now - self._last_warn < SLOW_ROUND_LOG_INTERVAL:
+            return
+        self._last_warn = now
+        top = sorted(parts, key=lambda p: -p[1])[:3]
+        detail = "、".join(f"{name} {dt:.1f}s" for name, dt in top
+                          if dt >= 0.1)
+        # 同步窗口调用阶段卡顿 = 疑似窗口无响应；长耗时在对话处理阶段
+        # 可能是多页剧情快速翻页（正常），提示文案区分开避免误判
+        sync_long = any(name in ("战斗判定", "截屏", "跟踪点击", "点击前判定")
+                        and dt >= self._limit for name, dt in parts)
+        hint = ("同步窗口调用阻塞，疑似游戏窗口无响应"
+                if sync_long else "非同步窗口调用阶段耗时偏长（如多页剧情推进）")
+        log(f"[{self._prefix}] 单轮耗时 {total:.1f}s"
+            f"（{detail or '阶段未细分'}）——{hint}", "WARN")
+
 def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 extra_dialog_handler=None, green_order=None, progress_key=None,
                 green_picker=None, fallback_keywords=None, first_items=None,
@@ -842,6 +913,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     progressed = False
     last_items = None
     empty_sig_streak = 0  # 连续空签名次数（外循环退避节奏用）
+    round_timer = _RoundTimer(prefix)  # 单轮耗时看门狗（见 SLOW_ROUND_SECONDS）
 
     def _sig_of(items, img_np, task):
         """当前帧的任务文本签名（signature_key 优先，默认标题+首行）。"""
@@ -889,6 +961,10 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             option_click_handler=option_click_handler,
             first_option_fallback=first_option_fallback)
     while time.time() < deadline:
+        # 上一轮以 continue 结束：补一次单轮耗时判定（点击成功路径在进入
+        # 等待循环前已 finish，这里幂等空转）
+        round_timer.finish()
+        round_timer.start()
         # 会话级中止（顶号等）：检测线程只置标志，主任务线程在此抛出，
         # 穿透任务循环由 task_start 干净收口（2026-11-22 方案 A）
         app_utils.raise_if_aborted()
@@ -915,6 +991,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             deadline += time.time() - battle_since
             battle_since = None
             battle_just_ended = True  # 本帧为战斗结束后首个非战斗轮
+        round_timer.lap("战斗判定")  # 含 is_in_battle 的截屏+模板判定
         # 复用最近一次 OCR 结果（内层轮询确认推进时或领取校验命中时），
         # 省一次截图+OCR；该帧同样透传给 track_task 与进度键基线，
         # 点击路径上一共省掉约 3.5s 的重复 OCR
@@ -928,10 +1005,12 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             first_items = None
         else:
             img = win.capture(force_activate=False)
+            round_timer.lap("截屏")
             if img is None:
                 time.sleep(FOLLOW_POLL_INTERVAL)
                 continue
             items, img_np = task_tracker.ocr_follow(img)
+            round_timer.lap("OCR")
             # 顶号检测：双区域 OCR 已含对话区，命中即中止（零额外成本）。
             # 内层等待循环也有同款检查（外层每轮会重新 OCR 双区域）
             if abort_if_kicked(items, where=f"[{prefix}]" if prefix else ""):
@@ -963,6 +1042,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     handled = wait_handler(win, items, img_np, img)
                 if not handled:
                     _dialogs(items, img_np, img)
+                round_timer.lap("对话处理")
                 time.sleep(FOLLOW_POLL_INTERVAL)
                 continue
             # 战斗刚结束的首个非战斗轮：面板缺席按任务消失处理（用户
@@ -993,6 +1073,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             continue  # 瞬时漏读：任务仍在，继续跟踪
         task_seen = True
         sig = _sig_of(items, img_np, task)
+        round_timer.lap("任务识别")
         if not sig:
             # 标题在但链接行未检出（signature_key 返回空串，如五环链接行
             # 被区域 OCR 漏读/拆碎的过渡帧）：不点击也不作变化信号；对话
@@ -1007,6 +1088,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 handled = extra_dialog_handler(win, items, img_np)
             if not handled:
                 _dialogs(items, img_np, img)
+            round_timer.lap("对话处理")
             time.sleep(min(1.5, FOLLOW_POLL_INTERVAL * empty_sig_streak))
             continue
         empty_sig_streak = 0
@@ -1019,6 +1101,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # 任务签名不变，不处理会一直卡到跟踪超时
             if extra_dialog_handler is not None:
                 extra_dialog_handler(win, items, img_np)
+            round_timer.lap("对话处理")
             time.sleep(FOLLOW_POLL_INTERVAL)
             continue
         # 点击前检查（可选回调，可抛异常终止跟踪）：在点任务绿字之前
@@ -1030,11 +1113,13 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         # 进度键基线：直接用当前帧（点击前捕获；点击后目标可能立刻完成
         # 变色，首个轮询才建基线会漏检该变化导致卡住）
         pre_key = progress_key(items, img_np) if progress_key is not None else None
+        round_timer.lap("点击前判定")
         ok, info = task_tracker.track_task(win, title, green_order=green_order,
                                            green_picker=green_picker,
                                            fallback_keywords=fallback_keywords,
                                            pre_items=(items, img_np),
                                            require_coord=require_coord)
+        round_timer.lap("跟踪点击")  # 含 track_task 内的绿字定位与静默点击
         if not ok:
             # 任务可能恰在本次点击尝试前完成：面板过渡帧标题/内容仍在但
             # 绿字链接已消失，track_task 找不到可点击绿字返回失败。变化
@@ -1054,14 +1139,17 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     extra_gate=dialog_extra_gate):
                     continue  # 弹窗仍在：先处理，下一轮再确认
                 if not task_seen:
+                    round_timer.finish()
                     return False, info
                 return True, f"任务已从任务追踪中消失（本轮跟踪 {rounds} 次点击）"
+            round_timer.finish()
             return False, info
         last_clicked_sig = sig
         rounds += 1
         progressed = False
         debug_overlay.set_phase("寻路中")  # 看板阶段（点击任务绿字后自动寻路）
         log(f"[{prefix}] 第 {rounds} 轮跟踪完成，等待任务信息变化", "SYS")
+        round_timer.finish()  # 点击前的判定段结束：超阈值记耗时告警
         # 寻路期安全窗口：先续用摄妖香（到期才执行）再跑回调——组号
         # 模式回调 = 队员血蓝 pass，顺序「点击寻路 → 摄妖香 → 切 Tab
         # 血蓝」（用户 2026-11-04；弹框阶段背包交互无效）

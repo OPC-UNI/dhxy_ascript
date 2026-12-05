@@ -97,11 +97,34 @@ _RESPONSE_INTERVAL = 1.5
 # 动作是大范围变化，未生效则画面几乎不动）
 _RESPOND_THRESHOLD = 1.0
 
+# ---- 鼠标消息投递超时（2026-12-05 五环 87s 日志空洞教训）----
+# SendMessageW 在目标窗口线程不处理消息时无限期阻塞整条任务线程（五环
+# 领取后点追踪绿字的静默点击卡 87s，恢复后点击才落地、其间零日志）。
+# 鼠标消息改 SendMessageTimeout(SMTO_BLOCK|SMTO_ABORTIFHUNG)：单条最多
+# 等 SILENT_SEND_TIMEOUT_MS，窗口长时间无响应时不再拖死线程。
+# 超时语义（关键）：超时的消息仍可能被目标线程稍后处理，按下/抬起绝不
+# 因超时重发（重发会双击、重复购买/选项连点）；重试只用于零副作用的
+# WM_MOUSEMOVE——移动超时按 SILENT_MOVE_RETRIES 重试，仍失败则放弃本次
+# 点击（不把按下/抬起塞进积压队列，恢复后一次性重放造成多余点击）。
+# 键盘消息（含文本注入）保持同步投递不变：文本序列中途超时会留下半截
+# 输入，语义与鼠标点击不同（另见开头的键盘通道说明）。
+SILENT_SEND_TIMEOUT_MS = 4000       # 单条鼠标消息等待上限（毫秒；正常
+                                    # 点击 ~150ms，留足场景加载期缓冲，
+                                    # 只为兜住无响应的无限阻塞）
+SILENT_MOVE_RETRIES = 1             # WM_MOUSEMOVE 超时重试次数（零副作用）
+SILENT_MOVE_RETRY_INTERVAL = 0.2    # MOVE 重试间隔（秒）
+SMTO_BLOCK = 0x0001
+SMTO_ABORTIFHUNG = 0x0002
+
 
 def _setup_prototypes():
     user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
                                     ctypes.c_ssize_t, ctypes.c_ssize_t]
     user32.SendMessageW.restype = ctypes.c_ssize_t
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_size_t,
+        wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    user32.SendMessageTimeoutW.restype = ctypes.c_size_t
     user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.GetClientRect.restype = wintypes.BOOL
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -214,6 +237,42 @@ def _resolve_point(win, x=None, y=None):
     return target, cx, cy, sx, sy, cl.right, cl.bottom
 
 
+def _send_msg(hwnd, msg, wparam, lparam, timeout_ms=None):
+    """投递一条窗口消息（SendMessageTimeout，SMTO_BLOCK|SMTO_ABORTIFHUNG）。
+
+    返回消息返回值；超时/投递失败返回 None。超时的消息仍可能被目标
+    线程稍后处理——调用方不得对按下/抬起重发（见 SILENT_SEND_TIMEOUT_MS
+    注释）。user32 无 SendMessageTimeoutW（单测替身/极老系统）时退回
+    同步 SendMessageW。
+    """
+    if timeout_ms is None:
+        timeout_ms = SILENT_SEND_TIMEOUT_MS
+    fn = getattr(user32, "SendMessageTimeoutW", None)
+    if fn is None:
+        return int(user32.SendMessageW(hwnd, msg, wparam, lparam))
+    out = ctypes.c_size_t(0)
+    ok = fn(hwnd, msg, wparam, lparam,
+            SMTO_BLOCK | SMTO_ABORTIFHUNG, timeout_ms, ctypes.byref(out))
+    return int(out.value) if ok else None
+
+
+def _send_move(hwnd, lparam, retries=None):
+    """WM_MOUSEMOVE 投递（零副作用消息，超时可安全重试）。
+
+    返回 (是否成功, 消息返回值)。全部失败返回 (False, None)——调用方
+    据此放弃随后的按下/抬起，避免窗口恢复后积压消息重放成多余点击。
+    """
+    if retries is None:
+        retries = SILENT_MOVE_RETRIES
+    for attempt in range(retries + 1):
+        r = _send_msg(hwnd, WM_MOUSEMOVE, 0, lparam)
+        if r is not None:
+            return True, r
+        if attempt < retries:
+            time.sleep(SILENT_MOVE_RETRY_INTERVAL)
+    return False, None
+
+
 def send_silent_move(win, x, y):
     """只投递 WM_MOUSEMOVE（不点击、不移动物理鼠标）——悬停读取地图
     坐标等只读探索场景（2026-11-20 实测：地图窗口悬停即浮出黄色
@@ -226,7 +285,9 @@ def send_silent_move(win, x, y):
     target, cx, cy, _sx, _sy, _cw, _ch = pt
     lp = (int(cy) << 16) | (int(cx) & 0xFFFF)
     with app_utils._INPUT_LOCK:
-        r = user32.SendMessageW(target, WM_MOUSEMOVE, 0, lp)
+        ok, r = _send_move(target, lp)
+    if not ok:
+        return None  # 窗口无响应：悬停读坐标随之失效
     return {"hwnd": target, "client": (int(cx), int(cy)),
             "msg_result": int(r)}
 
@@ -274,13 +335,23 @@ def send_silent_drag(win, points, button="primary", step_px=4,
         return (int(cy) << 16) | (int(cx) & 0xFFFF)
 
     sent = 0
+    timed_out = False
+    base = {"hwnd": target, "class": win_class(target), "button": button,
+            "client": (cw, ch), "points": len(pts)}
     with app_utils._INPUT_LOCK:
-        user32.SendMessageW(target, WM_MOUSEMOVE, 0, _lp(cx0, cy0))
+        ok, _ = _send_move(target, _lp(cx0, cy0))
+        if not ok:
+            # 窗口不处理消息：不按下（避免积压按下/抬起恢复后重放成乱画）
+            return dict(base, moves=0, timed_out=True)
         time.sleep(0.03)
-        user32.SendMessageW(target, down, mk, _lp(cx0, cy0))
+        # 按下超时也不重发（超时消息可能稍后仍被处理，重发会多画一笔）
+        if _send_msg(target, down, mk, _lp(cx0, cy0)) is None:
+            timed_out = True
         time.sleep(0.03)
         last_cx, last_cy = cx0, cy0
         for index, (px, py) in enumerate(pts[1:], start=1):
+            if timed_out:
+                break  # 窗口无响应：停止继续塞移动消息，直接收尾抬起
             interval = _drag_interval_at(move_interval, index)
             tcx = cx0 + (px - wx0)
             tcy = cy0 + (py - wy0)
@@ -289,18 +360,20 @@ def send_silent_drag(win, points, button="primary", step_px=4,
             for i in range(1, steps + 1):
                 cx = int(round(last_cx + (tcx - last_cx) * i / steps))
                 cy = int(round(last_cy + (tcy - last_cy) * i / steps))
-                user32.SendMessageW(target, WM_MOUSEMOVE, mk, _lp(cx, cy))
+                if _send_msg(target, WM_MOUSEMOVE, mk, _lp(cx, cy)) is None:
+                    timed_out = True
+                    break
                 sent += 1
                 if interval > 0:
                     time.sleep(interval)
             last_cx, last_cy = tcx, tcy
         time.sleep(0.03)
-        user32.SendMessageW(target, up, 0, _lp(last_cx, last_cy))
+        _send_msg(target, up, 0, _lp(last_cx, last_cy))  # 无论超时都要抬起
         time.sleep(0.05)
-        away_lp = ((ch - 20) << 16) | 20
-        user32.SendMessageW(target, WM_MOUSEMOVE, 0, away_lp)
-    return {"hwnd": target, "class": win_class(target), "button": button,
-            "client": (cw, ch), "points": len(pts), "moves": sent}
+        if not timed_out:
+            away_lp = ((ch - 20) << 16) | 20
+            _send_msg(target, WM_MOUSEMOVE, 0, away_lp)
+    return dict(base, moves=sent, timed_out=timed_out)
 
 
 def send_silent_wheel(win, x, y, notches=-1):
@@ -319,16 +392,21 @@ def send_silent_wheel(win, x, y, notches=-1):
     delta = 120 if notches > 0 else -120
     lp_screen = (int(sy) << 16) | (int(sx) & 0xFFFF)
     results = []
+    timed_out = False
     with app_utils._INPUT_LOCK:
-        user32.SendMessageW(target, WM_MOUSEMOVE, 0,
-                            (int(cy) << 16) | (int(cx) & 0xFFFF))
+        ok, _ = _send_move(target, (int(cy) << 16) | (int(cx) & 0xFFFF))
+        if not ok:
+            return None  # 窗口无响应：不投滚轮，避免积压恢复后乱滚
         for _ in range(steps):
-            results.append(int(user32.SendMessageW(
-                target, WM_MOUSEWHEEL, ((delta & 0xFFFF) << 16),
-                lp_screen)))
+            r = _send_msg(target, WM_MOUSEWHEEL,
+                          ((delta & 0xFFFF) << 16), lp_screen)
+            results.append(r)
+            if r is None:
+                timed_out = True
+                break  # 超时后续滚轮不补发（会多滚），剩余交下一轮
             time.sleep(0.08)
     return {"hwnd": target, "notches": int(notches),
-            "msg_results": tuple(results)}
+            "msg_results": tuple(results), "timed_out": timed_out}
 
 
 def send_silent_click(win, x=None, y=None, button="primary", park=True):
@@ -343,8 +421,11 @@ def send_silent_click(win, x=None, y=None, button="primary", park=True):
     防悬停高亮残留污染后续对话框绿字判定）。park=False 时不投末尾
     移出消息——小游戏成串连点（300环拼图交换）逐击跳左下角没有意义，
     由调用方在需要截帧判定前统一补一次移开（用户 2026-11-28 反馈）。
-    返回投递描述 dict（目标句柄/类名/点击点/各消息返回值）供日志
-    打印；窗口或客户区获取失败返回 None。
+    消息经 SendMessageTimeout 投递（见 SILENT_SEND_TIMEOUT_MS）：窗口
+    线程不处理消息时不再无限期阻塞；timed_out=True 表示点击可能未送达
+    或已排队待窗口恢复后处理（移动探测超时则整次点击放弃）。
+    返回投递描述 dict（目标句柄/类名/点击点/各消息返回值/timed_out）
+    供日志打印；窗口或客户区获取失败返回 None。
     """
     msg = _BUTTON_MESSAGES.get(button)
     if msg is None:
@@ -361,7 +442,8 @@ def send_silent_click(win, x=None, y=None, button="primary", park=True):
             "client": (cw, ch),
             "point": (cx, cy),
             "screen_point": (sx, sy),
-            "msg_results": results}
+            "msg_results": results,
+            "timed_out": any(r is None for r in results)}
 
 
 def send_silent_click_burst(win, x=None, y=None, times=1, press=0.02,
@@ -369,12 +451,14 @@ def send_silent_click_burst(win, x=None, y=None, times=1, press=0.02,
     """原地快速连点（冲刺连点小游戏）：一次定位，连点 times 次。
 
     与 send_silent_click 的区别：整批点击只投一次 WM_MOUSEMOVE，
-    逐击之间无 3×50ms 填充延迟（SendMessage 同步投递，游戏逐条处理），
-    供「每秒需连点十余次」的小游戏使用（蛟魔探秘钓鱼：单击仅推进
-    ~0.1 刻度，三档节奏到不了目标带，2026-11-10 真机实测）。每击按压
-    press 秒（默认 20ms，与 rapid_click 一致）。整批持一次全局输入锁，
-    结束追加一次移开消息防悬停残留（同单点路径）。返回投递描述 dict；
-    窗口/客户区获取失败返回 None。
+    逐击之间无 3×50ms 填充延迟（同步投递、游戏逐条处理），供「每秒
+    需连点十余次」的小游戏使用（蛟魔探秘钓鱼：单击仅推进 ~0.1 刻度，
+    三档节奏到不了目标带，2026-11-10 真机实测）。每击按压 press 秒
+    （默认 20ms，与 rapid_click 一致）。整批持一次全局输入锁，结束
+    追加一次移开消息防悬停残留（同单点路径）。消息超时即停批（见
+    SILENT_SEND_TIMEOUT_MS；避免窗口恢复后积压重放成连点）。返回投递
+    描述 dict（times 为实际完成击数、timed_out 标记超时）；窗口/
+    客户区获取失败返回 None。
     """
     resolved = _resolve_point(win, x, y)
     if resolved is None:
@@ -383,19 +467,33 @@ def send_silent_click_burst(win, x=None, y=None, times=1, press=0.02,
     lp = (cy << 16) | (cx & 0xFFFF)
     away_lp = ((ch - 20) << 16) | 20
     n = max(1, int(times))
+    done = 0
+    timed_out = False
     with app_utils._INPUT_LOCK:
-        user32.SendMessageW(target, WM_MOUSEMOVE, 0, lp)
+        ok, _ = _send_move(target, lp)
+        if not ok:
+            return {"hwnd": target, "class": win_class(target),
+                    "button": "primary", "client": (cw, ch),
+                    "point": (cx, cy), "screen_point": (sx, sy),
+                    "times": 0, "timed_out": True}
         for _ in range(n):
-            user32.SendMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, lp)
+            r_down = _send_msg(target, WM_LBUTTONDOWN, MK_LBUTTON, lp)
             if press > 0:
                 time.sleep(press)
-            user32.SendMessageW(target, WM_LBUTTONUP, 0, lp)
+            r_up = _send_msg(target, WM_LBUTTONUP, 0, lp)
+            done += 1
+            if r_down is None or r_up is None:
+                # 超时即停（已发送的成对按下/抬起由目标稍后处理；继续
+                # 逐击塞进队列会在恢复后一次性重放成连点）
+                timed_out = True
+                break
             if interval > 0:
                 time.sleep(interval)
-        user32.SendMessageW(target, WM_MOUSEMOVE, 0, away_lp)
+        if not timed_out:
+            _send_msg(target, WM_MOUSEMOVE, 0, away_lp)
     return {"hwnd": target, "class": win_class(target), "button": "primary",
             "client": (cw, ch), "point": (cx, cy),
-            "screen_point": (sx, sy), "times": n}
+            "screen_point": (sx, sy), "times": done, "timed_out": timed_out}
 
 
 def begin_silent_hold(win, x=None, y=None, button="primary"):
@@ -417,17 +515,21 @@ def begin_silent_hold(win, x=None, y=None, button="primary"):
     target, cx, cy, sx, sy, cw, ch = resolved
     lp = (cy << 16) | (cx & 0xFFFF)
     # WM_MOUSEMOVE 先投：部分客户端据此更新内部光标位置，缺它可能
-    # 忽略后续按下（与 _post_mouse_click 同序）
-    r_move = user32.SendMessageW(target, WM_MOUSEMOVE, 0, lp)
+    # 忽略后续按下（与 _post_mouse_click 同序）；超时=窗口无响应，
+    # 放弃本次长按（不把按下/抬起塞进积压队列）
+    ok, r_move = _send_move(target, lp)
+    if not ok:
+        return None
     time.sleep(0.05)
-    r_down = user32.SendMessageW(target, down, mk, lp)
+    r_down = _send_msg(target, down, mk, lp)
     return {"hwnd": target, "class": win_class(target),
             "button": button,
             "client": (cw, ch),
             "point": (cx, cy),
             "screen_point": (sx, sy),
             "lp": lp,
-            "msg_results": (r_move, r_down)}
+            "msg_results": (r_move, r_down),
+            "timed_out": r_down is None}
 
 
 def end_silent_hold(info):
@@ -446,9 +548,9 @@ def end_silent_hold(info):
     lp = info["lp"]
     cw, ch = info["client"]
     away_lp = ((ch - 20) << 16) | 20
-    r_up = user32.SendMessageW(target, up, 0, lp)
+    r_up = _send_msg(target, up, 0, lp)  # 无论是否超时都必须投抬起
     time.sleep(0.05)
-    r_away = user32.SendMessageW(target, WM_MOUSEMOVE, 0, away_lp)
+    r_away = _send_msg(target, WM_MOUSEMOVE, 0, away_lp)
     return (r_up, r_away)
 
 
@@ -462,21 +564,29 @@ def _post_mouse_click(target, cx, cy, down, up, mk, client_w, client_h,
     绿字判定（用户 2026-11-03 实测）。末尾投一条 WM_MOUSEMOVE 到客户区
     左下角中性区（与物理模式 move_away 等效目标）。park=False 时不投
     移出（成串连点场景，调用方负责截帧前收尾移开）。返回四消息返回值
-    （未移出时第四项为 0，序列形状保持稳定）。
+    （未移出时第四项为 0，序列形状保持稳定；超时项为 None）。
+    移动消息兼作窗口响应探测：探测超时（重试后仍失败）直接放弃本次
+    点击，返回 (None, None, None, 0)——不把按下/抬起塞进积压队列。
     """
     lp = (cy << 16) | (cx & 0xFFFF)
     with app_utils._INPUT_LOCK:
-        # WM_MOUSEMOVE 先投：部分客户端据此更新内部光标位置，缺它可能
-        # 忽略后续按下/抬起
-        r_move = user32.SendMessageW(target, WM_MOUSEMOVE, 0, lp)
+        # WM_MOUSEMOVE 先投且兼作窗口响应探测：部分客户端据此更新内部
+        # 光标位置，缺它可能忽略后续按下/抬起；零副作用的移动消息超时
+        # = 窗口线程不处理消息，本次点击放弃——把按下/抬起塞进积压
+        # 队列，窗口恢复后重放会变成多余点击（可能与下一轮点击叠成双击）
+        ok, r_move = _send_move(target, lp)
+        if not ok:
+            return (None, None, None, 0)
         time.sleep(0.05)
-        r_down = user32.SendMessageW(target, down, mk, lp)
+        # 按下/抬起超时也不重发（超时消息仍按序留在目标队列，稍后处理；
+        # 重发按下会变成双击）。按下超时仍补发抬起，保证成对、不残留按住
+        r_down = _send_msg(target, down, mk, lp)
         time.sleep(0.05)
-        r_up = user32.SendMessageW(target, up, 0, lp)
+        r_up = _send_msg(target, up, 0, lp)
         time.sleep(0.05)
-        if park:
+        if park and r_down is not None and r_up is not None:
             away_lp = ((client_h - 20) << 16) | 20
-            r_away = user32.SendMessageW(target, WM_MOUSEMOVE, 0, away_lp)
+            r_away = _send_msg(target, WM_MOUSEMOVE, 0, away_lp)
         else:
             r_away = 0
     return (r_move, r_down, r_up, r_away)
@@ -836,11 +946,12 @@ def send_silent_tab_click(win, index):
         # 贴近投递点检查，缩小与用户操作的竞态窗口。
         if physical_buttons_down():
             return None
-        r_down = user32.SendMessageW(tab, WM_LBUTTONDOWN, MK_LBUTTON, lp)
+        r_down = _send_msg(tab, WM_LBUTTONDOWN, MK_LBUTTON, lp)
         time.sleep(0.08)
-        r_up = user32.SendMessageW(tab, WM_LBUTTONUP, 0, lp)
+        r_up = _send_msg(tab, WM_LBUTTONUP, 0, lp)  # 超时也投抬起，成对
     return {"hwnd": tab, "class": win_class(tab), "index": index,
-            "point": (cx, cy), "msg_results": (r_down, r_up)}
+            "point": (cx, cy), "msg_results": (r_down, r_up),
+            "timed_out": r_down is None or r_up is None}
 
 
 def set_clipboard_text(text):
