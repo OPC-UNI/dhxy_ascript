@@ -161,7 +161,7 @@ def _match_icons(bgr, icons, threshold=CANDIDATE_THRESHOLD):
     """
     out = {}
     for icon in icons:
-        crop = BAG_CELL_CROP if str(icon).startswith("item_bag_") else None
+        crop = item_catalog.icon_match_crop(icon)
         hits = game_map.match_frame_all(
             bgr, icon, threshold=_icon_threshold(icon, threshold),
             region=GIVE_PANEL_BAND, crop=crop)
@@ -593,14 +593,14 @@ def _catalog_cover_points(bgr, keyword=None, possible=None,
         # 候选图标链路，不依赖这里排除。宁可多悬停几格。
         if entry.category == "宝宝装备":
             continue
-        # 自动录入的整格截图（item_bag_*.png，48x48 含数量/属性角标）：
-        # 给与面板里原图匹配实测仅 0.54（不裁时 ≥0.8 一帧都命不中），
-        # 裁中心图标区后 0.994——不裁神行符等已登记物品永远排除不掉，
-        # 逐格悬停 ~2s/格白耗（2026-11-30 给与面板真帧）。与
-        # bag_cover_points 同一裁剪/阈值口径。
-        icon_threshold, crop = threshold, None
-        if str(entry.icon).startswith("item_bag_"):
-            crop = BAG_CELL_CROP
+        # 整格截图模板（full_cell，如自动录入的 item_bag_*.png，48x48
+        # 含数量/属性角标）：给与面板里原图匹配实测仅 0.54（不裁时 ≥0.8
+        # 一帧都命不中），裁中心图标区后 0.994——不裁神行符等已登记物品
+        # 永远排除不掉，逐格悬停 ~2s/格白耗（2026-11-30 给与面板真帧）。
+        # 裁剪参数统一走 items.icon_match_crop，与 bag_cover_points 同口径。
+        icon_threshold, crop = threshold, item_catalog.icon_match_crop(
+            entry.icon)
+        if crop is not None:
             icon_threshold = max(threshold, BAG_CELL_COVER_THRESHOLD)
         for _s, x, y in game_map.match_frame_all(
                 bgr, entry.icon, threshold=icon_threshold, region=region,
@@ -648,7 +648,9 @@ def _nonfamily_cover_points(bgr, family, names=(), region=GIVE_PANEL_BAND):
 # CLAUDE.md 相似模板规则；宁可多悬停，绝不凭单模板弱分误跳候选格）。
 # 成本实测（2026-11-30 真机帧）：~200ms/页，且只在该页有类别命中的
 # 时候才计算——远低于每次误命中悬停读名的 ~2s。
-BAG_CELL_CROP = (14, 10, 44, 38)      # 48x48 整格模板 → 中心图标区
+# 裁剪参数单一来源在物品目录（items.BAG_CELL_CROP / icon_match_crop），
+# 这里只保留门面引用供既有调用方/测试使用。
+BAG_CELL_CROP = item_catalog.BAG_CELL_CROP
 BAG_CELL_COVER_THRESHOLD = 0.95
 
 
@@ -668,10 +670,11 @@ def bag_cover_points(bgr, family, names=(), region=None):
             continue
         if names and ({entry.name} | set(entry.aliases or ())) & names:
             continue
-        if str(entry.icon).startswith("item_bag_"):
-            crop, threshold = BAG_CELL_CROP, BAG_CELL_COVER_THRESHOLD
+        crop = item_catalog.icon_match_crop(entry.icon)
+        if crop is not None:
+            threshold = BAG_CELL_COVER_THRESHOLD
         else:
-            crop, threshold = None, CATALOG_EXCLUDE_THRESHOLD
+            threshold = CATALOG_EXCLUDE_THRESHOLD
         for score, x, y in game_map.match_frame_all(
                 bgr, entry.icon, threshold=threshold, region=region,
                 crop=crop):
@@ -939,6 +942,15 @@ def pick_and_give_attr(win, candidates, low, high, prefix="",
     names = {name for _icon, name in candidates}
     skip = ((lambda bgr: _nonfamily_cover_points(bgr, family, names))
             if family else None)
+    # 类别型给与的名称行匹配要接受「通用打造款」：聚灵台为类别任务打造的
+    # 道具直接叫「属性13的炼妖石」（不含任何具体石名），只按候选石名读名
+    # 会读不到名称行、悬停后被跳过（2026-12-05 实机可乐可口给与面板：
+    # 悬停看到「属性13的炼妖石」却不提交，用户报告）。与背包预检
+    # courtyard_craft._attr_verify 同一口径：读名关键词并入类别名。
+    keywords = {name: (re.compile(
+                    f"(?:{re.escape(name)}|{re.escape(family)})")
+                if family and family not in name else name)
+                for _icon, name in candidates}
     tried, hit_pts = [], 0
     scanned = 0
     for _slot, hits in iter_slot_candidates(win, icons, prefix=prefix,
@@ -947,7 +959,7 @@ def pick_and_give_attr(win, candidates, low, high, prefix="",
         for icon, name in candidates:
             for pt in hits.get(icon, []):
                 hit_pts += 1
-                seen, attr = read_tooltip(win, pt, name)
+                seen, attr = read_tooltip(win, pt, keywords[name])
                 time.sleep(CANDIDATE_GAP)
                 if not seen:
                     continue

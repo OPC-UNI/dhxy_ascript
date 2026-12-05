@@ -762,8 +762,13 @@ def _scan_category_frame(win, img, icons, names, region, low, high, tag,
     for icon in icons:
         threshold = item_catalog.threshold_for_icon(icon) \
             or CATEGORY_BAG_THRESHOLD
+        # 整格截图模板（full_cell，如自动录入的 item_bag_*.png）按中心
+        # 图标区匹配，裁剪参数统一由物品目录判定（icon_match_crop）：
+        # 2026-12-05 实机五溪散整格模板未裁时在当前格 <0.6 完全不命中
+        # （整格底色/角标随格子渲染变化），裁中心区 0.996。
+        crop = item_catalog.icon_match_crop(icon)
         for score, x, y in game_map.match_frame_all(
-                bgr, icon, threshold=threshold, region=region):
+                bgr, icon, threshold=threshold, region=region, crop=crop):
             hits.append((float(score), int(x), int(y), icon))
     if not hits:
         return False, ""

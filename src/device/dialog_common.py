@@ -1120,6 +1120,26 @@ def _is_transient_float_line(txt):
     return ("点经验" in t or "获得" in t or "得到" in t or "恭喜" in t)
 
 
+def _dialog_box_items(region_items):
+    """对话区 OCR 行中中心落在对话框文字区（DIALOG_BOX_REGION）的行。
+
+    面板上方的 NPC 名字标签（如「凤姑娘」）与世界浮字不算对话内容：
+    已知对话表匹配、点屏目标都只看框内文字（2026-12-05 实机：千古一题
+    凤姑娘的名字标签命中共用选项表的「凤姑娘」，已知文案守卫把整段
+    剧情对话当成「选项未渲染的已知对话」拒点，对话框检测到却 1 分钟
+    不推进；见 StoryDialogDismisser.try_dismiss）。
+    """
+    l, t, r, b = DIALOG_BOX_REGION
+    out = []
+    for txt, rect, score in region_items:
+        if score < 0.55:
+            continue
+        cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+        if l <= cx <= r and t <= cy <= b:
+            out.append((txt, rect, score))
+    return out
+
+
 def _dialog_text_click_target(region_items):
     """无选项剧情对话的点屏目标：(坐标, 行文本)；无安全目标返回 (None, "")。
 
@@ -1137,14 +1157,7 @@ def _dialog_text_click_target(region_items):
     寻路；瞬时飘字再按内容排除。框内行不足 2 行（无法确认正文）时
     不点屏。
     """
-    l, t, r, b = DIALOG_BOX_REGION
-    box_items = []
-    for txt, rect, score in region_items:
-        if score < 0.55:
-            continue
-        cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
-        if l <= cx <= r and t <= cy <= b:
-            box_items.append((txt, rect, score))
+    box_items = _dialog_box_items(region_items)
     if len(box_items) < 2:
         return None, ""
     cands = [it for it in box_items
@@ -1267,7 +1280,12 @@ class StoryDialogDismisser:
         if not region_items:
             self._reset_dialog()
             return False
-        if any(_dialog_text_present(region_items, t)
+        # 已知对话文案只查对话框文字区（框内）：面板上方的 NPC 名字标签
+        # 不算对话内容——千古一题凤姑娘的名字标签命中共用选项表的
+        # 「凤姑娘」（玄枢轶闻），旧实现把剧情对话当成「选项未渲染的
+        # 已知对话」永久拒点（2026-12-05 实机可乐可口 17:01:53 起 1 分钟
+        # 无任何动作）。带选项对话的守卫仍由绿字选项行检测承担。
+        if any(_dialog_text_present(_dialog_box_items(region_items), t)
                for t in self.known_texts):
             self._reset_dialog()
             return False

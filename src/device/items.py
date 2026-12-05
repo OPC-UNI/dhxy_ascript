@@ -28,11 +28,14 @@
 - threshold：模板专用匹配阈值（0=用调用方默认阈值）。模板未裁剪、带
   左上角数量角标的物品（摄妖香/珍兽丹）数量字每次渲染都可能不同，分数
   会掉到默认阈值以下，按用户要求用同款宽松阈值 0.69；误命中由悬停
-  物品名 OCR 复核兜底。炼妖石模板裁掉左上数量角标与右下属性角标
-  （cols≥20、rows<h-16，模板 27~28px 宽）：同图标任意 +N/数量角标
-  实机 1.000，异品误命中实测最高 0.855（2026-11-30 女儿国给与面板
-  真帧），阈值 0.9 分离（未裁剪整图时 +10 款仅 0.616 被 0.8 阈值
-  漏检——霄汉鼎 +10 合法却读不到的实机教训）。
+  物品名 OCR 复核兜底。
+- full_cell / icon_match_crop：炼妖石与自动录入条目统一用 48x48 整格
+  截图模板（含数量/属性角标与格子底色），匹配时必须按中心图标区裁剪
+  （统一入口 icon_match_crop → BAG_CELL_CROP，任何匹配路径不得按文件
+  名猜裁剪）。整图匹配在背包格上 <0.6、给与面板仅 0.54（2026-12-05
+  五溪散 / 2026-11-30 神行符实机），裁中心区同帧自匹配 1.000、异品
+  交叉实测最高 0.767（2026-12-05 庭院 9 种炼妖石逐格复核），阈值 0.9
+  分离（整图时 +10 款仅 0.616 被 0.8 阈值漏检——霄汉鼎实机教训）。
   按图标文件名取用见 threshold_for_icon（背包 find_item_in_bag 与给与
   面板匹配自动采用）。
 """
@@ -61,6 +64,10 @@ class ItemDef:
                             # 宝宝装备=装备等级；0=未登记
     aliases: tuple = ()     # 任务文案 OCR 变体（如「天外石」= 天外飞石）
     threshold: float = 0.0  # 模板专用匹配阈值（0=调用方默认；数量角标模板放宽）
+    full_cell: bool = False  # 模板是 48x48 整格截图（含数量/属性角标与格子
+                             # 底色）：匹配时必须按 BAG_CELL_CROP 裁中心
+                             # 图标区（见 icon_match_crop）。手写图标模板
+                             # 登记时已裁好，False
     craftable: bool = False  # 可在庭院聚灵台用灵气打造（300环给与环缺物时
                              # 先查背包、没有才去打造；枚举见 craftable_items）
 
@@ -72,10 +79,13 @@ ITEMS = {
         "用户 2026-11-26 提供（46x38）"),
     "yimengfu": ItemDef(
         "yimengfu", "忆梦符", "item_yimengfu.png", BAG,
-        "属性13（用户 2026-11-27 提供 48x48，无角标原图；2026-11-30 按"
-        "炼妖石统一裁左上/右下角标区 28x32，普通 +13 角标款同图标亦 "
-        "1.000）",
-        craftable=True, threshold=0.9),
+        "300环给与-炼妖石（忆梦符：属性13 定值 / 9-12 区间 / 具名任务"
+        "通用，同图案任意 +N 角标款一次登记；2026-11-27 用户提供，"
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））。"
+        "2026-12-05 合并原 yimengfu9 重复条目（同名同图，历史素材差异"
+        "在裁中心区匹配后消失）",
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        full_cell=True),
     "sheyaoxiang": ItemDef(
         "sheyaoxiang", "摄妖香", "sheyaoxiang.png", BAG,
         "自动使用摄妖香（bag.use_sheyaoxiang）；模板带数量角标",
@@ -171,80 +181,91 @@ ITEMS = {
                  "三级不可培养盒子", "三级配饰盒子","三级不可培养配子")),
     # 300环「找到属性13的炼妖石」类别型给与（用户 2026-11-27 提供模板）：
     # 炼妖石是类别，背包里任意一件属性13的炼妖石都可交。图标模板只用于
-    # 定位候选格——2026-11-30 起裁掉左上数量角标与右下属性角标（同图标
-    # 任意 +N 款实机 1.000），属性由悬停提示框属性行复核。
+    # 定位候选格，属性由悬停提示框属性行复核。
+    # 2026-12-05 用户要求统一模板形态：全部炼妖石重采为 48x48 整格截图
+    # （full_cell=True，庭院背包当前格逐格悬停读名复核后裁片），匹配时
+    # 由 items.icon_match_crop 统一裁中心图标区——整图匹配在背包格上
+    # <0.6、给与面板 0.54，裁中心区同帧自匹配 1.000、异品交叉最高
+    # 0.767（阈值 0.9 分离）。模板文件含角标与格子底色，供系统与人工
+    # 核对；同图案的 +N 款共用同一模板条目（忆梦符原 +9/+13 两条已合并）。
     # 炼妖石还有第二种形态（用户 2026-11-28 实机截图）：庭院聚灵台打造
     # 的任务道具「属性13的<石名>」——图标是无角标原图、名称自带「属性13
     # 的」前缀、提示框「任务道具」无独立抗性行；与普通款（名称仅石名、
     # 提示框有抗性行）是两件不同物品，但两种都可交——普通款属性行达标
     # （+13 符合属性13 的要求，用户当日确认），+8/+9 不符不能递。
     # 用户规则：其余炼妖石若任务需要属性13的也默认加入庭院打造
-    # （craftable + 阈值 0.9：裁角标后角标款/无角标原图同图标均 1.000，
-    # 0.9 只挡异品误命中≤0.855；属性仍由悬停属性行/名称前缀复核）。
+    # （craftable + 阈值 0.9：整格模板裁中心区后同款任意角标 1.000，
+    # 异品交叉实测最高 0.767（2026-12-05 庭院 9 种复核），0.9 分离；
+    # 属性仍由悬停属性行/名称前缀复核）。
     # 2026-11-30 霄汉鼎实机教训：未裁角标的模板带数量「2」+属性「+9」，
     # 面板里 +10 款（无数量角标）整图匹配仅 0.616 < 0.8，从未被悬停读取，
     # 合法属性 9-12 的物品被漏交（日志「候选物品属性均不满足 9-12」）。
     "pixiezhu": ItemDef(
         "pixiezhu", "辟邪珠", "item_pixiezhu.png", BAG,
-        "300环给与-炼妖石（属性13，用户 2026-11-27 提供 48x46，模板去"
-        "数量/属性角标 28x30）；属性13的辟邪珠（聚灵台打造任务道具）"
+        "300环给与-炼妖石（属性13，用户 2026-11-27 提供 48x46；"
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
+        "属性13的辟邪珠（聚灵台打造任务道具）"
         "默认庭院打造",
-        category="炼妖石", attr_value=13, craftable=True, threshold=0.9),
+        category="炼妖石", attr_value=13, craftable=True, threshold=0.9,
+        full_cell=True),
     "lieyansha": ItemDef(
         "lieyansha", "烈焰砂", "item_lieyansha.png", BAG,
         "300环给与-炼妖石（属性13，用户 2026-11-27 提供 47x47，模板去"
         "数量/属性角标 27x31）；属性13的烈焰砂（聚灵台打造任务道具）"
         "默认庭院打造",
-        category="炼妖石", attr_value=13, craftable=True, threshold=0.9),
+        category="炼妖石", attr_value=13, craftable=True, threshold=0.9,
+        full_cell=True),
     # 300环「找到9-12属性的炼妖石」区间型给与（用户 2026-11-27 提供模板，
     # 实机悬停逐一核对均为炼妖石 +9.0%）。区间 9-12 内任一件都可交；
-    # 模板裁角标后只认图标，属性值以悬停提示框属性行为准（同款 +8/+10
+    # 模板裁中心区后只认图标，属性值以悬停提示框属性行为准（同款 +8/+10
     # 图标全部命中同一模板，只靠模板/名称会递错属性）。
     "canghaizhu": ItemDef(
         "canghaizhu", "沧海珠", "item_canghaizhu.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x47，抗水+9.0%；"
-        "模板去数量/属性角标 28x31）；"
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
         "属性13的沧海珠（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9),
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        full_cell=True),
     "lantianyu": ItemDef(
         "lantianyu", "蓝田玉", "item_lantianyu.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x48，抗雷+9.0%；"
-        "模板去数量/属性角标 28x32）；"
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
         "属性13的蓝田玉（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9),
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        full_cell=True),
     "lingxijiao": ItemDef(
         "lingxijiao", "灵犀角", "item_lingxijiao.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x47，抗混乱+9.0%；"
-        "模板去数量/属性角标 27x31）；"
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
         "属性13的灵犀角（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9),
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        full_cell=True),
     "xiaohanding": ItemDef(
         "xiaohanding", "霄汉鼎", "item_xiaohanding.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x46，抗风+9.0%；"
-        "模板去数量角标「2」与属性角标「+9」（裁后 27x30）——2026-11-30 "
-        "面板 +10 款原整图仅 0.616、漏读，实际 1.000）；"
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区；"
+        "2026-11-30 面板 +10 款整图仅 0.616、漏读的教训仍是裁中心区"
+        "匹配的依据）；"
         "属性13的霄汉鼎（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9),
-    "yimengfu9": ItemDef(
-        "yimengfu9", "忆梦符", "item_yimengfu9.png", BAG,
-        "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x47，抗遗忘+9.0%；"
-        "模板去数量/属性角标 27x31）",
-        category="炼妖石", attr_value=9, threshold=0.9),
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        full_cell=True),
     "yunluozhang": ItemDef(
         "yunluozhang", "云罗帐", "item_yunluozhang.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x48，抗封印+9.0%；"
-        "模板去数量/属性角标 28x32）；"
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
         "2026-11-28 用户：属性13的云罗帐默认也配置庭院打造（craftable）。"
-        "属性13 款是聚灵台打造的无角标原图（同忆梦符款），裁角标后与原图"
-        "交叉 1.000（未裁时约 0.88），阈值 0.9，误命中由悬停属性行/名称"
-        "前缀复核兜底",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9),
+        "属性13 款是聚灵台打造的无角标原图（同忆梦符款），裁中心区后与原图"
+        "交叉 1.000（整格图未裁时约 0.88），阈值 0.9，误命中由悬停属性行/"
+        "名称前缀复核兜底",
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        full_cell=True),
     "wudipao": ItemDef(
         "wudipao", "武帝袍", "item_wudipao.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供；实机 可乐可口 "
-        "背包帧取 48x48 模板，角标+9；模板去数量/属性角标 28x32）；"
+        "背包帧取 48x48 模板，角标+9；2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
         "属性13的武帝袍（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9),
+        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        full_cell=True),
     # 300环「找到1级或2级宝宝装备」等级类别型给与（用户 2026-11-27 提供
     # 庄子/粗布衣/木筝三个模板；实机 23:45 悬停提示框复核三件均
     # 「等级：1级」，任务要求 1 级或 2 级，任一候选可交）。attr_value
@@ -356,9 +377,16 @@ ITEMS = {
 # 模板直接排除）。模板保留数量/角标（48x48 格截图），数量变化时同款实测
 # 分数 0.77-0.99，给与候选路径有悬停读名复核兜底，阈值放宽到 0.72
 # （同摄妖香/珍兽丹的思路，防数量变化后图标漏检）。
-for _bag_key, _bag_name, _bag_icon, _bag_note in BAG_ITEMS:
+# 条目可选第 5 字段 category（目前只有「炼妖石」，采集时从提示框描述行
+# 「…是用来炼妖的神奇物品」判定）。类别型给与（「属性13的炼妖石」）靠
+# 它进入候选池——漏登记会让达标物品既不在候选模板里、又被模板排除
+# 当成非目标跳过悬停（2026-12-05 实机五溪散 +13 教训）。
+for _bag in BAG_ITEMS:
+    _bag_key, _bag_name, _bag_icon, _bag_note = _bag[:4]
+    _bag_category = _bag[4] if len(_bag) > 4 else ""
     ITEMS[_bag_key] = ItemDef(_bag_key, _bag_name, _bag_icon, BAG, _bag_note,
-                              threshold=0.72)
+                              category=_bag_category, threshold=0.72,
+                              full_cell=True)
 
 
 def item(key):
@@ -378,6 +406,30 @@ def icon(key):
 # 分数偏低的物品）。匹配热路径按图标名查表，不做线性遍历。
 _ICON_THRESHOLDS = {e.icon: e.threshold for e in ITEMS.values()
                     if e.threshold > 0}
+# 图标模板文件名 -> 登记条目（icon_match_crop 用；同名图标条目字段一致）
+_ICON_ENTRIES = {e.icon: e for e in ITEMS.values()}
+
+# 48x48 整格截图模板（full_cell 条目，如自动录入 item_bag_*.png）→
+# 中心图标区裁剪（去左上数量角标与右下属性角标）。整图匹配在实际格子
+# 上 <0.6（2026-12-05 实机五溪散：格子底色/角标渲染随格子变化），裁
+# 中心区 0.996；给与面板整图实测仅 0.54。裁剪在模板加载时内存完成并
+# 按 (图标, 裁剪) 缓存（map._load_template）。
+BAG_CELL_CROP = (14, 10, 44, 38)
+
+
+def icon_match_crop(icon_name):
+    """物品模板匹配的裁剪参数（统一入口，匹配路径不得再按文件名猜）。
+
+    整格截图模板（ItemDef.full_cell=True）返回 BAG_CELL_CROP；其余
+    已登记模板（手写炼妖石等，登记时已裁掉角标）返回 None。未登记
+    的模板（诊断/临时模板）不裁剪。新匹配路径必须调用本函数，否则
+    整格模板整图匹配命中不了（2026-12-05 背包类别预检漏传 crop 的
+    五溪散教训）。
+    """
+    entry = _ICON_ENTRIES.get(icon_name)
+    if entry is not None and entry.full_cell:
+        return BAG_CELL_CROP
+    return None
 
 
 def threshold_for_icon(icon_name):
@@ -567,6 +619,40 @@ def find_similar_name(name):
             if _is_subsequence(short, long):
                 hits.setdefault(entry.name, entry)
                 break
+    if len(hits) == 1:
+        return next(iter(hits.values()))
+    return None
+
+
+def _stone_entries():
+    """炼妖石条目（category=炼妖石，含同名无 category 的条目如忆梦符）。"""
+    names = {entry.name for entry in ITEMS.values()
+             if entry.category == "炼妖石"}
+    return [entry for entry in ITEMS.values()
+            if entry.category == "炼妖石" or entry.name in names]
+
+
+def find_stone_name(name, max_extra=3):
+    """按子序列在炼妖石名录找回混入浮字的石名（用户规则，2026-12-05）。
+
+    追踪面板半透明，世界浮名会并进任务文案：实机物品名读成「灵犀楚曲
+    角」（真实道具「灵犀角」，世界 NPC 浮名「楚曲晚」插入名称中间）。
+    用户口径「这种一定是炼妖石」——只在炼妖石名录里找回（别的类别不
+    猜）：登记名须是读取名的子序列、读取名多出的字 ≤ max_extra 且
+    唯一命中；不唯一/超长返回 None（保持原严格路径，绝不瞎猜给错物品）。
+    """
+    name = (name or "").strip()
+    if len(name) < 2:
+        return None
+    hits = {}
+    for entry in _stone_entries():
+        cand = entry.name
+        if not cand or len(cand) > len(name):
+            continue
+        if len(name) - len(cand) > max_extra:
+            continue
+        if _is_subsequence(cand, name):
+            hits.setdefault(entry.name, entry)
     if len(hits) == 1:
         return next(iter(hits.values()))
     return None

@@ -122,11 +122,30 @@ def _match_template(win, icon, threshold=0.8, region=None):
 
 
 def _match_all_template(win, icon, threshold=0.8):
-    """截一帧（不激活窗口）并匹配模板的全部结果，返回列表（同 _match_template 约束）。"""
+    """截一帧（不激活窗口）并匹配模板的全部结果，返回列表（同 _match_template 约束）。
+
+    整格截图模板（items.icon_match_crop 返回裁剪区，full_cell 条目如
+    炼妖石/自动录入物品）改用 cv2 按中心图标区匹配：FindImages 没有
+    模板裁剪能力，48x48 整格图整图匹配在背包格上 <0.6（2026-12-05
+    实机实测，裁中心区 1.000）。返回对象字段与 FindImages 结果对齐
+    （x/y/center/rect/confidence，调用方只用 x/y/confidence）。
+    """
     img = win.capture(force_activate=False)
     if img is None:
         return []
-    return FindImages.find_all_template(R.img(icon), im_source=img, threshold=threshold)
+    crop = item_catalog.icon_match_crop(icon)
+    if crop is None:
+        return FindImages.find_all_template(R.img(icon), im_source=img,
+                                            threshold=threshold)
+    w = int(crop[2]) - int(crop[0])
+    h = int(crop[3]) - int(crop[1])
+    out = []
+    for score, x, y in game_map.match_frame_all(
+            game_map.bgr_frame(img), icon, threshold=threshold, crop=crop):
+        x, y = int(x), int(y)  # cv2 返回 numpy.int64，点击链路要原生 int
+        out.append(_RegionMatch(x, y, (x - w // 2, y - h // 2,
+                                      x + w // 2, y + h // 2), float(score)))
+    return out
 
 
 def find_and_click_bag(win):

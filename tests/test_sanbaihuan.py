@@ -191,17 +191,20 @@ def test_give_panel_category_candidates_any(monkeypatch):
     assert calls["named"] is False           # 类别型按属性行复核
     assert calls["family"] == "炼妖石"        # 类别传给候选悬停排除
     # 用户 2026-11-30：所有类别为炼妖石的都是候选（含聚灵台打造的
-    # 「属性13的xxx」），不按登记样本 attr_value 过滤
+    # 「属性13的xxx」），不按登记样本 attr_value 过滤。自动录入的药草类
+    # 炼妖石（五溪散 2026-12-05）同样在候选池，整格模板由给与面板按
+    # 中心图标区裁剪匹配。
     assert calls["pairs"] == [
+        ("item_yimengfu.png", "忆梦符"),
         ("item_pixiezhu.png", "辟邪珠"),
         ("item_lieyansha.png", "烈焰砂"),
         ("item_canghaizhu.png", "沧海珠"),
         ("item_lantianyu.png", "蓝田玉"),
         ("item_lingxijiao.png", "灵犀角"),
         ("item_xiaohanding.png", "霄汉鼎"),
-        ("item_yimengfu9.png", "忆梦符"),
         ("item_yunluozhang.png", "云罗帐"),
-        ("item_wudipao.png", "武帝袍")]
+        ("item_wudipao.png", "武帝袍"),
+        ("item_bag_11a3039f.png", "五溪散")]
 
 
 # ---- 给与类（区间型：9-12属性的炼妖石，2026-11-27 可乐可口实机）----
@@ -263,10 +266,10 @@ def test_give_panel_range_candidates_any(monkeypatch):
     assert calls["named"] is False           # 区间型按属性行复核
     assert calls["family"] == "炼妖石"        # 类别传给候选悬停排除
     # 区间型同样取类别全部成员（+13 款实例也可能是 +9~+12，属性由悬停
-    # 复核；用户 2026-11-30）
+    # 复核；用户 2026-11-30）；自动录入的药草类炼妖石同样参与
     assert [p[1] for p in calls["pairs"]] == [
-        "辟邪珠", "烈焰砂", "沧海珠", "蓝田玉", "灵犀角", "霄汉鼎",
-        "忆梦符", "云罗帐", "武帝袍"]
+        "忆梦符", "辟邪珠", "烈焰砂", "沧海珠", "蓝田玉", "灵犀角",
+        "霄汉鼎", "云罗帐", "武帝袍", "五溪散"]
 
 
 def test_give_panel_named_attr_item_requires_task_item(monkeypatch):
@@ -1212,6 +1215,35 @@ def test_visit_ring_signature_detects_target_change():
     assert "蟹将" in give
 
 
+def test_give_ring_signature_detects_target_change():
+    """给与环同物品换 NPC：签名须检出（2026-12-05 实机「没有寻路」）。
+
+    给完「天书残卷一或二 → 阎罗王」，下一环同样要天书残卷一或二、只换
+    目标（张小虎）。默认签名（标题+首行）只到物品名，两环完全相同 →
+    follow 不点新链接，人物站定约 2.5 分钟（直到 OCR 抖动碰巧改签名）。
+    签名按「环名|给与目标」后，2 字目标切换立即检出；同一目标的 1↔2 字
+    读法抖动仍按未变化过滤；目标名未读出退回默认签名（仍含物品名）。
+    """
+    from src.workflows.follow import _signatures_similar
+
+    def items(target_line):
+        return [
+            ("·急人所急[江湖历练任务]", (13, 231, 189, 252), 0.99),
+            ("快去找到一个天书残卷一或二", (23, 251, 209, 271), 0.99),
+            (target_line, (22, 265, 222, 290), 0.99),
+        ]
+
+    a = sb._track_sig_key(items("(3点雅誉)，并将其交给阎罗"), None)
+    b = sb._track_sig_key(items("(3点雅誉)，并将其交给张小"), None)
+    assert a and b and a != b
+    assert not _signatures_similar(a, b)      # 阎罗 → 张小：立即检出
+    assert _signatures_similar(
+        b, sb._track_sig_key(items("(3点雅誉)，并将其交给张小虎"), None))
+    # 目标名未读出（行尾截断）：退回默认签名，仍含物品名
+    c = sb._track_sig_key(items("(3点雅誉)，并将其交给"), None)
+    assert "天书残卷" in c
+
+
 def test_quiz_ring_signature_target_only():
     """千古一题签名只取行首目标 NPC 名（2026-11-28 用户反馈）。
 
@@ -1285,11 +1317,16 @@ def test_courtyard_craft_key_recovers_dropped_item_name():
 
 
 def test_resolve_attr_item_name_recovers_ocr_dropout():
-    """「武袍」→「武帝袍」唯一恢复；类别/精确名/歧义名保持原样。"""
+    """「武袍」→「武帝袍」唯一恢复；类别/精确名/歧义名保持原样。
+
+    世界浮名混入的物品名（「灵犀楚曲角」→灵犀角）同样恢复——用户
+    2026-12-05 口径「这种一定是炼妖石」，由炼妖石子序列匹配兜底。
+    """
     assert sb._resolve_attr_item_name("武袍") == "武帝袍"
     assert sb._resolve_attr_item_name("武帝袍") == "武帝袍"
     assert sb._resolve_attr_item_name("炼妖石") == "炼妖石"
     assert sb._resolve_attr_item_name("灵宝天印") == "灵宝天印"
+    assert sb._resolve_attr_item_name("灵犀楚曲角") == "灵犀角"
     assert sb._resolve_attr_item_name("") == ""
 
 

@@ -810,6 +810,20 @@ def test_panel_visible_true_when_header_found(monkeypatch):
         img=Image.new("RGB", (100, 100))) is True
 
 
+def test_track_content_region_width_follows_template(monkeypatch):
+    """内容区右缘=模板右缘+5，不按最小宽度放宽（用户 2026-12-05 规则）。
+
+    实机标题条模板 rect (7,205,234,227)（227x22，模板宽即面板宽）时，
+    旧实现 right=max(234+5, 7+300)=307 会把面板右侧的世界浮名「车夫/
+    楚曲晚」（x275-326）扫进追踪 OCR，任务物品名读成「属性13的灵犀
+    楚曲角」。宽度按模板限制后右缘 239，世界浮名在区域外。
+    """
+    monkeypatch.setattr(task_tracker, "_find_track_header",
+                        lambda img_np: (7, 205, 234, 227))
+    img_np = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert task_tracker.track_content_region(img_np) == (7, 227, 239, 557)
+
+
 # ---- 面板缺席是否被其它大面板遮挡（背包/世界图/小地图） ----
 
 def test_panel_occluded_none(monkeypatch):

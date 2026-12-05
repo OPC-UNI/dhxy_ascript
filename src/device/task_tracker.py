@@ -61,9 +61,9 @@ PICK_FAIL = (-1, -1)
 TRACK_REGION = (0, 200, 400, 600)      # 任务追踪面板（静态兜底；运行时由 track_content_region 动态定位）
 DIALOG_REGION = (400, 270, 980, 600)   # 居中对话框区
 OCR_REGIONS = (TRACK_REGION, DIALOG_REGION)
-# 任务面板读取（read_tasks/get_task）的 OCR 区域：右缘放宽到 430——
-# 与 PANEL_MAX_X 同宽会裁切标题框边缘导致标题误读（实测），
-# group_tasks 仍按 x<PANEL_MAX_X 过滤，区域外行不参与
+# 任务面板读取（read_tasks/get_task）的静态兜底 OCR 区域：仅标题条模板
+# 未命中的帧使用（模板命中时区域由 track_content_region 按模板宽度生成，
+# 2026-12-05 用户规则）；group_tasks 仍按 x<PANEL_MAX_X 过滤，区域外行不参与
 TRACK_OCR_REGION = (0, 200, 430, 600)
 # ---- 「任务追踪」面板动态定位（2026-11-08 用户提供标题条模板） ----
 # 面板区域不再写死：先模板定位「任务追踪」标题条（res/img/renwuzhuizong.png，
@@ -71,19 +71,21 @@ TRACK_OCR_REGION = (0, 200, 430, 600)
 # 内容区由模板矩形推导（用户公式）：left=模板left、right=模板right+5
 # （防抖动）、top=模板bottom、bottom=模板bottom+330px——面板位置漂移时
 # 区域跟随，不再依赖固定坐标。
-# 宽度兜底：用户公式实测宽 ≈231px，落进「裁剪宽<300 会确定性误读标题
-# （玄枢轶闻→玄枢轶铁闻）」的校准危险区，故 right=max(模板right+5,
-# 模板left+300)；read_tasks/get_task 读标题用 430 同款校准（见
-# TRACK_OCR_REGION 注释）。搜索先走左上条带 ROI（面板恒在窗口左上区，
-# 实测标题条 x7-233/y205-227，留 ≥50px 余量）；带区未命中才全帧兜底
-# 且限频（面板漂移保险，同 battle.FULL_CHECK_INTERVAL 限频思路）。
+# 宽度即模板宽度（用户 2026-12-05 规则）：标题条就是面板表头，模板宽
+# 227 = 面板宽；不要再按最小宽度放宽。旧实现 right=max(模板right+5,
+# 模板left+300) 把面板右侧的世界浮名扫进追踪 OCR——实机「任务追踪」
+# 模板 rect (7,205,234,227) 时区域右缘到 307，世界 NPC 浮名「车夫/
+# 楚曲晚」（x275-326）被并进任务文案，物品名读成「属性13的灵犀楚曲角」
+# （真道具灵犀角）。实测裁到模板宽（232-250）标题/内容读取正常，宽 210
+# 才开始裁字（内容行右缘 223）。
+# 搜索先走左上条带 ROI（面板恒在窗口左上区，实测标题条 x7-233/y205-227，
+# 留 ≥50px 余量）；带区未命中才全帧兜底且限频（面板漂移保险，同
+# battle.FULL_CHECK_INTERVAL 限频思路）。
 TRACK_HEADER_ICON = "renwuzhuizong.png"
 TRACK_HEADER_ROI = (0, 140, 500, 320)
 TRACK_HEADER_FULL_INTERVAL = 3.0   # 全帧兜底最小间隔（秒）
 TRACK_CONTENT_BOTTOM_PAD = 330     # 内容区高度：模板底边向下 330px（用户公式）
 TRACK_CONTENT_RIGHT_PAD = 5        # 右缘防抖余量（用户公式）
-TRACK_MIN_WIDTH = 300              # 内容区最小宽度（标题 OCR 校准）
-TRACK_READ_MIN_WIDTH = 430         # 标题读取最小宽度（同 TRACK_OCR_REGION 校准）
 # 低对比度补偿（2026-11-08 玄枢轶闻实测）：追踪面板半透明，文字压在
 # 明亮背景（金色建筑等）上时白字对比度不足，区域 OCR 的 det 段整行
 # 漏检——任务「玄闻辨真[玄枢轶闻]」第二行（绿色链接「高老先生」所在
@@ -169,13 +171,14 @@ def _find_track_header(img_np):
     return rect
 
 
-def track_content_region(img_np, min_width=TRACK_MIN_WIDTH):
+def track_content_region(img_np):
     """由标题条模板位置推算任务追踪内容区 (l,t,r,b)（用户公式）。
 
     left=模板left、right=模板right+5（防抖动）、top=模板bottom、
-    bottom=模板bottom+330px；宽度不足 min_width 时按 min_width 兜底
-    （标题 OCR 校准：宽<300 误读标题）。模板未命中（含 img_np 为
-    None）返回 None，调用方回退静态 TRACK_REGION。
+    bottom=模板bottom+330px；宽度按模板宽度限制（用户 2026-12-05 规则，
+    见上方宽度注释）——不按最小宽度放宽，否则面板右侧的世界浮名会被
+    扫进追踪文本。模板未命中（含 img_np 为 None）返回 None，调用方
+    回退静态 TRACK_REGION。
     """
     if img_np is None:
         return None
@@ -183,7 +186,7 @@ def track_content_region(img_np, min_width=TRACK_MIN_WIDTH):
     if rect is None:
         return None
     l, t, r, b = rect
-    right = max(r + TRACK_CONTENT_RIGHT_PAD, l + min_width)
+    right = r + TRACK_CONTENT_RIGHT_PAD
     bottom = min(img_np.shape[0], b + TRACK_CONTENT_BOTTOM_PAD)
     return (l, b, right, bottom)
 
@@ -278,14 +281,13 @@ def ocr_track(img):
 
 
 def ocr_track_read(img):
-    """OCR 任务追踪面板（读标题场景：最小宽度按 430 校准放宽）。
+    """OCR 任务追踪面板（read_tasks/get_task 读标题场景）。
 
-    用于 read_tasks/get_task——标题框右缘裁切会误读标题（实测校准），
-    动态区域右缘按 TRACK_READ_MIN_WIDTH 兜底。
+    区域同样按标题条模板宽度（用户 2026-12-05 规则，与 follow 轮询
+    一致）；标题条模板未命中的帧才回退静态 TRACK_OCR_REGION。
     """
     img_np = np.asarray(img)
-    region = track_content_region(img_np, min_width=TRACK_READ_MIN_WIDTH) \
-        or TRACK_OCR_REGION
+    region = track_content_region(img_np) or TRACK_OCR_REGION
     items, _ = game_map.ocr_region(img, region)
     return items, img_np
 

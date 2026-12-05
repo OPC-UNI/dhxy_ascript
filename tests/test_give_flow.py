@@ -72,7 +72,7 @@ def test_lianyaoshi_cropped_templates_match_any_attribute_badge():
     assert any(abs(x - 718) <= 8 and abs(y - 369) <= 8 for x, y in pts), pts
 
     others = [items.icon(k) for k in (
-        "canghaizhu", "lantianyu", "lingxijiao", "yimengfu9",
+        "canghaizhu", "lantianyu", "lingxijiao",
         "yunluozhang", "wudipao", "pixiezhu", "lieyansha", "yimengfu")]
     assert give_flow._match_icons(frame, others) == {}
 
@@ -286,6 +286,42 @@ def test_pick_and_give_attr_category_accepts_crafted_name_prefix(monkeypatch):
     assert ok and given == ["属性10的沧海珠"]
 
 
+def test_pick_and_give_attr_category_reads_generic_crafted_name(monkeypatch):
+    """类别给与读名关键词并入类别名：认得出「属性13的炼妖石」通用打造款。
+
+    2026-12-05 实机可乐可口：聚灵台为类别任务打造的道具直接叫「属性13的
+    炼妖石」（不含具体石名），只按候选石名读名 → 悬停到了却读不到名称、
+    被跳过（用户报告「悬停看到这个属性13的炼妖石，为什么没有选择提交」）。
+    与背包预检 courtyard_craft._attr_verify 同口径：关键词 = 候选石名 |
+    类别名，属性仍按名称前缀复核。
+    """
+    keywords = []
+    monkeypatch.setattr(
+        give_flow, "iter_slot_candidates",
+        lambda win, icons, prefix="", **k: iter([
+            ("当前储物格", {"item_canghaizhu.png": [(600, 320)]}),
+        ]))
+
+    def _read(win, pt, kw):
+        keywords.append(kw)
+        return ("属性13的炼妖石", None)
+
+    monkeypatch.setattr(give_flow, "read_tooltip", _read)
+    given = []
+    monkeypatch.setattr(
+        give_flow, "_click_and_give",
+        lambda win, pt, name, prefix:
+        given.append(name) or (True, f"已给与「{name}」"))
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    ok, _info = give_flow.pick_and_give_attr(
+        object(), [("item_canghaizhu.png", "沧海珠")], 13, 13,
+        family="炼妖石")
+    assert ok and given == ["属性13的炼妖石"]
+    kw = keywords[0]
+    assert kw.search("属性13的炼妖石") and kw.search("沧海珠")
+    assert not kw.search("属性13的云罗帐")
+
+
 def test_pick_and_give_level_skips_other_and_unknown_levels(monkeypatch):
     """宝宝装备等级给与：只递等级落在 1-2 的；3级/等级未识别一律跳过。"""
     monkeypatch.setattr(
@@ -337,11 +373,8 @@ def test_nonfamily_cover_points_skips_family_and_baby_gear(monkeypatch):
 
     hits = {_entry(lambda e: e.name == "海蓝石").icon: [(0.95, 200, 200)],
             _entry(lambda e: e.name == "木筝").icon: [(0.99, 300, 300)],
-            _entry(lambda e: e.icon == "item_yimengfu9.png").icon:
-                [(0.96, 400, 400)],
-            # 属性13 打造款忆梦符（非炼妖石类别、图标同图）：同款豁免
-            _entry(lambda e: e.icon == "item_yimengfu.png").icon:
-                [(1.0, 500, 500)]}
+            # 忆梦符 2026-12-05 起 category=炼妖石（同名同图两条已合并）
+            _entry(lambda e: e.name == "忆梦符").icon: [(0.96, 400, 400)]}
     monkeypatch.setattr(give_flow.game_map, "match_frame_all",
                         lambda bgr, icon, threshold=0.8, region=None,
                         crop=None: hits.get(icon, []))
@@ -349,8 +382,7 @@ def test_nonfamily_cover_points_skips_family_and_baby_gear(monkeypatch):
         "frame", "炼妖石", names={"忆梦符"})
     assert (200, 200) in pts          # 海蓝石：族外 → 跳过悬停
     assert (300, 300) not in pts      # 宝宝装备图标相似：不作排除证据
-    assert (400, 400) not in pts      # 忆梦符+9：候选族内 → 保留悬停
-    assert (500, 500) not in pts      # 同名打造款：同图豁免，不能误跳
+    assert (400, 400) not in pts      # 忆梦符：候选族内 → 保留悬停
 
 
 def test_find_candidates_frame_drops_hits_near_exclusion(monkeypatch):
@@ -604,7 +636,10 @@ def test_catalog_cover_points_crops_bag_cell_templates(monkeypatch):
     give_flow._catalog_cover_points("frame")
     assert calls[_entry("神行符").icon] == (
         give_flow.BAG_CELL_COVER_THRESHOLD, give_flow.BAG_CELL_CROP)
-    assert calls[_entry("武帝袍").icon] == (
+    # 2026-12-05 起炼妖石也统一为整格模板；预裁手写模板（猕猴桃）保持原口径
+    assert calls[_entry("辟邪珠").icon] == (
+        give_flow.BAG_CELL_COVER_THRESHOLD, give_flow.BAG_CELL_CROP)
+    assert calls[_entry("猕猴桃").icon] == (
         give_flow.CATALOG_EXCLUDE_THRESHOLD, None)
 
 

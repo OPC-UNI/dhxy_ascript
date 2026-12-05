@@ -830,8 +830,13 @@ def _track_sig_key(items, img_np):
     标记词取行首 NPC 名后：名称切换立即检出，标点/单字抖动仍过滤；
     行首名未读出返回空串，等下一轮复读。
 
-    未列标记词的其他环（给与/挖宝等，如「快去找到一个9-12属性的
-    炼妖石…」）沿用默认标题+首行签名，行为不变。
+    2026-12-05 用户实机（给与环「没有寻路」）：给完「天书残卷一或二
+    →阎罗王」后，下一环同样要天书残卷一或二、只换目标（张小虎）；
+    默认签名（标题+首行）止于物品名，两环签名完全相同 → follow 不点
+    新链接，人物站定约 2.5 分钟。给与环签名改为「环名|给与目标」——
+    目标名常在「并将其交给」后换行，只读到首 1~2 字也足以检出切换。
+
+    其余未列标记词的环（挖宝等）沿用默认标题+首行签名，行为不变。
     """
     task = task_tracker.find_task(
         task_tracker.group_tasks(items, task_tracker.panel_row_xmax(img_np)),
@@ -855,6 +860,18 @@ def _track_sig_key(items, img_np):
         if target and target != body:
             return norm_text(f"灵心巧手|{target}")
         return ""
+    # 给与环（急人所急等）：目标名在「并将其交给」之后，包裹不下时只有
+    # 1~2 字留在子句行、其余换到下一行；默认签名（标题+首行）止于物品名
+    # ——同物品、换 NPC 的下一环签名完全不变，follow 不点新链接（2026-
+    # 12-05 实机：天书残卷一或二 阎罗王→张小虎，签名恒「…天书残卷一」，
+    # 人物站定约 2.5 分钟，直到 OCR 抖动碰巧改了签名才恢复寻路）。按
+    # 「环名|给与目标」作签名（同见多识广/千古一题/灵心巧手只取可变目标
+    # 名）：2 字目标切换相似度 0.667 立即检出，目标名单字抖动（1~2 字
+    # 读法翻转）相似度 ≥0.833 仍按未变化过滤；目标名未读出退回默认签名
+    # （不阻断原本可靠的链接点击，宁可多一次点击）。
+    target = parse_give_target_from_items(items)
+    if target and ring:
+        return norm_text(f"{ring}|{target}")
     return task_tracker.task_signature(task)
 
 
@@ -1207,7 +1224,8 @@ def run_loop(win, cycle_interval=3.0):
             first_option_fallback=True,
             # 签名只比「目标名」（见 _track_sig_key）：见多识广环推进只改
             # 行首 NPC 名，默认签名相似度 0.818~0.909 被当 OCR 抖动过滤，
-            # 变化后不点新链接（2026-11-27 实机）
+            # 变化后不点新链接（2026-11-27 实机）；给与环同物品换 NPC 的
+            # 下一环同理（2026-12-05 实机「没有寻路」约 2.5 分钟）
             signature_key=_track_sig_key,
             # 寻路停滞看门狗全轮次启用（stall_recheck_target=None）：2026-11-27
             # 实机见多识广环（狮驼岭→嬷嬷），自动寻路被剧情点屏打断后人物
@@ -1614,13 +1632,15 @@ _CRAFT_TASK_STATE = {"key": None, "done": False, "fails": 0}
 
 
 def _resolve_attr_item_name(name):
-    """属性给与解析名 → 物品目录规范名（OCR 掉字时近似恢复）。
+    """属性给与解析名 → 物品目录规范名（OCR 掉字/浮字混入时近似恢复）。
 
     解析名先按类别、再按精确物品名核对；都不命中时按「掉/多一个字」做
     唯一近似恢复（「武袍」→「武帝袍」，2026-11-30 实机追踪文案掉「帝」，
-    给与因此掉进未登记物品全格悬停、真道具永远匹配不上）。歧义
-    （灵宝天威印/灵宝诸天印 这类，见 items.find_similar_name）不恢复，
-    保持原严格路径。
+    给与因此掉进未登记物品全格悬停、真道具永远匹配不上）。仍不命中时
+    按炼妖石子序列恢复（「灵犀楚曲角」→「灵犀角」，2026-12-05 实机：
+    世界 NPC 浮名「楚曲晚」并进追踪文案——用户口径「这种一定是炼妖
+    石」）。歧义（灵宝天威印/灵宝诸天印、多个石名同时像）不恢复，
+    保持原严格路径，绝不瞎猜给错物品。
     """
     name = (name or "").strip()
     if not name:
@@ -1629,7 +1649,10 @@ def _resolve_attr_item_name(name):
             or item_catalog.find_all_by_name(name):
         return name
     similar = item_catalog.find_similar_name(name)
-    return similar.name if similar is not None else name
+    if similar is not None:
+        return similar.name
+    stone = item_catalog.find_stone_name(name)
+    return stone.name if stone is not None else name
 
 
 def _courtyard_craft_item_name(item, text):
@@ -2517,10 +2540,28 @@ def _choice_give_candidates(text):
 _LAST_GIVE_STRUCT = {"sig": None}
 
 # 追踪区 2x 放大重识别区域（给与文案漏检兜底）：实机追踪面板标题+内容
-# 位于 y204~306，上下留余量；只裁到 y345 比整段 TRACK_REGION 便宜。
+# 位于 y204~306，上下留余量；高度只取 150 比整段 TRACK_REGION 便宜。
+# 左右缘按标题条模板内容区（2026-12-05 用户规则：追踪读取宽度按模板
+# 宽度限制）——静态 (0,195,400,345) 的 400 宽会把面板右侧世界浮名一起
+# 2x 读进物品名。上缘=内容区顶-32、下缘=上缘+150（与静态区域同高：
+# 内容区顶 227 → 195/345）；模板未命中回退静态。
 # 小块 2x 放大必须走全帧引擎（同修罗任务块重识别；CLAUDE.md 规则：
 # 小块 2x 不得替换成 ocr_zoom 快引擎）。
 GIVE_TEXT_ZOOM_REGION = (0, 195, 400, 345)
+GIVE_TEXT_ZOOM_TOP_PAD = 32
+GIVE_TEXT_ZOOM_HEIGHT = 150
+
+
+def _give_text_zoom_region(img):
+    """追踪区 2x 重识别区域：模板内容区左右缘 + 固定高度（失败用静态）。"""
+    img_np = np.asarray(img)
+    region = task_tracker.track_content_region(img_np)
+    if region is None:
+        return GIVE_TEXT_ZOOM_REGION
+    l, top, r, _b = region
+    t = max(0, top - GIVE_TEXT_ZOOM_TOP_PAD)
+    b = min(img_np.shape[0], t + GIVE_TEXT_ZOOM_HEIGHT)
+    return (max(0, l), t, min(img_np.shape[1], r), b)
 
 
 def _give_zoom_items(win):
@@ -2531,7 +2572,7 @@ def _give_zoom_items(win):
         return []
     if img is None:
         return []
-    l, t, r, b = GIVE_TEXT_ZOOM_REGION
+    l, t, r, b = _give_text_zoom_region(img)
     crop = img.crop((l, t, r, b)).resize(((r - l) * 2, (b - t) * 2),
                                          Image.LANCZOS)
     try:

@@ -180,6 +180,26 @@ def test_story_dismiss_skips_known_text(monkeypatch):
     assert clicks == []
 
 
+def test_story_dismiss_known_name_label_above_box_not_blocking(monkeypatch):
+    """面板上方的 NPC 名字标签不算「已知对话」：剧情对话照常点屏推进。
+
+    2026-12-05 实机可乐可口（千古一题凤姑娘）：名字标签「凤姑娘」命中
+    共用选项表的「凤姑娘」（玄枢轶闻），旧实现把整段剧情对话当成
+    「选项未渲染的已知对话」永久拒点——对话框模板命中（0.989）却 1 分钟
+    无任何动作。已知对话表只查对话框文字区（框内），名字标签/世界浮字
+    不参与。
+    """
+    gate, clicks, frame = _dismiss_env(monkeypatch, known=("凤姑娘",))
+    items = [
+        ("凤姑娘", [463, 347, 523, 372], 0.98),       # 名字标签（框外）
+        ("堂堂三界，还有人比我懂得更多的吗？", [435, 381, 939, 402], 0.99),
+        ("端坐的翰林学士也解不开！", [435, 398, 613, 418], 0.99),
+    ]
+    assert gate.try_dismiss(None, items, frame, img=frame) is False
+    assert gate.try_dismiss(None, items, frame, img=frame) is True
+    assert clicks == [("text", (687, 391))]
+
+
 def test_story_dismiss_allow_dismiss_veto(monkeypatch):
     """allow_dismiss 回调整体抑制（如五环给与面板预期窗口）。"""
     gate, clicks, frame = _dismiss_env(monkeypatch, allow=lambda: False)

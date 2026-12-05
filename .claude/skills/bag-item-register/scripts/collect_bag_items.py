@@ -295,7 +295,8 @@ def _cover_cells(anchor, frame, include_auto):
             continue
         for _s, x, y in game_map.match_frame_all(
                 bgr, entry.icon, threshold=CATALOG_SKIP_THRESHOLD,
-                region=region):
+                region=region,
+                crop=item_catalog.icon_match_crop(entry.icon)):
             hits.append((int(x), int(y)))
     out = set()
     for pt, rc in _cells(anchor):
@@ -398,6 +399,21 @@ def _related_registered(name):
     return None
 
 
+def _bag_category(texts):
+    """提示框文本 → 自动可判定的物品类别（目前只有「炼妖石」），无则空串。
+
+    炼妖石类物品（五溪散/百里香/雪蟾蜍等药草与忆梦符等石类）的提示框
+    描述行是「…是用来炼妖的神奇物品」+「抗X +N.0%」——它们是 300环
+    「属性N的炼妖石」类别型给与的候选，必须带 category 登记，否则
+    候选池没有它们的模板、模板排除还会把它们的格子当非目标跳过悬停
+    （2026-12-05 实机：五溪散 +13 未被背包预检发现，白跑庭院）。
+    OCR 可能把「炼妖」拆到相邻两行（「，是用来炼」+「妖的神奇物品。」），
+    按拼接文本判定。
+    """
+    joined = "".join(t or "" for t in texts or ())
+    return "炼妖石" if "炼妖" in joined else ""
+
+
 def _baby_equip_level(texts):
     """提示框文本 → 宝宝装备等级；非宝宝装备 None，宝宝装备但等级未读 0。
 
@@ -423,8 +439,11 @@ def _register(records, role, overwrite, dry_run, include_equip=False):
     规则跳过人物装备；开启后按普通物品登记（自动条目），并在 note 标注
     「人物装备」，提示框裁片存预览目录供人工核对规范名。
     """
-    existing = {name: (key, icon, note)
-                for key, name, icon, note in item_bag.BAG_ITEMS}
+    existing = {}
+    for _entry in item_bag.BAG_ITEMS:
+        _key, _name, _icon, _note = _entry[:4]
+        existing[_name] = (_key, _icon, _note,
+                           _entry[4] if len(_entry) > 4 else "")
     hand_names = set()
     for key, entry in item_catalog.ITEMS.items():
         if key.startswith(AUTO_KEY_PREFIX):
@@ -462,6 +481,7 @@ def _register(records, role, overwrite, dry_run, include_equip=False):
                   f"不逐卷登记）")
             continue
         texts = rec.get("texts", [])
+        bag_category = _bag_category(texts)
         char_equip = any(mark in t for t in texts
                          for mark in CHAR_EQUIP_MARKS)
         if char_equip:
@@ -499,7 +519,7 @@ def _register(records, role, overwrite, dry_run, include_equip=False):
                 stats["skip"] += 1
                 print(f"[SKIP] {name}（已采集）")
                 continue
-            key, icon, _old_note = existing[name]
+            key, icon, _old_note, old_category = existing[name]
             note = (f"{role}背包 {rec['page']} 第{rec['cell'][0] + 1}行"
                     f"第{rec['cell'][1] + 1}列（{date} 覆盖采集{note_extra}）")
             target = PREVIEW_DIR / f"overwrite_{name}_{rec['page']}.png" \
@@ -507,9 +527,11 @@ def _register(records, role, overwrite, dry_run, include_equip=False):
             if dry_run:
                 PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
             rec["icon_img"].save(target)
-            merged[name] = (key, icon, note)
+            # 本次提示框没读到描述行时保留旧类别，不因一次 OCR 缺行丢类别
+            merged[name] = (key, icon, note, bag_category or old_category)
             stats["overwrite"] += 1
-            print(f"[OVERWRITE] {name} → {icon}")
+            print(f"[OVERWRITE] {name} → {icon}"
+                  + (f"（{bag_category}）" if bag_category else ""))
             self_checks.append((target, rec))
             continue
         if name in hand_names:
@@ -527,9 +549,10 @@ def _register(records, role, overwrite, dry_run, include_equip=False):
         if dry_run:
             PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
         rec["icon_img"].save(target)
-        merged[name] = (key, icon, note)
+        merged[name] = (key, icon, note, bag_category)
         stats["new"] += 1
-        print(f"[NEW] {name} → {icon}")
+        print(f"[NEW] {name} → {icon}"
+              + (f"（{bag_category}）" if bag_category else ""))
         if related is not None:
             print(f"      注意：与已登记「{related.name}」名称相近，"
                   f"如为同一物品请手工合并")
@@ -582,11 +605,14 @@ def _write_item_bag(entries):
 提出，逐格 hover 慢且易误读）。模板为 48x48 物品格截图，按用户要求保留
 数量角标与属性角标；人物装备默认不录入（提示框含【装备部位】等），
 --include-equip 可按需录入（用户 2026-12-02）。
-格式：(key, name, icon, note)；items.py 启动时合并进 ITEMS。
+格式：(key, name, icon, note[, category])；items.py 启动时合并进 ITEMS。
+'炼妖石' 类别按提示框描述行「…是用来炼妖的神奇物品」自动判定——类别型
+给与（「属性N的炼妖石」）靠它进入候选池，漏登记会漏读达标物品。
 """'''
     lines = [header, "", "BAG_ITEMS = ("]
-    for name, (key, icon, note) in entries:
-        lines.append(f"    ({key!r}, {name!r}, {icon!r}, {note!r}),")
+    for name, (key, icon, note, category) in entries:
+        tail = f", {category!r}" if category else ""
+        lines.append(f"    ({key!r}, {name!r}, {icon!r}, {note!r}{tail}),")
     lines.append(")")
     (REPO / "src" / "device" / "item_bag.py").write_text(
         "\n".join(lines) + "\n", encoding="utf-8")

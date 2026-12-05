@@ -278,6 +278,39 @@ def test_scan_category_frame_skips_registered_non_target_cells(monkeypatch):
     assert reads == [(271, 753)]
 
 
+def test_scan_category_frame_crops_item_bag_templates(monkeypatch):
+    """自动录入的整格模板（item_bag_*）按中心图标区裁剪匹配。
+
+    2026-12-05 实机：五溪散 48x48 整格模板（含数量/属性角标）不裁时在
+    当前格 <0.6 完全不命中，裁中心区 0.996——类别扫描必须与给与面板/
+    模板排除同口径，否则 +13 药草类炼妖石永远进不了悬停复核。
+    """
+    calls = []
+
+    def _match(bgr, icon, threshold=0.8, region=None, crop=None):
+        calls.append((icon, crop))
+        return [(0.996, 292, 587)] if icon == "item_bag_11a3039f.png" else []
+
+    monkeypatch.setattr(cc.game_map, "match_frame_all", _match)
+    monkeypatch.setattr(cc.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(cc.give_flow, "bag_cover_points", lambda *a, **k: [])
+    monkeypatch.setattr(cc.give_flow, "read_tooltip",
+                        lambda win, pt, kw, **k: ("五溪散", 13))
+    monkeypatch.setattr(cc.give_flow, "park_cursor", lambda win: None)
+    found, name = cc._scan_category_frame(
+        _Win(), object(), ["item_bag_11a3039f.png"],
+        {"item_bag_11a3039f.png": "五溪散"}, None, 13, 13, "[300环]",
+        "炼妖石")
+    assert (found, name) == (True, "五溪散")
+    # 预裁好的手写模板（宝宝装备等非整格条目）不再二次裁剪
+    found2, _ = cc._scan_category_frame(
+        _Win(), object(), ["item_zhuangzi.png"],
+        {"item_zhuangzi.png": "庄子"}, None, 1, 1, "[300环]", "宝宝装备")
+    assert found2 is False
+    assert calls == [("item_bag_11a3039f.png", cc.give_flow.BAG_CELL_CROP),
+                     ("item_zhuangzi.png", None)]
+
+
 def test_scan_category_slots_scans_all_storage_tabs(monkeypatch):
     """定位储物格按钮前先清提示框，并按可用储物格数扫描全部页签。
 
@@ -391,18 +424,19 @@ def test_bag_has_category_level_reads_tooltip_level(monkeypatch):
     assert cc.bag_has_category_level(_BagWin(), "不存在类别", 1, 2)[0] is None
 
 
-def test_bag_has_named_attr_scans_all_same_name_icons(monkeypatch):
-    """具名属性扫描（属性13的忆梦符）：同名两款图标都参与定位，属性复核。
+def test_bag_has_named_attr_scans_same_name_icon(monkeypatch):
+    """具名属性扫描（属性13的忆梦符）：同名条目图标参与定位，属性复核。
 
     普通款抗性行 +13 算已有，+9 不算；打造款名称「属性13的…」前缀
-    也算已有（用户 2026-11-28/30 口径）。
+    也算已有（用户 2026-11-28/30 口径）。忆梦符 +9/+13 两条同名同图
+    2026-12-05 已合并为一条（整格模板裁中心区后完全相同）。
     """
     _patch_bag_scan(monkeypatch)
     seen_icons = set()
 
     def _match(bgr, icon, threshold=0.8, region=None, **k):
         seen_icons.add(icon)
-        if icon in ("item_yimengfu.png", "item_yimengfu9.png"):
+        if icon == "item_yimengfu.png":
             return [(0.99, 600, 320)]
         return []
 
@@ -412,7 +446,7 @@ def test_bag_has_named_attr_scans_all_same_name_icons(monkeypatch):
         cc.give_flow, "read_tooltip",
         lambda win, pt, kw, **k: reads["r"])
     assert cc.bag_has_named_attr(_BagWin(), "忆梦符", 13, 13)[0] is True
-    assert {"item_yimengfu.png", "item_yimengfu9.png"} <= seen_icons
+    assert "item_yimengfu.png" in seen_icons
     reads["r"] = ("忆梦符", 9)
     assert cc.bag_has_named_attr(_BagWin(), "忆梦符", 13, 13)[0] is False
     reads["r"] = ("属性13的忆梦符", None)
