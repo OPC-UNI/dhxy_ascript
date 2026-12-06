@@ -261,3 +261,29 @@ def test_round_timer_fast_round_quiet_and_idempotent(monkeypatch):
     timer.finish()
     timer.finish()
     assert logs == []
+
+
+def test_round_timer_pause_excludes_long_flow(monkeypatch):
+    """pause/resume 之间的已知长流程（庭院打造）不计入单轮耗时。
+
+    2026-12-06 300环实机：pre_click_handler 内同步打造 92s，被旧看门狗
+    误报成「同步窗口调用阻塞，疑似游戏窗口无响应」。暂停可嵌套
+    （guard 层包住 craft_item 层），配平后恢复计时。
+    """
+    logs = []
+    monkeypatch.setattr(fw, "log",
+                        lambda msg, level="INFO": logs.append((msg, level)))
+    clock = _Clock()
+    monkeypatch.setattr(fw, "time", clock)
+    timer = fw._RoundTimer("300环")
+    timer.start()
+    clock.t += 1.0
+    timer.pause()
+    timer.pause()       # 嵌套：guard 层 + craft_item 层
+    clock.t += 90.0     # 打造等待
+    timer.resume()
+    clock.t += 1.0      # 外层仍暂停：仍不计入
+    timer.resume()
+    clock.t += 0.5
+    timer.finish()
+    assert logs == []   # 计得 1.5s（暂停段 91s 不计）

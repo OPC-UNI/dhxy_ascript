@@ -902,7 +902,7 @@ def clear_blocking_dialog(win, prefix="", max_clicks=3):
     img = win.capture(force_activate=False)
     if img is None or dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
         return False, False
-    log(f"{tag}检测到对话框（模板命中），点击屏幕中间关闭", "WARN")
+    log(f"{tag}检测到对话框（模板命中），点击屏幕中间关闭", "SYS")
     for _ in range(max_clicks):
         human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1])
         time.sleep(1.0)

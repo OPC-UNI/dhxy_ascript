@@ -93,6 +93,8 @@ def test_wait_npc_dialog_ignores_frames_below_threshold(monkeypatch):
 
     monkeypatch.setattr(sb.game_map, "bgr_frame", lambda _img: object())
     monkeypatch.setattr(sb.game_map, "best_match_np", _best)
+    # 立绘未命中时的标准对话框补查（本周已完成提示）不在本用例范围
+    monkeypatch.setattr(sb, "dialog_frame_score", lambda _f: 0.0)
     monkeypatch.setattr(sb.game_map, "ocr_region",
                         lambda _img, _region: (list(items), None))
     from src.core import app_utils
@@ -1215,6 +1217,14 @@ def test_visit_ring_signature_detects_target_change():
     assert "蟹将" in give
 
 
+def _give_sig_items(target_line, first="快去找到一个天书残卷一或二"):
+    return [
+        ("·急人所急[江湖历练任务]", (13, 231, 189, 252), 0.99),
+        (first, (23, 251, 209, 271), 0.99),
+        (target_line, (22, 265, 222, 290), 0.99),
+    ]
+
+
 def test_give_ring_signature_detects_target_change():
     """给与环同物品换 NPC：签名须检出（2026-12-05 实机「没有寻路」）。
 
@@ -1222,26 +1232,54 @@ def test_give_ring_signature_detects_target_change():
     目标（张小虎）。默认签名（标题+首行）只到物品名，两环完全相同 →
     follow 不点新链接，人物站定约 2.5 分钟（直到 OCR 抖动碰巧改签名）。
     签名按「环名|给与目标」后，2 字目标切换立即检出；同一目标的 1↔2 字
-    读法抖动仍按未变化过滤；目标名未读出退回默认签名（仍含物品名）。
+    读法抖动仍按未变化过滤。
     """
     from src.workflows.follow import _signatures_similar
 
-    def items(target_line):
-        return [
-            ("·急人所急[江湖历练任务]", (13, 231, 189, 252), 0.99),
-            ("快去找到一个天书残卷一或二", (23, 251, 209, 271), 0.99),
-            (target_line, (22, 265, 222, 290), 0.99),
-        ]
-
-    a = sb._track_sig_key(items("(3点雅誉)，并将其交给阎罗"), None)
-    b = sb._track_sig_key(items("(3点雅誉)，并将其交给张小"), None)
+    sb._reset_give_target_mem()
+    a = sb._track_sig_key(_give_sig_items("(3点雅誉)，并将其交给阎罗"), None)
+    b = sb._track_sig_key(_give_sig_items("(3点雅誉)，并将其交给张小"), None)
     assert a and b and a != b
     assert not _signatures_similar(a, b)      # 阎罗 → 张小：立即检出
     assert _signatures_similar(
-        b, sb._track_sig_key(items("(3点雅誉)，并将其交给张小虎"), None))
-    # 目标名未读出（行尾截断）：退回默认签名，仍含物品名
-    c = sb._track_sig_key(items("(3点雅誉)，并将其交给"), None)
-    assert "天书残卷" in c
+        b, sb._track_sig_key(
+            _give_sig_items("(3点雅誉)，并将其交给张小虎"), None))
+    # 目标名未读出（行尾截断）：沿用同环记忆目标（张小），不退回默认
+    # 签名——「环名|目标」↔默认签名相似度仅 ~0.29，同一任务会被当成
+    # 变化反复点链接/重查背包（2026-12-06 实机 18:34）。
+    c = sb._track_sig_key(_give_sig_items("(3点雅誉)，并将其交给"), None)
+    assert c == b
+    assert _signatures_similar(c, b)
+
+
+def test_give_ring_signature_memory_stops_read_flip():
+    """同一环目标名读/未读翻转不再触发签名变化（2026-12-06 实机 18:34）。
+
+    实机追踪文案「…并将其交给长」+ 下一行「寿老人」：OCR 有时把首字
+    并进子句行（目标「长」），有时子句在「交给」处截断（逐行解析为空）
+    → 旧逻辑退回默认签名（标题+首行），两形态相似度 ~0.29，follow 判
+    任务变化重按链接并重查背包（18:34:13/16/23/25 连查四次，第四次撞上
+    对话框悬停失效，误去庭院打造）。同环记忆：未读出沿用「长」，读法
+    升级（长→长寿老人）也保留首次读法；换物品（新环）才退回默认签名。
+    """
+    from src.workflows.follow import _signatures_similar
+
+    sb._reset_give_target_mem()
+
+    def sig(target_line, first="快去找到一个属性13的炼妖石(5"):
+        return sb._track_sig_key(_give_sig_items(target_line, first), None)
+
+    a = sig("点雅誉)，并将其交给长")
+    assert a == "急人所急长"
+    b = sig("点雅誉)，并将其交给")            # 目标行截断：沿用记忆
+    assert b == a
+    c = sig("点雅誉)，并将其交给长寿老人")     # 整名读出（前缀扩展）：保留首次读法
+    assert c == a
+    assert "江湖历练任务快去找到" not in b      # 不再退回默认签名
+    # 换物品（新环）且目标未读出：不沿用旧目标，默认签名含新物品名
+    d = sig("点雅誉)，并将其交给", first="快去找到一个千年寒铁")
+    assert "千年寒铁" in d
+    assert not _signatures_similar(a, d)
 
 
 def test_quiz_ring_signature_target_only():
@@ -1369,6 +1407,46 @@ def test_courtyard_craft_key_craftable_give():
     # 灵宝物品但没有给与目标（非给与环）不触发
     assert sb._courtyard_craft_key(_give_track_items(
         "去长安看看灵宝天威印", "这宝贝真不错"))[0] is None
+
+
+def test_give_item_similar_handles_tail_contamination():
+    """目标记忆的物品门控：截断/尾部拼接判同一件，不同物品判换环。"""
+    # 截断（少尾巴）
+    assert sb._give_item_similar("属性13的炼妖", "属性13的炼妖石")
+    # 尾部被子句/世界浮名拼接（两串不是完整前缀，共同前缀 ≥6 字）
+    assert sb._give_item_similar("属性13的炼妖石",
+                                 "属性13的炼妖并将其交给寿老人")
+    # 不同物品（差异落在「属性13的」之后）
+    assert not sb._give_item_similar("属性13的忆梦符", "属性13的炼妖石")
+    # 物品行未读出：无法判定，沿用记忆
+    assert sb._give_item_similar("", "属性13的炼妖石")
+
+
+def test_courtyard_craft_key_stable_target_with_memory():
+    """背包预检目标用同环记忆：世界浮名不再拼成目标、缓存键不抖动。
+
+    2026-12-06 实机 18:34：子句行截断时整段拼接兜底把世界浮名当目标
+    （「寿老人★闻炼妖」「梦境主宰有灰飞烟灭」），`_CRAFT_TASK_STATE`
+    单条缓存被逐帧变化的键冲掉 → 每次签名翻转都重扫背包。改为逐行
+    解析 + 同环记忆后：同环下一帧沿用「长」，键与上一帧一致（缓存
+    命中）；没有记忆的截断帧不把世界浮名当给与目标。
+    """
+    sb._reset_give_target_mem()
+    key, _item, target = sb._courtyard_craft_key(_give_track_items(
+        "快去找到一个属性13的炼妖石(5", "点雅誉），并将其交给长"))
+    assert target == "长"
+    assert key == (sb.norm_text("炼妖石"), 13, 13, sb.norm_text("长"))
+    # 同一环下一帧：子句截断 + 世界浮名行（x<PANEL_MAX_X 会被整段拼接吞掉）
+    items = _give_track_items(
+        "快去找到一个属性13的炼妖石(5", "点雅誉)，并将其交给")
+    items.append(("寿老人★闻炼妖", (180, 300, 320, 320), 0.9))
+    key2, _item2, target2 = sb._courtyard_craft_key(items)
+    assert target2 == "长"
+    assert key2 == key
+    # 无记忆时：世界浮名不得成为给与目标（旧整段拼接会拼成
+    # 「寿老人★闻炼妖」→ 误触发背包预检）
+    sb._reset_give_target_mem()
+    assert sb._courtyard_craft_key(items)[0] is None
 
 
 def test_courtyard_craft_guard_once_per_key(monkeypatch):
@@ -1898,6 +1976,74 @@ def test_claim_week_persisted_per_role_week():
     sb.mark_claimed_this_week(win, week="2026-W48")
     assert sb.claimed_this_week(win, week="2026-W48") is True
     assert sb.claimed_this_week(win, week="2026-W49") is False
+
+
+# ---- 本周已完成提示（用户 2026-12-06 实机：萧举人领取回复标准对话框）----
+
+def test_week_done_dialog_text_matching():
+    """「大侠本周已经完成江湖历练了，下周再来吧」norm 模糊匹配：
+    标点差异/漏字仍命中，正常领取选项不误命中。"""
+    assert sb.week_done_in_items(
+        [("大侠本周已经完成江湖历练了，下周再来吧",
+          (437, 382, 724, 400), 1.0)])
+    assert sb.week_done_in_items(
+        [("大侠本周已经完成江湖历练了下周再来", (0, 0, 10, 10), 0.9)])
+    assert not sb.week_done_in_items(
+        [("踏上周游之路，寻找百兽契约录失佚篇章",
+          (500, 430, 900, 450), 0.99)])
+
+
+def test_wait_npc_dialog_week_done_standard_dialog(monkeypatch):
+    """立绘未命中但标准对话框在场：提示文案命中即返回哨兵
+    （实机截图 dialog_frame 分 0.989）。"""
+    monkeypatch.setattr(sb, "time", _Clock())
+    monkeypatch.setattr(sb.game_map, "bgr_frame", lambda _img: object())
+    monkeypatch.setattr(sb.game_map, "best_match_np",
+                        lambda *a, **k: (0.2, (0, 0)))
+    monkeypatch.setattr(sb, "dialog_frame_score", lambda _f: 0.99)
+    monkeypatch.setattr(sb.game_map, "ocr_region",
+                        lambda _img, _region: (
+                            [("大侠本周已经完成江湖历练了，下周再来吧",
+                              (437, 382, 724, 400), 1.0)], None))
+    from src.core import app_utils
+    monkeypatch.setattr(app_utils, "raise_if_aborted", lambda: None)
+    assert sb._wait_npc_dialog(_Win(), timeout=10) == sb.WEEK_DONE_INFO
+
+
+def test_wait_tracked_detects_week_done_dialog(monkeypatch):
+    """领取选项已点、任务未出现：标准对话框提示本周已完成时立即返回，
+    不空等 20s 领取校验超时。"""
+    monkeypatch.setattr(sb, "time", _Clock())
+    monkeypatch.setattr(sb.task_tracker, "ocr_track",
+                        lambda _img: ([], None))
+    monkeypatch.setattr(sb.task_tracker, "has_task_in", lambda *a: False)
+    monkeypatch.setattr(sb, "dialog_frame_score", lambda _f: 0.99)
+    monkeypatch.setattr(sb.game_map, "ocr_region",
+                        lambda _img, _region: (
+                            [("大侠本周已经完成江湖历练了，下周再来吧",
+                              (437, 382, 724, 400), 1.0)], None))
+    from src.core import app_utils
+    monkeypatch.setattr(app_utils, "raise_if_aborted", lambda: None)
+    ok, info = sb._wait_tracked(_Win(), timeout=20)
+    assert ok is False and info == sb.WEEK_DONE_INFO
+
+
+def test_run_loop_week_done_dialog_marks_week_and_ends(monkeypatch):
+    """领取时游戏提示本周已完成：补记周记录、结束本次 300环
+    （不进 fail_streak 重试空领，不进入跟踪）。"""
+    follow_calls, claim_calls = [], []
+    _prep_run_loop(monkeypatch,
+                   ("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成"),
+                   follow_calls, claim_calls)
+    monkeypatch.setattr(sb, "_claim_or_continue",
+                        lambda w, st, p=sb.TAG: (False, sb.WEEK_DONE_INFO))
+    marked = []
+    monkeypatch.setattr(sb, "mark_claimed_this_week",
+                        lambda w, week=None: marked.append(week))
+    ret = sb.run_loop(object())
+    assert ret == sb.WEEK_DONE_INFO
+    assert marked == [None]
+    assert follow_calls == [] and claim_calls == []
 
 
 # ---- 环数刷新止损（用户 2026-11-28：寻路不刷新 + 战斗中立即放弃） ----

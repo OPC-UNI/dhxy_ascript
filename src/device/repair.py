@@ -4,8 +4,10 @@
 - 修罗/五倍/种族比武各自独立开关 + 间隔（场战斗），默认开、30 场；
 - 每轮领取任务成功后判断「今日累计战斗场次 ≥ 间隔」→ 前往洛阳城修理；
 - 修理行程：世界地图 → 洛阳城 → 洛阳小地图点击 NPC 坐标 → 等待到达
-  （位置 ±容差 / NPC 模板可见 / 已见洛阳城后位置缺失均算到达，超时 90s，
-  途中进战斗等待并顺延截止）→ 识别修理 NPC 模板 → 点击 → 战斗线程在
+  （位置 ±容差 / 已见洛阳城后位置连续缺失且名牌可见均算到达，超时 90s，
+  途中进战斗等待并顺延截止；2026-12-06 收紧：不再以「名牌模板可见」
+  单独判到达——洛阳城修理名牌远处照样渲染，走位途中即命中，点击会
+  落空取消寻路）→ 识别修理 NPC 模板 → 点击 → 战斗线程在
   预期窗口内点对话框选项（见 battle._handle_repair_dialog，文案→选项
   映射见 REPAIR_DIALOGS）；
 - 单号：点完选项等 3s 后重新点任务追踪寻路（由调用方紧接着调用
@@ -239,13 +241,21 @@ def _near_repair_spot(pos):
 def _wait_arrive(win, prefix):
     """等待跨图寻路到达修理点。
 
-    到达判据（同巫医经验）：位置 ±容差 / NPC 模板可见 / 已读到洛阳城后
-    位置变为缺失（实测站在 NPC 旁位置显示会消失）。位置缺失只在「此前
-    已确认为洛阳城」时当作到达——跨图途中地图切换也会短暂读不到位置，
-    不能直接当到达。途中进战斗：等待战斗结束并顺延截止时间（不按失败）。
+    到达判据（2026-12-06 收紧，实机教训）：
+    - 位置在修理点 ±REPAIR_NEAR_TOLERANCE 内；或
+    - 名牌模板可见 **且** 位置显示连续 2 轮缺失（此前已读到洛阳城）——
+      走到 NPC 旁位置显示会消失（巫医同款现象）。
+    不再单独以「名牌模板可见」判到达：洛阳城修理名牌在远处照样渲染，
+    走位途中即命中（2026-12-04~06 日志：5 次失败全部是 28~30s 提前
+    「到达」后点击，人物仍在走路——点击落空取消寻路或距离过远，12s
+    等不到对话框）；名望领取同款教训「远处 NPC 模板可见但点击不生效」。
+    世界点击前必须人已站到点（站位安全规则）。位置缺失只在「此前已
+    确认为洛阳城」且名牌可见时计数——跨图途中地图切换也会短暂读不到
+    位置，不能直接当到达。途中进战斗：等待战斗结束并顺延截止时间。
     """
     deadline = time.time() + REPAIR_ARRIVE_TIMEOUT
     seen_luoyang = False
+    unread_polls = 0  # 名牌可见轮中连续「位置读不到」次数（驻足判定）
     while time.time() < deadline:
         if tab_group.pass_active:
             # 组号 pass 进行中：屏幕可能是队员 Tab，不识别/不点击；
@@ -263,17 +273,31 @@ def _wait_arrive(win, prefix):
             time.sleep(2.0)
             deadline += time.time() - t0  # 战斗是外部等待，不计入到达超时
             continue
-        frame = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
-        if game_map.match_frame_np(frame, REPAIR_NPC_ICON,
-                                   threshold=REPAIR_NPC_THRESHOLD) is not None:
-            return True, ""
         pos = game_map.read_map_position(win, img=img)
         if _near_repair_spot(pos):
+            log(f"[{prefix}][修理] 已到达修理点"
+                f"（位置 {pos[0].strip()} {pos[1]},{pos[2]}）", "INFO")
             return True, ""
-        if pos is not None and pos[0].strip() == LUOYANG:
-            seen_luoyang = True
-        elif pos is None and seen_luoyang:
-            return True, ""  # 站在 NPC 旁位置显示缺失（巫医同款到达兜底）
+        if pos is not None:
+            unread_polls = 0
+            if pos[0].strip() == LUOYANG:
+                seen_luoyang = True
+            # 位置可读（人物还在走）：名牌可见也不判到达，继续走
+            time.sleep(2.0)
+            continue
+        # 位置缺失：仅「已见洛阳城 + 名牌可见」连续 2 轮按站到 NPC 旁处理
+        frame = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+        npc_seen = game_map.match_frame_np(
+            frame, REPAIR_NPC_ICON,
+            threshold=REPAIR_NPC_THRESHOLD) is not None
+        if npc_seen and seen_luoyang:
+            unread_polls += 1
+        elif not npc_seen:
+            unread_polls = 0
+        if npc_seen and seen_luoyang and unread_polls >= 2:
+            log(f"[{prefix}][修理] 已到达修理点（名牌可见+位置显示连续消失）",
+                "INFO")
+            return True, ""
         time.sleep(2.0)
     return False, f"走到洛阳城修理坐标附近超时（{REPAIR_ARRIVE_TIMEOUT}s，本次取消）"
 
@@ -307,7 +331,7 @@ def _find_repair_npc(win, prefix):
             dialog_common._click_screen_center(win, times=1, prefix=f"[{prefix}][修理] ")
             dismissed = True
             deadline += 2.0
-            log(f"[{prefix}][修理] 修理 NPC 被对话框遮挡，已点屏幕中间关闭", "WARN")
+            log(f"[{prefix}][修理] 修理 NPC 被对话框遮挡，已点屏幕中间关闭", "SYS")
         time.sleep(0.5)
     if pt is None:
         return None, f"到达后 {REPAIR_NPC_TIMEOUT}s 内未识别到修理 NPC（本次取消）"

@@ -24,7 +24,11 @@
    按周一到周日切分，领取周记录按角色持久化（state.json）；暂停后
    继续每周最多 15 次，直接读任务栏详情「本周免费暂停次数 X/15」，
    达到上限即结束本次 300环，下周自然重置。本周已领取且链已跑完时
-   不再去萧举人空领，直接结束任务。
+   不再去萧举人空领，直接结束任务。领取时以游戏回复为准（2026-12-06
+   用户实机截图）：萧举人回复标准对话框「大侠本周已经完成江湖历练了，
+   下周再来吧」= 本周已完成——本地周记录可能缺失（旧版本完成/状态
+   重置），命中即补记周记录并结束本次 300环；检测点覆盖领取等待
+   （立绘未命中时按标准对话框模板限频补查）、选项等待与领取校验。
 
 2026-11-26 实机探针（洛阳 434,135 到达帧）：
 - 萧举人对话框没有标准对话框边框（dialog_frame 模板 0.59 不命中），
@@ -63,6 +67,7 @@
   周围 4 格顺时针转一位，反向 BFS 全局策略表求最短点击序列；面板
   关闭即完成（实机推进下一环「安抚灵兽」）。
 """
+import difflib
 import re
 import time
 from datetime import datetime
@@ -89,6 +94,7 @@ from ..device.battle import is_in_battle, is_in_battle_frame
 from ..device.dialog_common import (_click_green_option_once,
                                     _dialog_text_present,
                                     _fuzzy_contains,
+                                    _norm_dialog_present,
                                     click_green_option_safe,
                                     DIALOG_FRAME_THRESHOLD,
                                     dialog_frame_score,
@@ -106,7 +112,8 @@ from ..workflows import claim_flow
 from ..workflows import courtyard_craft
 from ..workflows import give_flow
 from ..workflows import item_use
-from ..workflows.follow import DEFAULT_KNOWN_GREEN_OPTIONS, follow_task
+from ..workflows.follow import (DEFAULT_KNOWN_GREEN_OPTIONS, follow_task,
+                                pause_round_timer, resume_round_timer)
 
 MODE_NAME = "300环"
 TAG = "[300环] "
@@ -136,6 +143,21 @@ CLAIM_OPTION_TEXT = "踏上周游之路，寻找百兽契约录失佚篇章"
 CONTINUE_OPTION_TEXT = "吃饱喝足，我要继续周游江湖，修复灵缘！"
 CLAIM_OPTION_NEEDLES = (norm_text(CLAIM_OPTION_TEXT),)
 CONTINUE_OPTION_NEEDLES = (norm_text(CONTINUE_OPTION_TEXT),)
+
+# 本周已完成提示（用户 2026-12-06 实机截图）：本周这条 300环链已跑完，
+# 游戏不再发放任务——领取时萧举人回复标准对话框「大侠本周已经完成江湖
+# 历练了，下周再来吧」（无选项）。本地领取周记录可能缺失（旧版本完成/
+# state 重置/他处完成），不能只靠 weekly_limit_reason 拦截；以游戏回复
+# 为准：命中即补记本周并结束本次 300环，下周自然重置。
+# 实机截图验证（2026-12-06）：dialog_frame 模板分 0.989（阈值 0.79），
+# 提示文案区域 OCR 1.000 @ (437,382,724,400)（DIALOG_REGION 内）。
+WEEK_DONE_DIALOG_TEXT = "大侠本周已经完成江湖历练了，下周再来吧"
+WEEK_DONE_INFO = ("本周300环已完成（游戏提示「大侠本周已经完成江湖历练了，"
+                  "下周再来吧」），下周再来")
+# 无立绘时按标准对话框模板补查本周提示的间隔（秒）：提示对话框是标准
+# 对话框、可能挡住立绘；限制 OCR 频率——寻路期间若有其它标准对话框残留，
+# 每 0.8s 轮询都付对话区 OCR 不值得（提示本身不会中途消失）。
+WEEK_DONE_CHECK_INTERVAL = 2.0
 
 # 萧举人立绘脸部模板（60x70；2026-11-26 实机到达帧采集，开 1.00 /
 # 关与其它场景 ≤0.571，取 0.8 分离）。对话框无标准边框，用立绘判定
@@ -715,13 +737,33 @@ def _walk_to_xiao(win, prefix=TAG):
     return True, f"已点击{CLAIM_MAP}萧举人 {CLAIM_NPC_POS}"
 
 
+def week_done_in_items(items):
+    """对话区 OCR 行是否出现「本周已经完成江湖历练」提示。
+
+    整句 norm_text（去标点）后模糊匹配（OCR 偶有漏字）；萧举人正常
+    领取/续跑选项文案不含该句，不会误命中。
+    """
+    return _norm_dialog_present(items, WEEK_DONE_DIALOG_TEXT)
+
+
+def _log_week_done(prefix=TAG):
+    """本周已完成提示的统一日志（各检测点共用）。"""
+    log(f"{prefix}检测到「{WEEK_DONE_DIALOG_TEXT}」："
+        f"本周300环已完成，不再领取", "SYS")
+
+
 def _wait_npc_dialog(win, prefix=TAG, timeout=DIALOG_WAIT_TIMEOUT):
     """等待萧举人对话框自动弹出：立绘模板命中后 OCR 对话区。
 
-    返回 (items, img_np) 或 None。对话框无标准边框（见模块注释），
-    立绘模板是稳定在场信号；OCR 只在立绘命中后执行（行走期零 OCR）。
+    返回 (items, img_np)；命中本周已完成提示返回 WEEK_DONE_INFO；
+    超时返回 None。对话框无标准边框（见模块注释），立绘模板是稳定
+    在场信号；OCR 只在立绘命中后执行（行走期零 OCR）。立绘未命中但
+    标准对话框模板命中时按 WEEK_DONE_CHECK_INTERVAL 限频 OCR 补查——
+    本周提示是无选项标准对话框（实机模板分 0.989），立绘可能被其
+    遮挡；正常寻路期无标准对话框，不付 OCR 成本。
     """
     deadline = time.time() + timeout
+    last_std_check = 0.0
     while time.time() < deadline:
         app_utils.raise_if_aborted()
         img = win.capture(force_activate=False)
@@ -731,9 +773,22 @@ def _wait_npc_dialog(win, prefix=TAG, timeout=DIALOG_WAIT_TIMEOUT):
         bgr = game_map.bgr_frame(img)
         score, _pt = game_map.best_match_np(
             bgr, NPC_FACE_ICON, region=NPC_FACE_REGION)
-        if score >= NPC_FACE_THRESHOLD:
-            items, img_np = game_map.ocr_region(
-                img, task_tracker.DIALOG_REGION)
+        face = score >= NPC_FACE_THRESHOLD
+        if not face:
+            now = time.time()
+            if now - last_std_check < WEEK_DONE_CHECK_INTERVAL:
+                time.sleep(DIALOG_POLL_INTERVAL)
+                continue
+            last_std_check = now
+            if dialog_frame_score(bgr) < DIALOG_FRAME_THRESHOLD:
+                time.sleep(DIALOG_POLL_INTERVAL)
+                continue
+        items, img_np = game_map.ocr_region(
+            img, task_tracker.DIALOG_REGION)
+        if week_done_in_items(items):
+            _log_week_done(prefix)
+            return WEEK_DONE_INFO
+        if face:
             log(f"{prefix}萧举人对话框已出现（立绘匹配 {score:.2f}）", "SYS")
             return items, img_np
         time.sleep(DIALOG_POLL_INTERVAL)
@@ -742,7 +797,10 @@ def _wait_npc_dialog(win, prefix=TAG, timeout=DIALOG_WAIT_TIMEOUT):
 
 def _wait_option_clickable(win, needles, prefix=TAG,
                            timeout=CLAIM_CLICK_TIMEOUT):
-    """短轮询：对话框内目标绿色选项可点击（OCR 命中）即返回帧。"""
+    """短轮询：对话框内目标绿色选项可点击（OCR 命中）即返回帧。
+
+    命中本周已完成提示返回 WEEK_DONE_INFO（见 week_done_in_items）。
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
         app_utils.raise_if_aborted()
@@ -751,6 +809,9 @@ def _wait_option_clickable(win, needles, prefix=TAG,
             time.sleep(CLAIM_CLICK_POLL)
             continue
         items, img_np = game_map.ocr_region(img, task_tracker.DIALOG_REGION)
+        if week_done_in_items(items):
+            _log_week_done(prefix)
+            return WEEK_DONE_INFO
         if claim_flow.find_claim_option(items, img_np, needles) is not None:
             return items, img_np
         time.sleep(CLAIM_CLICK_POLL)
@@ -758,13 +819,21 @@ def _wait_option_clickable(win, needles, prefix=TAG,
 
 
 def _click_dialog_option(win, needles, cache_key, prefix=TAG):
-    """等待并点击对话框目标选项；成功后关闭地图。返回 (ok, 描述)。"""
+    """等待并点击对话框目标选项；成功后关闭地图。返回 (ok, 描述)。
+
+    游戏回复本周已完成提示时返回 (False, WEEK_DONE_INFO)——本周不再
+    领取/续跑，由调用方补记周记录并结束本次 300环。
+    """
     frame = _wait_npc_dialog(win, prefix)
+    if frame == WEEK_DONE_INFO:
+        return False, WEEK_DONE_INFO
     if frame is None:
         return False, f"{DIALOG_WAIT_TIMEOUT:.0f}s 内未出现萧举人对话框"
     items, img_np = frame
     if claim_flow.find_claim_option(items, img_np, needles) is None:
         frame = _wait_option_clickable(win, needles, prefix)
+        if frame == WEEK_DONE_INFO:
+            return False, WEEK_DONE_INFO
         if frame is None:
             return False, "萧举人对话中未找到目标选项"
         items, img_np = frame
@@ -781,12 +850,26 @@ def _click_dialog_option(win, needles, cache_key, prefix=TAG):
 
 
 def _wait_tracked(win, prefix=TAG, timeout=TRACK_VERIFY_TIMEOUT):
-    """等待 300环任务出现在任务追踪面板。返回 (ok, 描述)。"""
+    """等待 300环任务出现在任务追踪面板。返回 (ok, 描述)。
+
+    每轮只截一帧：追踪面板与对话框区共用。领取选项已点但游戏回复
+    本周已完成提示（标准对话框，本地周记录可能缺失）时，返回
+    (False, WEEK_DONE_INFO)，不空等满超时。
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
         app_utils.raise_if_aborted()
-        if task_tracker.has_task(win, TASK_TITLE):
-            return True, "任务已进入追踪面板"
+        img = win.capture(force_activate=False)
+        if img is not None:
+            items, img_np = task_tracker.ocr_track(img)
+            if task_tracker.has_task_in(items, img_np, TASK_TITLE):
+                return True, "任务已进入追踪面板"
+            if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+                ditems, _ = game_map.ocr_region(
+                    img, task_tracker.DIALOG_REGION)
+                if week_done_in_items(ditems):
+                    _log_week_done(prefix)
+                    return False, WEEK_DONE_INFO
         time.sleep(TRACK_VERIFY_POLL)
     return False, f"{timeout:.0f}s 内任务未出现在追踪面板"
 
@@ -801,6 +884,80 @@ QUIZ_TRACK_MARKER = "正到处找"
 # 标题+首行签名相似度 0.818 被当 OCR 抖动过滤，任务推进后不点新链接，
 # 人物站定不动（2026-12-04 21:38 实机：灵兽大仙腿空等 ~2 分钟）。
 LINGXIN_TRACK_MARKER = "收藏了神秘宝贝"
+
+# ---- 给与目标「同环记忆」（2026-12-06 实机 18:34 签名翻转教训）----
+# 追踪面板半透明渲染 + 行走背景/对话框压暗时，「…并将其交给长」/下一行
+# 「寿老人」的 OCR 拆行/合行逐帧变化：逐行解析有时拿到目标首字（长），
+# 有时子句在「交给」处截断、名字整段落到下一行 → 解析为空。旧逻辑在
+# 解析为空时退回默认签名（标题+首行），与「环名|目标」相似度仅 ~0.29，
+# follow 误判任务变化重按链接；每次点链接前都跑背包预检，18:34:13/16/
+# 23/25 连查四次，第四次恰逢 NPC 对话框弹出、悬停读不到物品名，被当成
+# 「背包没有」误去庭院打造。
+# 现改为同环记忆：目标读出时记录（物品文案, 目标）；未读出时物品文案
+# 相近就沿用记忆目标，只有物品文案明显不同（新环）才退回默认签名。
+# 目标读法长短翻转（长↔长寿老人）按同一目标处理（保留首次读法）。
+# 每轮 _follow_300huan 起点清空（_reset_give_target_mem），防跨轮污染。
+_GIVE_TARGET_MEM = {"item": "", "target": ""}
+_GIVE_ITEM_SIMILAR_RATIO = 0.8   # 物品文案相似阈值（同 follow 签名口径）
+_GIVE_ITEM_PREFIX_MIN = 6        # 共同前缀字符数（截断/尾部拼接仍判同一件）
+
+
+def _reset_give_target_mem():
+    """清空给与目标记忆（每轮 follow 起点调用，防跨轮/跨链污染）。"""
+    _GIVE_TARGET_MEM.update(item="", target="")
+
+
+def _give_item_similar(a, b):
+    """物品文案是否同一件（目标记忆门控）：前缀关系或相似度 ≥0.8。
+
+    截断/换行时物品名只是少尾巴（「属性13的炼妖」/「属性13的炼妖石」），
+    或尾部被世界浮名拼接（「属性13的炼妖寿老人…」）——前缀关系都放过；
+    尾部拼接导致两串不是完整前缀关系时，共同前缀 ≥6 字同样判同一件
+    （不同物品的前缀差异落在「属性13的」之后，共同前缀只有 5 字）。
+    不同物品（忆梦符 vs 炼妖石）相似度低，判为换环，不沿用上一环目标。
+    一方为空（物品行未读出）按无法判定处理（沿用记忆）。
+    """
+    a = norm_text(a or "")
+    b = norm_text(b or "")
+    if not a or not b:
+        return True
+    if a.startswith(b) or b.startswith(a):
+        return True
+    if min(len(a), len(b)) >= _GIVE_ITEM_PREFIX_MIN \
+            and a[:_GIVE_ITEM_PREFIX_MIN] == b[:_GIVE_ITEM_PREFIX_MIN]:
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() \
+        >= _GIVE_ITEM_SIMILAR_RATIO
+
+
+def _give_target_related(a, b):
+    """两个目标读法是否同一目标（一方是另一方前缀：长/长寿老人）。"""
+    return bool(a) and bool(b) and (a.startswith(b) or b.startswith(a))
+
+
+def _stable_give_target(items, text):
+    """给与目标稳定读取（同环记忆，见 _GIVE_TARGET_MEM 说明）。
+
+    目标读出：与记忆目标前缀兼容且物品文案相近 → 同一目标的部分读法，
+    保留记忆值（长↔长寿老人不翻转）；否则更新记忆（换目标/换环）。
+    目标未读出：物品文案相近或本帧物品缺失 → 用记忆目标；物品文案
+    明显不同（新环）→ 清空记忆目标，返回空串（调用方退回默认签名，
+    让 follow 照常点新链接）。
+    """
+    target = parse_give_target_from_items(items)
+    item = parse_required_item(text)
+    mem = _GIVE_TARGET_MEM
+    if target:
+        if mem["target"] and _give_item_similar(item, mem["item"]) \
+                and _give_target_related(target, mem["target"]):
+            return mem["target"]
+        mem.update(item=item, target=target)
+        return target
+    if mem["target"] and _give_item_similar(item, mem["item"]):
+        return mem["target"]
+    if item and not _give_item_similar(item, mem["item"]):
+        mem.update(item=item, target="")
+    return ""
 
 
 def _track_sig_key(items, img_np):
@@ -867,8 +1024,17 @@ def _track_sig_key(items, img_np):
     # 人物站定约 2.5 分钟，直到 OCR 抖动碰巧改了签名才恢复寻路）。按
     # 「环名|给与目标」作签名（同见多识广/千古一题/灵心巧手只取可变目标
     # 名）：2 字目标切换相似度 0.667 立即检出，目标名单字抖动（1~2 字
-    # 读法翻转）相似度 ≥0.833 仍按未变化过滤；目标名未读出退回默认签名
-    # （不阻断原本可靠的链接点击，宁可多一次点击）。
+    # 读法翻转）相似度 ≥0.833 仍按未变化过滤。
+    # 目标名读法逐帧翻转（首字/整名/未读出）由同环记忆稳定：未读出时
+    # 沿用本环上次目标、不退回默认签名（「环名|目标」与默认签名相似度
+    # 仅 ~0.29，会把同一任务当成变化反复点链接/重查背包，见
+    # _GIVE_TARGET_MEM 说明）。
+    text = task["text"]
+    if "急人所急" in ring or _give_ring_text(text):
+        target = _stable_give_target(items, text)
+        if target and ring:
+            return norm_text(f"{ring}|{target}")
+        return task_tracker.task_signature(task)
     target = parse_give_target_from_items(items)
     if target and ring:
         return norm_text(f"{ring}|{target}")
@@ -1146,6 +1312,16 @@ def run_loop(win, cycle_interval=3.0):
                     return block
                 ok, info = _claim_or_continue(win, claim_state)
                 if not ok:
+                    if info == WEEK_DONE_INFO:
+                        # 游戏明确回复本周已完成（2026-12-06 用户实机）：
+                        # 本地领取周记录可能缺失（旧版本完成/状态重置），
+                        # 以游戏为准补记本周并结束本次 300环——不重试
+                        # 空领，下周自然重置。
+                        mark_claimed_this_week(win)
+                        _RING_STATE["active"] = False
+                        battle_lib.clear_battle_plan()
+                        log(f"{TAG}{info}", "SYS")
+                        return info
                     fail_streak += 1
                     if fail_streak >= 3:
                         log(f"{TAG}领取/续跑连续失败 {fail_streak} 次：{info}",
@@ -1187,6 +1363,7 @@ def run_loop(win, cycle_interval=3.0):
         battle_lib.clear_battle_plan()
         _capture_reset()
         _reset_dialog_gate()
+        _reset_give_target_mem()  # 给与目标记忆不跨 follow 轮次
         ok, info = follow_task(
             win, TASK_TITLE,
             timeout=TRACK_WAIT_TIMEOUT if waiting_tracker else FOLLOW_TIMEOUT,
@@ -1696,9 +1873,11 @@ def _courtyard_craft_key(items):
     """追踪文本 → (任务键, 原始物品名, 给与目标)；非可打造给与返回 None。"""
     text = _task_text_from_items(items)
     item = parse_required_item(text)
-    # 逐行解析优先（防世界浮名混入）；末行截断时用整段解析兜底——触发
-    # 判定只需要确认「是给与环」，真正给与仍走逐行解析/NPC 面板核对。
-    target = parse_give_target_from_items(items) or parse_give_target(text)
+    # 逐行解析 + 同环记忆（见 _GIVE_TARGET_MEM）：整段拼接解析会把子句
+    # 行截断后混进的世界浮名拼成目标（实机「寿老人★闻炼妖」「梦境主宰
+    # 有灰飞烟灭」），缓存键逐帧变化导致重复背包扫描；目标未读出时沿用
+    # 本环记忆目标，真正给与仍走逐行解析/NPC 面板核对。
+    target = _stable_give_target(items, text)
     if not target:
         return None, "", ""
     if _is_courtyard_craftable(item, text):
@@ -1718,6 +1897,20 @@ def _courtyard_craft_key(items):
 
 
 def _courtyard_craft_guard(win, items, img_np):
+    """follow.pre_click_handler 入口：预检+打造全程暂停单轮耗时计时。
+
+    预检+打造是已知合法长流程（实机 90s+：背包预检、跑庭院、等打造
+    进度标志）；2026-12-06 用户规则：打造不计入单轮耗时，避免被
+    「单轮耗时」看门狗误报成同步窗口调用阻塞/窗口无响应。
+    """
+    pause_round_timer()
+    try:
+        return _courtyard_craft_guard_impl(win, items, img_np)
+    finally:
+        resume_round_timer()
+
+
+def _courtyard_craft_guard_impl(win, items, img_np):
     """follow.pre_click_handler：可打造给与环先查背包，缺物再去庭院打造。
 
     非可打造给与环直接复位状态返回（零开销）；同一任务键处理成功后不再
@@ -3768,6 +3961,9 @@ def verify_claim_flow(win):
     if not ok:
         return False, info
     frame = _wait_npc_dialog(win, TAG)
+    if frame == WEEK_DONE_INFO:
+        # 本周已完成提示（标准对话框、无选项）：识别本身正常
+        return True, WEEK_DONE_INFO
     if frame is None:
         return False, "未出现萧举人对话框"
     items, _img_np = frame

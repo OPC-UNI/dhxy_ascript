@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from src.workflows import courtyard_craft as cc
+from src.workflows import follow as fw
 
 
 class _Win:
@@ -81,6 +82,40 @@ def test_craft_item_no_panel_fails_and_closes_panel(monkeypatch):
     ok, info = cc.craft_item(_Win(), "灵宝天威印")
     assert not ok and "未出现打造面板" in info
     assert closed == [1]
+
+
+def test_craft_item_pauses_follow_round_timer(monkeypatch):
+    """打造全程暂停 follow 单轮耗时看门狗（2026-12-06 用户规则）。
+
+    300环 pre_click_handler 在「点击前判定」阶段同步跑完整打造（实机
+    92s），旧实现被误报成「同步窗口调用阻塞，疑似游戏窗口无响应」。
+    """
+    class _Clock:
+        t = 1000.0
+
+        @classmethod
+        def perf_counter(cls):
+            return cls.t
+
+    logs = []
+    monkeypatch.setattr(fw, "log",
+                        lambda msg, level="INFO": logs.append((msg, level)))
+    monkeypatch.setattr(fw, "time", _Clock)
+    timer = fw._RoundTimer("300环")
+    timer.start()
+    monkeypatch.setattr(fw._ROUND_TIMER_LOCAL, "timer", timer, raising=False)
+    _patch_courtyard_entry(monkeypatch)
+
+    def _wait_panel(win):
+        _Clock.t += 92.0        # 跑图 + 等打造进度标志
+        return ("already", None)
+
+    monkeypatch.setattr(cc, "_wait_panel_or_done", _wait_panel)
+    ok, _info = cc.craft_item(_Win(), "灵宝天威印")
+    assert ok
+    _Clock.t += 0.5
+    timer.finish()
+    assert logs == []           # 打造 92s 不计入单轮耗时
 
 
 def test_match_icon_band_then_limited_full_fallback(monkeypatch):

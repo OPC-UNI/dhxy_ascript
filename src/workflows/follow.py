@@ -16,6 +16,7 @@ DEFAULT_KNOWN_GREEN_OPTIONS）是从玄枢轶闻迁移的共享默认值：为�
 步改为各任务自传（见 docs/conventions.md P1）。
 """
 import difflib
+import threading
 import time
 
 import numpy as np
@@ -124,6 +125,8 @@ CONFIRM_POLL_INTERVAL = 0.2         # 变化确认轮询间隔（秒）；OCR �
 # 短暂不处理消息时会停住任务线程（五环实测 87s，屏幕可读可点、非识别
 # 逻辑等待），此告警让下次一眼定位卡在哪一步。阶段计时只覆盖点击前的
 # 判定段，不含后续等待任务变化的分钟级等待；持续卡顿时按间隔限频。
+# 已知合法长流程（庭院打造 60~90s 等进度标志）经 pause_round_timer /
+# resume_round_timer 暂停计时，不计入单轮耗时（2026-12-06 用户规则）。
 SLOW_ROUND_SECONDS = 5.0            # 单轮耗时告警阈值（秒）
 SLOW_ROUND_LOG_INTERVAL = 10.0      # 告警限频（秒）
 # 寻路停滞看门狗（2026-11-13 玄枢轶闻实测，仅点徐卿卿这一腿开启）：
@@ -670,6 +673,10 @@ class _RoundTimer:
     耗时降序取前 3，忽略 <0.1s 的碎片），并按 SLOW_ROUND_LOG_INTERVAL
     限频——持续卡顿时不刷屏，但每次卡顿的首条告警必到。
 
+    pause()/resume()（可嵌套，供 pause_round_timer 使用）：已知合法
+    长流程（庭院打造等）期间停止累计，不计入单轮耗时——否则 60~90s
+    的打造会被误报成「同步窗口调用阻塞，疑似游戏窗口无响应」。
+
     计时用 perf_counter（墙钟跳变不影响），每轮只有几次 lap，热路径
     开销可忽略。根因背景：游戏窗口线程短暂不处理消息时，截屏
     （PrintWindow）与静默点击（SendMessageTimeout 投递）都是同步等待，
@@ -683,10 +690,14 @@ class _RoundTimer:
         self._last = 0.0
         self._parts = []
         self._last_warn = 0.0
+        self._paused_at = None
+        self._pause_depth = 0
 
     def start(self):
         self._t0 = self._last = time.perf_counter()
         self._parts = []
+        self._paused_at = None
+        self._pause_depth = 0
 
     def lap(self, label):
         """记录距上一 lap 的耗时并标注阶段名。未在计时时忽略。"""
@@ -696,14 +707,39 @@ class _RoundTimer:
         self._parts.append((label, now - self._last))
         self._last = now
 
+    def pause(self):
+        """暂停累计（可嵌套；与 resume 配平后继续计时）。"""
+        if self._t0 is None:
+            return
+        if self._paused_at is None:
+            self._paused_at = time.perf_counter()
+        self._pause_depth += 1
+
+    def resume(self):
+        """恢复累计；暂停段不计入总耗时与各阶段。未暂停时为空操作。"""
+        if self._pause_depth <= 0:
+            return
+        self._pause_depth -= 1
+        if self._pause_depth or self._paused_at is None:
+            return
+        paused = time.perf_counter() - self._paused_at
+        self._t0 += paused
+        self._last += paused
+        self._paused_at = None
+
     def finish(self):
         """结束本轮计时；超阈值且未被限频时记 WARN。幂等。"""
         if self._t0 is None:
             return
-        now = time.perf_counter()
+        # 暂停中结束（长流程正常会用 finally resume，这里兜底）：总耗时
+        # 截至暂停点，暂停段不计入
+        now = (self._paused_at if self._paused_at is not None
+               else time.perf_counter())
         total = now - self._t0
         parts = self._parts + [("其余", now - self._last)]
         self._t0 = None
+        self._paused_at = None
+        self._pause_depth = 0
         self._parts = []
         if total < self._limit \
                 or now - self._last_warn < SLOW_ROUND_LOG_INTERVAL:
@@ -720,6 +756,33 @@ class _RoundTimer:
                 if sync_long else "非同步窗口调用阶段耗时偏长（如多页剧情推进）")
         log(f"[{self._prefix}] 单轮耗时 {total:.1f}s"
             f"（{detail or '阶段未细分'}）——{hint}", "WARN")
+
+
+# 当前线程 follow 外循环看门狗（多窗口并行时各任务线程独立）。
+_ROUND_TIMER_LOCAL = threading.local()
+
+
+def pause_round_timer():
+    """暂停本线程 follow 外循环的单轮耗时累计（已知合法长流程用）。
+
+    庭院打造等长流程在 follow 回调内同步执行（pre_click_handler 的
+    「点击前判定」阶段、给与面板对话处理等），耗时 60~90s，会被单轮
+    耗时看门狗误报成「同步窗口调用阻塞，疑似游戏窗口无响应」。长流程
+    用 try/finally 包住 pause_round_timer() / resume_round_timer()，
+    可嵌套，配平后恢复计时（2026-12-06 用户规则：打造不计入单轮耗时）。
+    不在 follow_task 调用栈的线程内为空操作。
+    """
+    timer = getattr(_ROUND_TIMER_LOCAL, "timer", None)
+    if timer is not None:
+        timer.pause()
+
+
+def resume_round_timer():
+    """恢复 pause_round_timer 暂停的计时；未暂停时为空操作。"""
+    timer = getattr(_ROUND_TIMER_LOCAL, "timer", None)
+    if timer is not None:
+        timer.resume()
+
 
 def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 extra_dialog_handler=None, green_order=None, progress_key=None,
@@ -755,6 +818,9 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     供调用方做任务级终止。
     pre_click_handler：点击任务绿字前的检查回调 (win, items, img_np)，可抛异常
     终止跟踪（如五倍锁妖网任务在寻路开始前拦截，人物不起步直接替换领取）。
+    回调内若同步执行已知长流程（如 300环的庭院打造），用
+    pause_round_timer() / resume_round_timer() 包住，避免被单轮耗时
+    看门狗误报成窗口无响应。
     post_track_handler：点击任务绿字成功后的回调 (win)——点完即进入寻路期，
     供组号模式检查队员血蓝（回调自行节流与消化异常，不阻塞跟踪推进）。
     signature_ratio：签名变化判定的相似阈值（默认 0.8）。同图链接变化
@@ -914,6 +980,9 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     last_items = None
     empty_sig_streak = 0  # 连续空签名次数（外循环退避节奏用）
     round_timer = _RoundTimer(prefix)  # 单轮耗时看门狗（见 SLOW_ROUND_SECONDS）
+    # 线程本地登记：回调里的已知长流程（庭院打造等）经 pause_round_timer
+    # 暂停计时；follow 结束后残留引用无副作用（计时已停，pause 为空操作）
+    _ROUND_TIMER_LOCAL.timer = round_timer
 
     def _sig_of(items, img_np, task):
         """当前帧的任务文本签名（signature_key 优先，默认标题+首行）。"""

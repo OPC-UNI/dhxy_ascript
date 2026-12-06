@@ -52,6 +52,7 @@ from ..device import map_nav
 from ..device import silent_click
 from ..device import task_tracker
 from . import claim_flow
+from . import follow
 from . import give_flow
 
 TAG = "[庭院打造] "
@@ -1111,10 +1112,15 @@ def craft_item(win, item_name="", prefix=TAG):
     2026-11-27：可能有多个，任选其一）。
     返回 (ok, info)。失败时尽量用 Esc 关闭残留对话框/面板，避免挡住
     后续跟踪点击。
+
+    打造是已知合法长流程（跑图 + 20~90s 等进度标志）：全程暂停 follow
+    外循环单轮耗时看门狗，避免被误报成同步窗口调用阻塞/窗口无响应
+    （2026-12-06 用户规则：打造不计入单轮耗时）。
     """
     tag = prefix or TAG
     log(f"{tag}开始庭院打造{item_name and f'「{item_name}」' or ''}", "SYS")
     success = False  # 仅流程成功时置位（阶段 ok 会被后续步骤覆盖）
+    follow.pause_round_timer()
     try:
         pos = game_map.read_map_position(win)
         if pos is not None and COURTYARD_MAP_KEYWORD in pos[0]:
@@ -1161,9 +1167,12 @@ def craft_item(win, item_name="", prefix=TAG):
         success = True
         return True, pinfo
     finally:
-        if not success:
-            # 失败清理：面板/对话框残留会挡住 follow 的任务链接点击
-            try:
-                _close_residual_ui(win)
-            except Exception:  # noqa: BLE001 —— 收尾不得掩盖原始失败
-                pass
+        try:
+            if not success:
+                # 失败清理：面板/对话框残留会挡住 follow 的任务链接点击
+                try:
+                    _close_residual_ui(win)
+                except Exception:  # noqa: BLE001 —— 收尾不得掩盖原始失败
+                    pass
+        finally:
+            follow.resume_round_timer()

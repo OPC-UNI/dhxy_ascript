@@ -1861,7 +1861,7 @@ def _claim_start_dialog_guard(win, img):
         log(f"[五倍] 领取前检测到对话框但人物不在领取点"
             f"（{pos}），不点屏", "WARN")
         return None, True
-    log("[五倍] 领取前检测到滞留对话框，点击屏幕中间关闭", "WARN")
+    log("[五倍] 领取前检测到滞留对话框，点击屏幕中间关闭", "SYS")
     clicks, gone = _dismiss_dialog_click_until_gone(win)
     if gone:
         log(f"[五倍] 滞留对话框已关闭（点击 {clicks} 次）", "SYS")

@@ -1228,7 +1228,7 @@ def _arrival_dialog_signal(win, img, pos, *, still=None, tag="[修罗]"):
     if region_items and not green_option_row_present(img_np_d, region_items):
         human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1])
         time.sleep(0.5)
-        log(f"{tag} 到达等待检测到无选项对话框，点击屏幕中间关闭", "WARN")
+        log(f"{tag} 到达等待检测到无选项对话框，点击屏幕中间关闭", "SYS")
     return None, None
 
 
