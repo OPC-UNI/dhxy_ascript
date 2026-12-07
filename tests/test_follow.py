@@ -154,6 +154,23 @@ def test_empty_signature_still_processes_dialogs(monkeypatch):
     assert dialogs["n"] >= 1
 
 
+def test_stall_target_hit_multiple_legs():
+    """停滞看门狗目标匹配：None 全轮次、str 子串、集合任一子串（2026-12-07）。
+
+    玄枢加「强盗」腿时必须同时保留「徐卿卿」腿——集合里任一子串命中
+    即启用；传成裸字符串会把 ('徐卿卿', '强盗') 的 repr 当子串，永远
+    不命中（看门狗静默失效）。
+    """
+    sig_robber = "玄闻辨真玄枢轶闻不知从哪里冒出来一伙强盗"
+    sig_xuqingqing = "玄闻辨真重新再去找徐卿卿接受他的考验"
+    assert fw._stall_target_hit(None, "任意签名")
+    assert fw._stall_target_hit("徐卿卿", sig_xuqingqing)
+    assert not fw._stall_target_hit("徐卿卿", sig_robber)
+    assert fw._stall_target_hit(("徐卿卿", "强盗"), sig_robber)
+    assert fw._stall_target_hit(("徐卿卿", "强盗"), sig_xuqingqing)
+    assert not fw._stall_target_hit(("徐卿卿", "强盗"), "别的任务签名")
+
+
 def test_empty_signature_stall_watchdog_reclicks(monkeypatch):
     """签名恒空且人物站定时，看门狗仍补点任务链接（2026-12-04 用户问题）。
 

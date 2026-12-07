@@ -647,6 +647,101 @@ def test_pochu_fail_retry_streak_cap():
     kezhan._reset_pochu_fail_state()
 
 
+# ---- 破除封印结束后的任务推进校验（2026-12-07 误报成功教训）----
+
+def _pochu_advance_env(monkeypatch, keys):
+    """推进校验桩：假时钟 + 固定帧/区域/OCR + 进度键序列。"""
+    import numpy as np
+
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(kezhan.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(kezhan.time, "sleep",
+                        lambda s: clock.__setitem__("t", clock["t"] + s))
+    monkeypatch.setattr(kezhan.task_tracker, "track_content_region",
+                        lambda img_np: (0, 200, 300, 500))
+    monkeypatch.setattr(kezhan.game_map, "ocr_region",
+                        lambda img, region: (["行"], None))
+    seq = iter(keys)
+    monkeypatch.setattr(kezhan, "_order_progress_key",
+                        lambda items, img_np: next(seq))
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return np.zeros((831, 1378, 3), dtype=np.uint8)
+
+    return _Win()
+
+
+def test_wait_pochu_task_advance_detects_change(monkeypatch):
+    """进度键连续两轮变为新值 → 任务确已推进（正常成功 2s 内变键）。"""
+    win = _pochu_advance_env(monkeypatch, ["旧键", "新键", "新键"])
+    assert kezhan._wait_pochu_task_advance(win, "旧键") is True
+
+
+def test_wait_pochu_task_advance_keeps_same_key_retries(monkeypatch):
+    """窗口内键始终不变 → 误报成功，返回 False 交调用方按失败重走。
+
+    2026-12-07 实机：第一次破除封印 P=5.03 贴带左缘被游戏判负，任务
+    进度键一直停在「根据逍遥散仙所示前去破除封」，旧逻辑空等 300s。
+    """
+    win = _pochu_advance_env(monkeypatch, ["旧键"] * 10)
+    assert kezhan._wait_pochu_task_advance(win, "旧键") is False
+
+
+def test_wait_pochu_task_advance_unreadable_passes(monkeypatch):
+    """整窗读不到进度键：无法判定，按成功放行（保守，不盲目重试）。"""
+    win = _pochu_advance_env(monkeypatch, [""] * 10)
+    assert kezhan._wait_pochu_task_advance(win, "旧键") is True
+
+
+def test_pochu_false_success_schedules_retry(monkeypatch):
+    """小游戏报成功但任务未推进：按失败安排重走，不等 300s 跟踪超时。
+
+    实机链路：结束判定误报「命中区间」→ 校验发现进度键未变 → 走
+    _schedule_pochu_retry，由失败重试看门狗关面板/等对话后重点追踪。
+    """
+    import numpy as np
+
+    scheduled = []
+    monkeypatch.setattr(kezhan, "_maybe_retry_pochu_fail", lambda win: False)
+    monkeypatch.setattr(kezhan, "_maybe_retry_diaoyu_fail", lambda win: False)
+    monkeypatch.setattr(kezhan.task_tracker, "group_tasks",
+                        lambda items, xmax: [])
+    monkeypatch.setattr(kezhan.task_tracker, "panel_row_xmax",
+                        lambda img_np: 400)
+    monkeypatch.setattr(kezhan.task_tracker, "find_task",
+                        lambda tasks, title: None)
+    monkeypatch.setattr(kezhan, "_kj_frame",
+                        lambda win, items:
+                        np.zeros((831, 1378, 3), dtype=np.uint8))
+    monkeypatch.setattr(kezhan, "is_in_battle_frame", lambda bgr: False)
+    monkeypatch.setattr(kezhan._duchong_minigame, "can_enter", lambda: False)
+    monkeypatch.setattr(kezhan, "_order_progress_key",
+                        lambda items, img_np: "根据逍遥散仙所示前去破除封")
+    monkeypatch.setattr(kezhan.game_map, "best_match_np",
+                        lambda *a, **k: (1.0, (709, 488)))
+    monkeypatch.setattr(kezhan, "_play_pochufengyin",
+                        lambda win: (True, "破除封印结束（P=5.03 命中区间）"))
+    monkeypatch.setattr(kezhan, "_wait_pochu_task_advance",
+                        lambda win, prev_key: False)
+    monkeypatch.setattr(kezhan, "_schedule_pochu_retry",
+                        lambda: scheduled.append(1))
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    kezhan._reset_pochu_fail_state()
+    kezhan._yinlv_armed_at = 0.0
+    kezhan._pochu_armed_at = time.time()
+    kezhan._pochu_last_check = 0.0
+    try:
+        assert kezhan._handle_follow_extras(
+            object(), [], np.zeros((831, 1378, 3), dtype=np.uint8)) is True
+        assert scheduled == [1]
+        assert kezhan._pochu_armed_at == 0.0
+    finally:
+        kezhan._pochu_armed_at = 0.0
+        kezhan._pochu_last_check = 0.0
+        kezhan._reset_pochu_fail_state()
+
+
 def test_pochu_retry_closes_fail_panel_before_tracking(monkeypatch):
     """看门狗：失败面板必须先点 X 关闭（不关面板重走无效，2026-11-20
     用户规则）；失败对话在场先等；都退场后重点任务链接一次。"""

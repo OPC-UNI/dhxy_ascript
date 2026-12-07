@@ -377,6 +377,10 @@ def test_norm_name_for_cmp_confusables():
     assert app_utils.norm_name_for_cmp("道影＂") == "道影q"
     assert app_utils.norm_name_for_cmp("道影＂") == \
         app_utils.norm_name_for_cmp("道影”")
+    # 2026-12-07：Tab 标题原文双竖线 U+2016 vs 面板 OCR 罗马数字 U+2161
+    # （游戏字体下同形），归一后同类
+    assert app_utils.norm_name_for_cmp("‖初见‖") == "I初见I"
+    assert app_utils.norm_name_for_cmp("Ⅱ初见Ⅱ") == "I初见I"
 
 
 # ---- 角色维度状态按角色隔离（data/<角色>/state.json，2026-11-11） ----

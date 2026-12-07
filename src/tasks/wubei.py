@@ -2792,8 +2792,10 @@ def _manual_nav_round(win, pre_result=None):
       识别为单场击杀（任务目的无击杀动词，用户 2026-11-25）；
     - xianxing：依次 A、B 两处：寻路 → 背包-任务储物格右键显形镜 →
       白龙马对话框/模板候选开打；用镜后对话框未命中白龙马文案即本处
-      无怪，立即换下一处（用户 2026-11-24）；任一处战斗结束即任务
-      完成，直接返程（不再读任务栏确认，同单场击杀）；
+      无怪，立即换下一处（用户 2026-11-24）；两处共用首次读取的
+      地图/坐标走完，中途不重读任务栏（用镜后任务文案会更新成剩余
+      单坐标、可能不带地图名，重读会误判失败重领——2026-12-07 实机）；
+      任一处战斗结束即任务完成，直接返程（不再读任务栏确认，同单场击杀）；
     - reclaim（暗雷/锁妖网）：不开打，返回失败交主循环重新领取替换。
     - 「领取奎木狼任务」开关关闭时的奎木狼任务（含奎星归位）：不开打，
       与跟随期替换同语义，置重领标志返回失败。
@@ -2847,29 +2849,33 @@ def _manual_nav_round(win, pre_result=None):
                                          rec.get("coord_b")) if c]
             if not coords:
                 return False, f"显形镜任务缺少坐标: {demon_task.describe(rec)}"
-            if xj_leg >= len(coords):
-                return False, "显形镜 A、B 两处均未完成"
-            coord = coords[xj_leg]
-            ok, info = _manual_navigate(win, map_name, coord)
-            if not ok:
-                return False, info
-            ok, info = _manual_use_xianxingjing(win)
-            if not ok:
-                return False, info
-            time.sleep(MANUAL_XJ_USE_WAIT)
-            ok, info, _hit = _manual_template_fight(
-                win, expect_bailongma=True, target_names=("白龙马",))
-            if not ok:
+            # A/B 两处在同一地图，用首次读取的识别结果走完两处，中途
+            # 不重读任务栏：用镜后任务目的会更新成剩余单坐标文案（可能
+            # 不再带地图名），重读会被识别成「缺地图/单坐标」误判失败
+            # 去重领（2026-12-07 12:46 实机：平顶山 A 用镜后重读
+            # 地图=? A=(19,158)，返程重新领取替换了可继续 B 点的任务）
+            while xj_leg < len(coords):
+                coord = coords[xj_leg]
+                ok, info = _manual_navigate(win, map_name, coord)
+                if not ok:
+                    return False, info
+                ok, info = _manual_use_xianxingjing(win)
+                if not ok:
+                    return False, info
+                time.sleep(MANUAL_XJ_USE_WAIT)
+                ok, info, _hit = _manual_template_fight(
+                    win, expect_bailongma=True, target_names=("白龙马",))
+                if ok:
+                    # 显形镜战斗结束即任务完成，直接返程（用户 2026-11-24
+                    # 规则同单场击杀）：实测 follow 13:20/13:24 与手动
+                    # 13:29/13:39 战斗后任务即消失——不再读任务栏双轮
+                    # 确认（省 ~8s）
+                    return True, f"显形镜 {coord} 战斗完成，直接返程"
                 xj_leg += 1
                 if xj_leg < len(coords):
                     _manual_phase(f"本处未完成（{info}），"
                                   f"前往下一处 {coords[xj_leg]}")
-                    continue
-                return False, f"显形镜 A/B 均失败: {info}"
-            # 显形镜战斗结束即任务完成，直接返程（用户 2026-11-24 规则
-            # 同单场击杀）：实测 follow 13:20/13:24 与手动 13:29/13:39
-            # 战斗后任务即消失——不再读任务栏双轮确认（省 ~8s）
-            return True, f"显形镜 {coord} 战斗完成，直接返程"
+            return False, f"显形镜 A/B 均失败: {info}"
         if kind in (demon_task.KIND_KILL, demon_task.KIND_HUANGPAO):
             return _manual_kill_round(win, rec)
         return False, f"未知任务类型: {demon_task.describe(rec)}"

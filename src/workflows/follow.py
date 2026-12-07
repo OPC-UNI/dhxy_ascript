@@ -137,6 +137,8 @@ SLOW_ROUND_LOG_INTERVAL = 10.0      # 告警限频（秒）
 # 静止 ≥6s 才做对话框模板检查（~9ms/次，只在疑似停滞时付）：对话框在
 # 场按「站定正常」重新计时；无对话框且静止 ≥15s 时补点一次任务链接。
 STALL_RECHECK_TARGET = "徐卿卿"     # 默认仅该腿开启（用户 2026-11-13：只发现这一腿卡）；
+                                    # 可传 str 或 str 集合按签名子串命中多腿（玄枢 2026-12-07：
+                                    # 强盗腿剧情对话点屏打断寻路、人物站定空等 300s）；
                                     # 五环传 stall_recheck_target=None 全轮次启用（2026-11-19
                                     # 点击落到任务变化浮字上、人物原地 93s 不动实测）
 STALL_RECHECK_SECONDS = 15.0        # 允许补点的连续静止时长（秒）
@@ -221,6 +223,13 @@ def _signatures_similar(a, b, ratio=0.8):
     return difflib.SequenceMatcher(None, a, b).ratio() >= ratio
 
 
+def _stall_target_hit(target, sig):
+    """停滞看门狗目标匹配：None=全轮次；str=签名子串；集合=任一子串命中。"""
+    if target is None:
+        return True
+    if isinstance(target, str):
+        return target in sig
+    return any(t in sig for t in target)
 
 
 def _frames_equal(a, b):
@@ -925,9 +934,11 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     follow 只能空等到 300s 超时（2026-11-08/11-13 玄枢轶闻同一腿实测）。
     开启后位置文字区逐轮像素比对：非战斗、静止 ≥STALL_RECHECK_SECONDS
     且无对话框时补点一次任务追踪链接（每轮至多 STALL_RECHECK_MAX 次，
-    补点后重新计时）。仅当本轮签名含 stall_recheck_target 时生效
+    补点后重新计时）。仅当本轮签名命中 stall_recheck_target 时生效
     （默认 STALL_RECHECK_TARGET「徐卿卿」——用户 2026-11-13：只发现
-    「再去找徐卿卿接受他的考验」这一腿会卡）；传 None 表示本任务全部
+    「再去找徐卿卿接受他的考验」这一腿会卡）；传 str 按签名子串命中，
+    传 str 集合命中任一子串（玄枢 2026-12-07 加「强盗」腿：剧情对话
+    兜底点屏打断寻路、人物站定空等 300s）；传 None 表示本任务全部
     轮次启用（五环 2026-11-19 实测：点击落到任务变化浮字上、人物原地
     93s 不动，靠该看门狗兜底恢复）。
     battle_resume_reclick：战斗结束后的寻路恢复补点（默认关，五环
@@ -1249,10 +1260,9 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         was_battle = False      # 本轮询前处于战斗（战斗结束转换帧直接做任务消失确认）；
                                 # 战斗帧与战斗线程确认状态都会置位，动画间隙不消费
         # 寻路停滞看门狗状态（每轮跟踪重置）：仅 stall_recheck 且本轮签名
-        # 含 stall_recheck_target（默认徐卿卿腿；传 None 的任务全轮次）时
-        # 创建，其他轮次零开销
-        stall_on = stall_recheck and (stall_recheck_target is None
-                                      or stall_recheck_target in sig)
+        # 命中 stall_recheck_target（默认徐卿卿腿；str/集合按子串，传 None
+        # 的任务全轮次）时创建，其他轮次零开销
+        stall_on = stall_recheck and _stall_target_hit(stall_recheck_target, sig)
         stall_watch = PositionStillness() if stall_on else None
         stall_reclicks = 0
         # 战斗结束补点恢复状态（battle_resume_reclick，见常量说明）：

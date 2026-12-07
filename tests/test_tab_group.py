@@ -424,6 +424,10 @@ def test_name_similar_fuzzy():
     # 器魂带队时道影漏配（道影带队时因队长不做名字比对而正常）
     assert tab_group._name_similar("道影＂", "道影”")
     assert tab_group._name_similar("道影＂", "道影")  # OCR 漏检引号仍可配
+    # 2026-12-07「长相思」队伍检查：Tab 标题「‖初见‖」是原文双竖线
+    # U+2016，面板 OCR 读成罗马数字「Ⅱ初见Ⅱ」U+2161，原始模糊比
+    # 0.5 < 0.7 致该队员漏配（竖线家族归一化修复）
+    assert tab_group._name_similar("‖初见‖", "Ⅱ初见Ⅱ")
     assert not tab_group._name_similar("〃忆ㄨ嚣魂ˉ", "义战天下メ帝")
     # 归一化只合并同形家族，不降低普通名字区分度
     assert not tab_group._name_similar("天一", "天1")

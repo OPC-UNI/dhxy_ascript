@@ -849,6 +849,8 @@ def test_run_cycle_uses_shared_confirm_rule(monkeypatch):
     assert "task_gone_require_panel" not in seen[0]
     assert seen[0]["wait_handler"] is xuanshu._follow_wait_handler
     assert seen[0]["option_click_handler"] is xuanshu._arm_diaoyu_check
+    # 停留看门狗两个调用点一致：徐卿卿腿 + 强盗腿（2026-12-07 实机）
+    assert seen[0]["stall_recheck_target"] == ("徐卿卿", "强盗")
 
     # 路径 2：无任务 → 领取后紧接跟踪
     monkeypatch.setattr(xuanshu.task_tracker, "has_task",
@@ -860,6 +862,7 @@ def test_run_cycle_uses_shared_confirm_rule(monkeypatch):
     assert "task_gone_require_panel" not in seen[1]
     assert seen[1]["wait_handler"] is xuanshu._follow_wait_handler
     assert seen[1]["option_click_handler"] is xuanshu._arm_diaoyu_check
+    assert seen[1]["stall_recheck_target"] == ("徐卿卿", "强盗")
 
 
 # ---- 面板缺席时的遮挡负条件（用户 2026-11-12 规则配套） ----

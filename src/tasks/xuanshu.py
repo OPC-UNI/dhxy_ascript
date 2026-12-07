@@ -809,12 +809,16 @@ def run_cycle(win):
     if is_in_battle(win):
         return "fail", "战斗中，跳过本轮（等待战斗结束）"
 
+    # 寻路停滞看门狗：徐卿卿腿（2026-11-13）+ 强盗腿（2026-12-07 实机：
+    # 「不知从哪里冒出来一伙强盗」腿剧情对话兜底点屏幕中间打断寻路，
+    # 人物站定、无对话框、签名不变，空等 300s 超时后重试才恢复）
     if task_tracker.has_task(win, TASK_TITLE):
         ok, info = follow_task(win, TASK_TITLE, prefix=TASK_TITLE,
                                extra_dialog_handler=_handle_jiantianpan,
                                progress_key=_jiguan_link_progress,
                                green_picker=_jiguan_link_picker,
                                stall_recheck=True,
+                               stall_recheck_target=("徐卿卿", "强盗"),
                                wait_handler=_follow_wait_handler,
                                option_click_handler=_arm_diaoyu_check,
                                walk_track_skip=True)
@@ -833,6 +837,7 @@ def run_cycle(win):
                            progress_key=_jiguan_link_progress,
                            green_picker=_jiguan_link_picker,
                            stall_recheck=True,
+                           stall_recheck_target=("徐卿卿", "强盗"),
                            wait_handler=_follow_wait_handler,
                            option_click_handler=_arm_diaoyu_check,
                            walk_track_skip=True)

@@ -52,6 +52,7 @@ TEMPLATES = (
     (mingwang.RENWUSHUXING_ICON, mingwang.ATTR_TEMPLATE_THRESHOLD),
     (game_map.world_map_label_icon(mingwang.CLAIM_POINTS["魔族"]["map"]), 0.8),
     (game_map.world_map_label_icon(mingwang.CLAIM_POINTS["仙族"]["map"]), 0.8),
+    (game_map.world_map_label_icon(mingwang.CLAIM_POINTS["鬼族"]["map"]), 0.8),
     (mingwang.CLAIM_SHANHE_ICON, mingwang.CLAIM_SHANHE_THRESHOLD),
     (mingwang.SEAL_ITEM_ICON, mingwang.SEAL_ITEM_THRESHOLD),
     (mingwang.PICK_ITEM_ICON, mingwang.PICK_ITEM_THRESHOLD),
@@ -126,13 +127,70 @@ def test_race_from_items_unknown_and_tie():
     assert race is None  # 两族同票：不判定
 
 
-def test_race_from_items_xianzu_role_name_without_xian():
-    """仙族角色名不含「仙」（武尊神/云中君/玄剑娥）也必须判为仙族。"""
-    for name in ("武尊神", "云中君", "玄剑娥"):
+def test_race_from_items_mozu_role_names():
+    """魔族角色名全部收录（用户 2026-12-07 提供完整列表）：男魔
+    夺命妖/虎头怪/巨魔王/逆天魔/混天魔/绝影魔，女魔 骨精灵/狐美人/
+    小蛮妖/媚灵狐/九尾狐/霜月灵——部分角色名不含「魔」也必须判定。"""
+    for name in ("夺命妖", "虎头怪", "巨魔王", "逆天魔", "混天魔", "绝影魔",
+                 "骨精灵", "狐美人", "小蛮妖", "媚灵狐", "九尾狐", "霜月灵"):
+        race, counts, _lines = mingwang._race_from_items(
+            [(name, [0, 0, 60, 20], 0.95)])
+        assert race == "魔族", name
+        assert counts["魔族"] == 1 and counts["仙族"] == 0
+        assert counts["鬼族"] == 0 and counts["人族"] == 0
+
+
+def test_race_from_items_renzu_role_names():
+    """人族角色名全部收录（用户 2026-12-07 提供完整列表）：男人
+    猛壮士/逍遥生/剑侠客/飞剑侠/纯阳子/神秀生，女人 俏千金/英女侠/
+    飞燕女/燕山雪/红拂女/玲珑女。人族不收录单字「人」——魔族角色
+    「狐美人」含「人」，必须判魔族且人族 0 票。"""
+    for name in ("猛壮士", "逍遥生", "剑侠客", "飞剑侠", "纯阳子", "神秀生",
+                 "俏千金", "英女侠", "飞燕女", "燕山雪", "红拂女", "玲珑女"):
+        race, counts, _lines = mingwang._race_from_items(
+            [(name, [0, 0, 60, 20], 0.95)])
+        assert race == "人族", name
+        assert counts["人族"] == 1 and counts["魔族"] == 0
+    race, counts, _lines = mingwang._race_from_items(
+        [("狐美人", [0, 0, 60, 20], 0.95)])
+    assert race == "魔族" and counts["人族"] == 0
+
+
+def test_race_from_items_xianzu_role_names():
+    """仙族角色名全部收录（用户 2026-12-07 提供完整列表）：男仙
+    智圣仙/神天兵/龙战将/武尊神/紫微神/青阳使，女仙 玄剑娥/精灵仙/
+    舞天姬/玄天姬/霓裳仙/云中君——部分角色名不含「仙」也必须判定。"""
+    for name in ("智圣仙", "神天兵", "龙战将", "武尊神", "紫微神", "青阳使",
+                 "玄剑娥", "精灵仙", "舞天姬", "玄天姬", "霓裳仙", "云中君"):
         race, counts, _lines = mingwang._race_from_items(
             [(name, [0, 0, 60, 20], 0.95)])
         assert race == "仙族", name
         assert counts["仙族"] == 1 and counts["魔族"] == 0
+        assert counts["鬼族"] == 0
+
+
+def test_race_from_items_guizu():
+    """鬼族：2026-12-07 实机条带文案「猎魂引鬼」+ 等级/气血 → 鬼族。
+
+    条带 OCR 读到的是角色自身信息（角色名后带种族字，同「逆天魔魔」
+    「紫微神仙」），「猎魂引鬼」含「鬼」即计票。
+    """
+    race, counts, lines = mingwang._race_from_items(
+        [("猎魂引鬼", [0, 0, 80, 20], 0.98),
+         ("等级飞升200级", [0, 22, 100, 42], 0.99),
+         ("气血6511636", [0, 44, 90, 64], 0.99)])
+    assert race == "鬼族"
+    assert counts["鬼族"] == 1 and counts["魔族"] == 0 and counts["仙族"] == 0
+    assert "猎魂引鬼" in lines
+    # 鬼族角色名全部收录（用户 2026-12-07 提供）：种族字漏读时靠角色名
+    # 也能判定——女鬼 墨衣行/幽梦影/夜溪灵/镜花影，男鬼 无涯子/祭剑魂/
+    # 猎魂引/南冠客
+    for name in ("墨衣行", "幽梦影", "夜溪灵", "镜花影",
+                 "无涯子", "祭剑魂", "猎魂引", "南冠客"):
+        race, counts, _lines = mingwang._race_from_items(
+            [(name, [0, 0, 60, 20], 0.95)])
+        assert race == "鬼族", name
+        assert counts["鬼族"] == 1 and counts["仙族"] == 0
 
 
 def test_race_strip_rect():
@@ -238,6 +296,12 @@ def test_verify_claim_flow(monkeypatch):
     called.clear()
     ok, info = mingwang.verify_claim_flow(object())
     assert ok and called == ["仙族"] and "领取面板" in info
+
+    monkeypatch.setattr(mingwang, "detect_race",
+                        lambda w: ("鬼族", "种族 鬼族"))
+    called.clear()
+    ok, info = mingwang.verify_claim_flow(object())
+    assert ok and called == ["鬼族"] and "领取面板" in info
 
 
 def test_run_cycle_resumes_existing_task(monkeypatch):
@@ -2141,6 +2205,27 @@ def test_claim_entry_auto_dialog_only_no_world_click(monkeypatch):
     assert not ok and "超时" in info and clicks == []
 
 
+def test_claim_entry_returns_when_panel_opens_directly(monkeypatch):
+    """鬼族谛听：点击黄字后到达即**直接弹出**领取面板（无对话框/
+    选项）——等待循环检测到面板锚点即成功，不要求先点选项。"""
+    win = _FakeWin([_pil(_noise_bgr(seed=20261207))])
+    monkeypatch.setattr(mingwang, "is_in_battle_frame", lambda bgr: False)
+    monkeypatch.setattr(mingwang, "_find_panel_anchor",
+                        lambda bgr: (392, 252, 425, 287))
+    monkeypatch.setattr(
+        mingwang.game_map, "best_match_np",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("面板已开不应再匹配山河名望入口")))
+    monkeypatch.setattr(
+        mingwang, "_click_claim_option",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("面板已开不应再点对话框选项")))
+    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
+    ok, info = mingwang._claim_and_open_panel(
+        win, mingwang.CLAIM_POINTS["鬼族"], timeout=1.0)
+    assert ok and "面板" in info
+
+
 # ---- 灵力镐：追踪「前往大唐边境，使用灵力镐」→ 点蕴灵石头 → 到达 → 用镐（2026-11-10）----
 def _pick_frame():
     """合成帧：实机追踪文案两行 + 两处链接下划线（灵力镐 / 蕴灵石头）。
@@ -2732,9 +2817,9 @@ def test_handle_dialog_options_calls_jiamo(monkeypatch):
 # ---- 领取链不做起飞/降落（2026-11-12 用户规则：领取链飞行逻辑已去掉）----
 # ---- 小地图快捷领取（2026-11-16 用户规则：名望唯一领取路线）----
 def test_claim_points_have_map_claim_positions():
-    """两族都有小地图快捷领取**绝对坐标**（窗口位置固定，用户 2026-11-16
-    规则：不做窗口锚点相对换算）。"""
-    for race in ("魔族", "仙族"):
+    """各已实现种族都有小地图快捷领取**绝对坐标**（窗口位置固定，
+    用户 2026-11-16 规则：不做窗口锚点相对换算）。"""
+    for race in ("魔族", "仙族", "鬼族"):
         claim = mingwang.CLAIM_POINTS[race]
         assert isinstance(claim["map_filter_pos"], tuple)
         assert isinstance(claim["map_label_pos"], tuple)
@@ -2743,6 +2828,12 @@ def test_claim_points_have_map_claim_positions():
     assert mingwang.CLAIM_POINTS["魔族"]["map_filter_pos"] == (501, 665)
     assert mingwang.CLAIM_POINTS["魔族"]["map_label_pos"] == (989, 380)
     assert mingwang.CLAIM_POINTS["仙族"]["map_label_pos"] == (821, 368)
+    # 2026-12-07 实机标定：地府「任务」勾选框 (563,667)、黄字谛听
+    # OCR 框 [507,517,537,536] → 点击中心 (522,527)
+    assert mingwang.CLAIM_POINTS["鬼族"]["map"] == "地府"
+    assert mingwang.CLAIM_POINTS["鬼族"]["npc_name"] == "谛听"
+    assert mingwang.CLAIM_POINTS["鬼族"]["map_filter_pos"] == (563, 667)
+    assert mingwang.CLAIM_POINTS["鬼族"]["map_label_pos"] == (522, 527)
 
 
 def test_map_filter_checked_white_pixels():
@@ -2932,13 +3023,13 @@ def test_verify_map_claim_flow_only_uses_quick_route(monkeypatch):
 
 
 def test_verify_map_claim_flow_unsupported_race(monkeypatch):
-    """诊断-未配置种族（人族/鬼族）→ 明确提示未配置，不发任何点击。"""
+    """诊断-未配置种族（人族/龙族）→ 明确提示未配置，不发任何点击。"""
     monkeypatch.setattr(mingwang, "is_in_battle", lambda w: False)
     called = []
     monkeypatch.setattr(mingwang, "navigate_to_claim_by_map_label",
                         lambda w, c: called.append(c) or (True, "x"))
     win = _FakeWin([_pil(_noise_bgr(seed=32))])
-    for race in ("人族", "鬼族"):
+    for race in ("人族", "龙族"):
         ok, info = mingwang.verify_map_claim_flow(win, race)
         assert not ok and "未配置" in info
     assert called == []

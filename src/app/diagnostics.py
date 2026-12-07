@@ -873,9 +873,10 @@ class DiagnosticsMixin(ControlHost):
 
     def verify_mingwang_claim(self):
         """诊断页-名望-测试名望领取按钮：与任务第一阶段链路一致（种族
-        判定 → 前往大唐边境领取点 → 点击逆天魔 → 对话框选「开始山河
-        名望」→ 点击山河名望入口打开任务领取面板），到打开面板为止，
-        不在面板内领取任务。仙族/其他种族判定后结束并提示待补充。
+        判定 → 前往该种族领取点（魔族大唐边境/仙族天宫/鬼族地府）→
+        点击领取 NPC（鬼族谛听直接弹面板）→ 对话框选「开启山河名望志」
+        → 打开任务领取面板），到打开面板为止，不在面板内领取任务。
+        其他种族（人族/龙族等）判定后结束并提示待补充。
         """
         if _task_running_here(self._tm):
             return {"status": "error", "msg": "本窗口任务运行中，请先停止本窗口任务再验证"}
@@ -890,13 +891,13 @@ class DiagnosticsMixin(ControlHost):
         threading.Thread(target=self._run_mingwang_claim_verify, args=(win,),
                          daemon=True, name="mingwang-claim-verify").start()
         return {"status": "success",
-                "msg": "验证已开始：种族判定 → 前往大唐边境领取点 → 点击逆天魔 → 选择开启山河名望志 → 打开面板"}
+                "msg": "验证已开始：种族判定 → 前往该种族领取点（魔族大唐边境/仙族天宫/鬼族地府）→ 点击领取 NPC（鬼族谛听直达面板）→ 选择开启山河名望志 → 打开面板"}
 
     def _run_mingwang_claim_verify(self, win):
         """名望领取验证线程体：跑第一阶段领取入口链路，结果回推页面与日志窗。"""
         from ..tasks import mingwang  # 延迟导入：避免启动期加载任务模块
         try:
-            self.add_logs(["[验证] 开始验证名望领取（种族判定 → 领取点 → 逆天魔 → 开启山河名望志 → 打开面板）..."])
+            self.add_logs(["[验证] 开始验证名望领取（种族判定 → 种族领取点 → 领取 NPC（鬼族谛听直达面板）→ 开启山河名望志 → 打开面板）..."])
             ok, info = mingwang.verify_claim_flow(win)
         except Exception as e:
             ok, info = False, f"验证异常: {e}"
@@ -972,6 +973,10 @@ class DiagnosticsMixin(ControlHost):
         """诊断页-名望-仙族领取（小地图快捷）按钮：仅走小地图快捷领取。"""
         return self._start_mingwang_map_claim_verify("仙族")
 
+    def verify_mingwang_claim_guizu(self):
+        """诊断页-名望-鬼族领取（小地图快捷）按钮：地府谛听直达领取面板。"""
+        return self._start_mingwang_map_claim_verify("鬼族")
+
     def _start_mingwang_map_claim_verify(self, race):
         """名望种族领取（小地图快捷）验证公共入口：校验环境并起线程。"""
         if _task_running_here(self._tm):
@@ -989,8 +994,8 @@ class DiagnosticsMixin(ControlHost):
                          name=f"mingwang-map-claim-{race}").start()
         return {"status": "success",
                 "msg": f"验证已开始（仅小地图快捷领取）：打开{race}地图小地图 → "
-                       f"勾选任务筛选 → 点击黄色任务 NPC 名 → 等自动寻路/对话框 → "
-                       f"点开启山河名望志 → 打开面板后停止"}
+                       f"勾选任务筛选 → 点击黄色任务 NPC 名 → 等自动寻路/对话框"
+                       f"（鬼族谛听直达面板）→ 点开启山河名望志 → 打开面板后停止"}
 
     def _run_mingwang_map_claim_verify(self, win, race):
         """名望种族领取（小地图快捷）验证线程体：结果回推页面与日志窗。"""

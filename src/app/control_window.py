@@ -360,6 +360,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.verify_mingwang_claim_task)
         self.expose(self.verify_mingwang_claim_mozu)
         self.expose(self.verify_mingwang_claim_xianzu)
+        self.expose(self.verify_mingwang_claim_guizu)
         self.expose(self.verify_clear_screen)
         self.expose(self.verify_shout)
         self.expose(self.verify_jiguan)

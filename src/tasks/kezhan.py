@@ -361,6 +361,7 @@ DIALOG_OPTION_MAP = {
     "太上老君": "客栈任务",
     "玉皇大帝": "客栈任务",
     "女儿国太师": "客栈任务",
+    "钟馗": "客栈任务",
 
 }
 # 需要点击屏幕中间跳过的对话框文案 → 点击次数（出现则连点屏幕中间推进
@@ -683,6 +684,14 @@ POCHU_FAIL_RETRY_DELAY = 2.0          # 判负后等待结果面板稳定再点 
 POCHU_RETRY_WATCH_INTERVAL = 1.0      # 重试看门狗检测限频（秒）
 POCHU_FAIL_CLOSE_TIMEOUT = 4.0        # 点 X 后等待面板关闭的时限（秒）
 POCHU_FAIL_CLOSE_INTERVAL = 0.5       # 关闭确认轮询间隔（秒）
+# 破除封印结束后的任务推进校验（2026-12-07 实机）：结束判定按最后一次
+# 读数判命中，可能把游戏判负误报成功（P=5.03 仅贴目标带左缘，结算瞬间
+# 填充回落出带、任务不推进）；客栈 follow 无停滞看门狗，只能空等 300s
+# 跟踪超时。成功后短轮询追踪面板：进度键连续两轮变为新值/任务消失=真
+# 推进；窗口内键始终与进入前相同=误报，按失败安排重走。正常成功 2s 内
+# 进度键必变（2026-12-04/06 与 12-07 第二次实机均如此）。
+POCHU_ADVANCE_VERIFY = 6.0            # 任务推进校验窗口（秒）
+POCHU_ADVANCE_POLL = 1.0              # 校验轮询间隔（秒）
 _pochu_fail_streak = 0                # 连续失败次数（小游戏成功/新一轮跟踪复位）
 _pochu_retry_at = 0.0                 # >0 = 待重试（到点后看门狗执行一次重走）
 _pochu_retry_watch_at = 0.0           # 看门狗上次检测时间（限频）
@@ -2106,6 +2115,54 @@ def _play_pochufengyin(win):
                                              mash=True, fail_detect=True)
 
 
+def _wait_pochu_task_advance(win, prev_key, timeout=POCHU_ADVANCE_VERIFY):
+    """破除封印结束后校验任务真的推进（防结束判定误报成功）。
+
+    2026-12-07 实机（长相思 09:00）：第一次破除封印最后一次读数 P=5.03
+    仅贴目标带左缘，结算瞬间填充回落出带、游戏判负，而结束判定按最后
+    读数报「命中区间」；失败面板模板未命中（结果以普通对话框呈现，且
+    只读到玩家头顶浮名），未安排重试。任务进度键一直停在「根据逍遥散
+    仙所示前去破除封」，客栈 follow 无停滞看门狗，空等 300s 跟踪超时
+    后才重走；第二次 P=5.46 正常推进。
+
+    成功后轮询追踪面板（进度键 = follow 的 _order_progress_key）：
+    - 进度键连续两轮读到同一新值，或任务从面板消失 → 真推进，返回 True；
+    - 窗口内键始终与进入前相同（或新键只闪过一次未复现）→ 误报，返回
+      False，调用方按失败安排重走（复用 _schedule_pochu_retry）；
+    - 整窗不可读 → 无法判定，按成功放行（保守，不盲目重试）。
+    单次不同值不作数（防 OCR 截断抖动误报推进），连续两次才确认。
+    """
+    deadline = time.time() + timeout
+    prev_norm = norm_text(prev_key or "")
+    candidate = None   # 首次读到的不同键（待下一轮复核）
+    saw_any = False    # 是否读到过任何可读进度键
+    while time.time() < deadline:
+        time.sleep(POCHU_ADVANCE_POLL)
+        img = win.capture(force_activate=False)
+        if img is None:
+            continue
+        img_np = np.asarray(img)
+        region = task_tracker.track_content_region(img_np)
+        if region is None:
+            # 面板缺席：任务结束（链末）或瞬时遮挡。任务判定复核一次：
+            # 确认无任务按已推进处理；仍在则等下一轮。
+            if not _has_task(win):
+                return True
+            continue
+        items, _ = game_map.ocr_region(img, region)
+        key = norm_text(_order_progress_key(items, img_np) or "")
+        if not key:
+            continue
+        saw_any = True
+        if key == prev_norm:
+            candidate = None
+            continue
+        if candidate is not None and key == candidate:
+            return True  # 新键连续两轮一致：任务确已推进
+        candidate = key
+    return not saw_any
+
+
 def _reset_pochu_fail_state():
     """破除封印失败重试状态复位（小游戏成功/新一轮跟踪开始时调用）。"""
     global _pochu_fail_streak, _pochu_retry_at, _pochu_retry_watch_at
@@ -2553,16 +2610,24 @@ def _handle_follow_extras(win, items, img_np):
             if wpt is not None and score >= POCHU_THRESHOLD:
                 log(f"[客栈] 检测到破除封印窗口 @({wpt[0]},{wpt[1]})"
                     f"（匹配度 {score:.2f}）", "SYS")
+                prev_key = _order_progress_key(items, img_np)
                 ok, info = _play_pochufengyin(win)
-                if ok or "游戏失败" in info:
-                    # 完成或已判失败（结果面板随后自动关闭）→ 关闭检测；
+                advance_missing = False
+                if ok and not _wait_pochu_task_advance(win, prev_key):
+                    # 结束判定可能把游戏判负误报成功（见校验函数说明）：
+                    # 任务未推进按失败处理，走失败重试链路
+                    advance_missing = True
+                    ok = False
+                    info = f"{info}；任务未推进（结束判定误报成功）"
+                if ok or advance_missing or "游戏失败" in info:
+                    # 完成/判负/误报成功（窗口已消失）→ 关闭检测；
                     # 其余异常（点击失败等）保持 armed，窗口仍在时下轮询重试
                     _pochu_armed_at = 0.0
                 if ok:
                     _reset_pochu_fail_state()
-                elif "游戏失败" in info:
-                    # 判负：安排失败重试看门狗（关面板/失败对话退场后
-                    # 重点任务追踪绿字重走，见 _maybe_retry_pochu_fail）
+                elif advance_missing or "游戏失败" in info:
+                    # 判负/误报成功：安排失败重试看门狗（关面板/失败对话
+                    # 退场后重点任务追踪绿字重走，见 _maybe_retry_pochu_fail）
                     _schedule_pochu_retry()
                 log(f"[客栈] {info}", "SYS" if ok else "WARN")
                 return True

@@ -1201,12 +1201,16 @@ def test_manual_template_fight_coord_unavailable_continues_alt(monkeypatch):
 
 
 def test_manual_nav_round_xianxing_ab(monkeypatch):
-    """显形镜：A 未完成 → B；B 战斗结束直接返程（不再读任务栏确认）。
+    """显形镜：A 未完成 → B；B 战斗结束直接返程，全程不重读任务栏。
 
     用户 2026-11-24：显形镜任一处战斗结束即任务完成，与单场击杀同规。
+    2026-12-07 12:46 实机：平顶山 A 用镜后重读任务栏，任务目的已更新
+    成剩余单坐标（地图=?），识别失败误判重领——A/B 两处必须共用首次
+    读取的识别结果，中途不得重读。
     """
     monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
     monkeypatch.setattr(wubei, "_manual_close_task_panel", lambda w: True)
+    monkeypatch.setattr(wubei.time, "sleep", lambda s: None)
     rec = _manual_rec("xianxing")
     nav, fights, items = [], [], []
     bm_flags = []  # 用镜腿必须要求白龙马文案判定
@@ -1223,13 +1227,9 @@ def test_manual_nav_round_xianxing_ab(monkeypatch):
         return next(results)
 
     monkeypatch.setattr(wubei, "_manual_template_fight", fake_fight)
-    after = iter([("present", {"recognition": rec})])
 
     def read_after(w):
-        try:
-            return next(after)
-        except StopIteration:
-            raise AssertionError("显形镜战斗完成后不应再读任务栏确认")
+        raise AssertionError("显形镜 A/B 两处之间/完成后均不得重读任务栏")
 
     monkeypatch.setattr(wubei, "_manual_read_task_after_battle", read_after)
     ok, info = wubei._manual_nav_round(
