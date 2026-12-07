@@ -938,3 +938,45 @@ def test_run_loop_skips_when_cooldown_beyond_wait_cap(monkeypatch):
     monkeypatch.setattr(wuhuan, "log", lambda *a, **k: None)
     assert wuhuan.run_loop(object()) == wuhuan.COOLDOWN_SKIP_INFO
     assert prepared == []
+
+
+def test_run_loop_daily_limit_reconciles_missed_completion(monkeypatch):
+    """每日上限证明今日已完成两次：本地计数落后时回补进度与统计页。
+
+    2026-12-07 实机（可乐可口）：第二环以给与收尾，完成恭喜对话框与
+    剧情点屏同帧竞态被关，8s 补查未命中 → 计数停在 1；下一轮领取立即
+    命中每日上限「今天你已经完成过此任务两次」。按游戏口径补回漏计，
+    任务进度（task_progress）与统计页（record_rounds）与实际一致。
+    """
+    added, rounds = [], []
+    monkeypatch.setattr(wuhuan, "load_task_counts", lambda: {"五环": 2})
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_done",
+                        lambda win, mode: 1)
+    monkeypatch.setattr(wuhuan.task_tracker, "has_task",
+                        lambda win, title: False)
+    monkeypatch.setattr(wuhuan, "cooldown_remaining", lambda win: 0.0)
+    monkeypatch.setattr(wuhuan, "is_in_battle", lambda win: False)
+    monkeypatch.setattr(wuhuan, "_prepare",
+                        lambda win, need: (True, "准备完成"))
+    monkeypatch.setattr(wuhuan, "_daily_complete_open", lambda win: False)
+    monkeypatch.setattr(wuhuan, "_claim_task",
+                        lambda win, wait_cooldown=False:
+                        (False, wuhuan.DAILY_LIMIT_INFO))
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_add",
+                        lambda win, mode, done: added.append((mode, done)))
+    monkeypatch.setattr(wuhuan.debug_overlay, "record_rounds",
+                        lambda count=1: rounds.append(count))
+    monkeypatch.setattr(wuhuan, "log", lambda *a, **k: None)
+    info = wuhuan.run_loop(object())
+    assert "已完成 2 次" in info
+    assert added == [("五环", 2)]
+    assert rounds == [1]          # 漏计 1 次补进统计页
+    # 计数已对齐（done=2）时不动进度、不重复记统计
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_done",
+                        lambda win, mode: 2)
+    monkeypatch.setattr(wuhuan, "load_task_counts", lambda: {"五环": 0})
+    added.clear()
+    rounds.clear()
+    info = wuhuan.run_loop(object())
+    assert "已完成 2 次" in info
+    assert added == [] and rounds == []

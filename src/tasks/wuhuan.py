@@ -1575,6 +1575,19 @@ def run_loop(win, cycle_interval=3.0):
                     log(f"[五环] {info}（已完成 {done} 次），结束任务", "SYS")
                     return f"活力值不足，结束五环任务（已完成 {done} 次）"
                 if info == DAILY_LIMIT_INFO:
+                    # 每日上限对话框是「今天已完成两次」的确定性证据：本轮
+                    # 完成恭喜对话框可能因弹窗渲染竞态漏检（2026-12-07 实机：
+                    # 第二环给与收尾，完成弹窗被剧情点屏同帧竞态关掉，补查
+                    # 8s 未命中 → 统计停在 1，游戏下一轮领取却回复已两次），
+                    # 按游戏口径回补本地计数与统计页，不再少计。
+                    missing = max(0, WUHUAN_DAILY_MAX - done)
+                    if missing:
+                        done = WUHUAN_DAILY_MAX
+                        app_utils.task_progress_add(win, WUHUAN_TITLE, done)
+                        debug_overlay.record_rounds(missing)
+                        log(f"[五环] 每日上限确认今日已完成 "
+                            f"{WUHUAN_DAILY_MAX} 次，补回漏计 {missing} 次"
+                            f"（已完成 {done} 次）", "SYS")
                     log(f"[五环] {info}（已完成 {done} 次），结束任务", "SYS")
                     return f"{DAILY_LIMIT_INFO}，结束五环任务（已完成 {done} 次）"
                 if info == COOLDOWN_INFO:
