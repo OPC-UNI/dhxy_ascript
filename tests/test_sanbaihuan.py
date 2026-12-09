@@ -346,12 +346,20 @@ def test_parse_level_item_give_text():
     assert sb.parse_required_item(text) == "1级或2级宝宝装备"
     assert sb.parse_required_level_item(text) == (1, 2, "宝宝装备")
     assert sb.parse_give_target(text) == "村长"
-    # 单级 / 连字符 / 顿号写法；类别 OCR 变体「宝宝装各」归一
+    # 单级 / 连字符 / 顿号写法；类别 OCR 变体归一
     assert sb.parse_required_level_item("找到1级宝宝装备") == (1, 1, "宝宝装备")
     assert sb.parse_required_level_item("找到1-2级宝宝装备") == (
         1, 2, "宝宝装备")
     assert sb.parse_required_level_item("找到2级、1级宝宝装各") == (
         1, 2, "宝宝装备")
+    # 2026-12-09 实机：OCR 丢「装」读成「宝宝备」——必须同样归一，否则
+    # 类别查询空候选掉进未登记物品全格悬停，面板里有 1 级装备也交不了
+    assert sb.parse_required_level_item("找到1级或2级宝宝备") == (
+        1, 2, "宝宝装备")
+    # 收尾括号不进物品名（OCR 把「（」读成「）」；一级/二级佩饰盒子
+    # 未登记，关键词带「）」悬停永远匹配不上，2026-12-04 实机）
+    assert sb.parse_required_item(
+        "找到一个二级佩饰盒子）(2点雅誉)，并将其交给红娘") == "二级佩饰盒子"
     # 属性类文案不带「级」，不得误触发等级路径
     assert sb.parse_required_level_item("找到属性13的炼妖石") is None
     assert sb.parse_required_level_item("找到一个猕猴桃(4点雅)") is None
@@ -584,6 +592,23 @@ def test_choice_alias_matcher_uses_all_tooltip_lines():
     assert matcher("稀有五行属性卡！", None) is True  # 无行时退回名称行
 
 
+def test_choice_name_and_volume_matchers_scan_all_lines():
+    """名称行读成碎片时按提示框整行匹配（2026-12-09 实机）。
+
+    双选一面板提示框标题被 OCR 拆框：名称行只剩「天」「卷一」「道具」，
+    卷号/物品名匹配必须看整行文本，否则灵心要诀（高雅誉）选不中、
+    天书残卷卷号也解析不出，只能靠兜底提交低雅誉物品。
+    """
+    vol = sb._volume_matcher({1, 2})
+    assert vol("天", None, ["天书残卷 第一卷", "描述"]) is True
+    assert vol("卷一", None, ["天书残卷 第二卷"]) is True
+    assert vol("卷一", None, ["卷一"]) is False
+    name = sb._name_matcher("灵心要诀")
+    assert name("道具", None, ["道具", "灵心要诀", "描述"]) is True
+    assert name("灵心要诀", None, []) is True
+    assert name("道具", None, ["道具", "描述"]) is False
+
+
 def test_choice_catalog_possible_excludes_only_impossible_names():
     """双选一逐格悬停前的名称级排除（用户 2026-11-30）。
 
@@ -603,6 +628,48 @@ def test_choice_catalog_possible_excludes_only_impossible_names():
     # 等级类别候选：任何装备都可能达标，不做名称排除
     assert sb._choice_catalog_possible(
         [sb.task_info.GiveOffer("11~14级装备", 30)]) is None
+
+
+# 2026-12-09 实机双选一面板两列 OCR（坐标取自 18:57 截图）：追踪文案
+# 折行续行被漏读只剩金丹时，面板仍列着天书残卷四或六(3雅誉)/金丹(40雅誉)
+_CHOICE_PANEL_ITEMS = [
+    ("请从两种物品任选一种给予（雅誉不同）", (529, 264, 829, 285), 0.98),
+    ("待给予", (672, 318, 716, 341), 1.00),
+    ("物品", (676, 335, 709, 356), 1.00),
+    ("物品", (527, 381, 570, 404), 1.00),
+    ("天书残卷四或六", (568, 382, 665, 403), 1.00),
+    ("物品", (698, 382, 741, 404), 1.00),
+    ("金丹", (736, 384, 769, 404), 1.00),
+    ("雅誉", (527, 406, 573, 432), 1.00),
+    ("3", (568, 411, 587, 428), 1.00),
+    ("雅誉", (699, 408, 742, 431), 1.00),
+    ("40", (738, 411, 757, 428), 1.00),
+    ("确定", (672, 459, 718, 482), 1.00),
+    ("NPC：嬤嬤", (518, 615, 608, 637), 0.76),
+]
+
+
+def test_choice_panel_offers_fill_tracking_lost_line():
+    """追踪文案丢一种候选时按面板两列补齐（2026-12-09 实机）。
+
+    追踪只读到「金丹(40点雅誉)」（折行续行行首「)」被 OCR 漏读），面板
+    明明列着「天书残卷四或六(3点雅誉)」；不补齐时名称级排除把两个天书格
+    当「已登记非目标物品」跳过，双选一给与空转到超时。
+    """
+    track = sb.task_info.parse_give_offers(
+        "急人所急江湖历练任务快去找到一个金丹(40点雅誉)，并将其交给嬷嬷")
+    assert [(o.name, o.honor) for o in track] == [("金丹", 40)]
+    panel = sb._choice_panel_offers(_CHOICE_PANEL_ITEMS)
+    assert [(o.name, o.honor) for o in panel] == [
+        ("天书残卷四", 3), ("天书残卷六", 3), ("金丹", 40)]
+    offers = sb._merge_choice_offers(track, panel)
+    assert {"天书残卷四", "天书残卷六", "金丹"} <= {o.name for o in offers}
+    # 名称级排除不再把天书残卷格当非目标（旧行为：两格直接跳过）
+    assert sb._choice_catalog_possible(offers)("天书残卷") is True
+    # 逐格悬停的卷号 matcher 能接受真实提示框名
+    matchers, _all_reg = sb._choice_matchers(offers)
+    assert any(accept("天书残卷 第四卷", None, ["天书残卷 第四卷", "道具"])
+               for _label, accept in matchers)
 
 
 def test_unregistered_phrase_still_uses_full_grid_hover(monkeypatch):
@@ -698,6 +765,55 @@ def test_give_text_best_zooms_when_attr_name_dropped(monkeypatch):
     assert len(calls) == 1
 
 
+def test_give_text_best_zooms_when_level_category_unregistered(monkeypatch):
+    """等级类别查不到登记（宝宝装备掉字）触发 2x 重识别。
+
+    2026-12-09 实机「宝宝备」的推广：类别解析坏后 find_by_category_range
+    空候选，掉进未登记物品全格悬停永远给不出去。裸「装备」（11~14级
+    装备）是合法未登记类别（按提示框等级行判定），不重读。
+    """
+    bad = ("急人所急[江湖历练任务]快去找到一个1级或2级宝装备(4点雅誉)，"
+           "并将其交给村长")
+    good = ("急人所急[江湖历练任务]快去找到一个1级或2级宝宝装备(4点雅誉)，"
+            "并将其交给村长")
+    calls = []
+    monkeypatch.setattr(sb, "_give_text_zoom",
+                        lambda win: (calls.append(1), good)[1])
+    assert sb._give_text_best(object(), bad) == good
+    assert len(calls) == 1
+    # 类别已登记：文案完整，零额外 OCR
+    assert sb._give_text_best(object(), good) == good
+    assert len(calls) == 1
+    # 「11~14级装备」不依赖目录（双选一面板按等级行判定）：不触发重读
+    gear = ("急人所急[江湖历练任务]快去找到一个11~14级装备(30点雅誉)，"
+            "并将其交给空慈方丈")
+    assert sb._give_text_best(object(), gear) == gear
+    assert len(calls) == 1
+
+
+def test_give_panel_log_escalates_after_three_failures(monkeypatch):
+    """旧给与面板连续失败 3 次升级一条 ERROR，恢复后重新武装（用户规则）。
+
+    缺物环每 ~5s 重试一次，逐轮 WARN 会刷屏（2026-12-09 实机「千年寒铁」
+    缺物重试 227 条）；3 次后只留一条 ERROR，后续失败静默，换环重武装。
+    """
+    lines = []
+    monkeypatch.setattr(sb, "log",
+                        lambda msg, level="INFO": lines.append((level, msg)))
+    sb._GIVE_PANEL_STATE.update(key=None, fails=0, alerted=False)
+    for _ in range(5):
+        sb._give_panel_log("山神", False, "给与面板：缺物")
+    assert [lv for lv, _ in lines] == ["WARN", "WARN", "ERROR"]
+    lines.clear()
+    sb._give_panel_log("山神", True, "给与面板：已给与「千年寒铁」")
+    assert [lv for lv, _ in lines] == ["SYS", "SYS"]
+    assert "恢复正常" in lines[0][1]
+    # 换环（key 变化）重新武装
+    lines.clear()
+    sb._give_panel_log("村长", False, "给与面板：缺物")
+    assert [lv for lv, _ in lines] == ["WARN"]
+
+
 def test_give_npc_guard_zoom_retry_on_truncated_target(monkeypatch):
     """目标名与面板不匹配时先用追踪区 2x 重识别复核（2026-11-30 实机）。
 
@@ -765,6 +881,25 @@ def test_give_plan_level3_accessory_box_alternative_wording():
                  "找到一个三级不可培养盒子(2点雅誉)，并将其交给刘家婶"):
         ent = items.find_by_name(sb.parse_required_item(body) or body)
         assert ent is not None and ent.key == "sanjipeishihezi"
+
+
+def test_give_plan_tries_same_name_icon_variants():
+    """同名两款图标（灵宝天威印橙金/暗红印鉴）给与计划两款都尝试。
+
+    2026-12-09 实机：玩家背包里是第二款渲染，旧面板按图标定位候选格，
+    第一款模板找不到时必须继续用第二款图标再扫一轮，否则给与永远空转。
+    """
+    text = ("急人所急江湖历练任务快去找到一个灵宝天威印(7点雅誉)，"
+            "并将其交给余老")
+    attempts, _vols = sb._give_plan(text, sb.parse_required_item(text), None)
+    assert [(kind, name, ent.icon if ent is not None else None)
+            for kind, name, ent in attempts] == [
+        ("registered", "灵宝天威印", "item_lingbaotianweiyin.png"),
+        ("registered", "灵宝天威印", "item_lingbaotianweiyin_b.png")]
+    # 双选一图标快路径同样两款都参与面板定位
+    assert sb._choice_give_candidates(text) == [
+        ("item_lingbaotianweiyin.png", "灵宝天威印"),
+        ("item_lingbaotianweiyin_b.png", "灵宝天威印")]
 
 
 def test_parse_capture_map_and_match():
@@ -1476,6 +1611,35 @@ def test_courtyard_craft_guard_once_per_key(monkeypatch):
     assert calls == ["灵宝天威印"] * 3
 
 
+def test_courtyard_craft_guard_recovers_glued_honor_name(monkeypatch):
+    """雅誉括号开头被 OCR 丢掉（「灵宝天威印点雅誉」）→ 按规范名打造。
+
+    2026-12-09 实机：追踪「灵宝天威印(21点雅誉)」读成「灵宝天威印点
+    雅誉」，名称把「点雅誉」一起吞了（用户报告「物品错误，应该是
+    灵宝天威印」）。名称须剥掉雅誉片段，目录可打造条目用规范名。
+    """
+    text = ("急人所急[江湖历练任务]快去找到一个灵宝天威印点雅誉)，"
+            "并将其交给余老")
+    assert sb.parse_required_item(text) == "灵宝天威印"
+    # 「获得/获取N点雅誉」整段粘连同样剥掉
+    assert sb.parse_required_item(
+        "找到一个灵宝天威印获取21点雅誉)，并将其交给余老") == "灵宝天威印"
+    assert sb._courtyard_craft_item_name(
+        "灵宝天威印点雅誉", text) == "灵宝天威印"
+    calls = []
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_item",
+                        lambda win, name, prefix="", attr_value=None:
+                        (False, "背包未找到"))
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda win, item, prefix="":
+                        calls.append(item) or (True, "已打造"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard(
+        None, _give_track_items("快去找到一个灵宝天威印",
+                                "点雅誉)，并将其交给余老"), None)
+    assert calls == ["灵宝天威印"]
+
+
 def test_courtyard_craft_guard_bag_hit_skips_craft(monkeypatch):
     """背包已有任务物品 → 跳过庭院打造（用户 2026-11-28 规则）。"""
     calls = []
@@ -2173,6 +2337,62 @@ def test_ring_stats_complete_pads_remaining_rings(monkeypatch):
     # 本次会话从未读到环数：无从计算，不补计
     monkeypatch.setitem(sb._RING_STATE, "stat_ring", None)
     sb._ring_stats_complete()
+    assert counted == [sb.TOTAL_RINGS - 168 + 1]
+
+
+def _ring_stats_persist_env(monkeypatch):
+    """持久化基线环境：state.json 用内存 dict 模拟（跨进程重启）。"""
+    saved = {}
+    counted = []
+    monkeypatch.setitem(sb._RING_STATE, "stat_ring", None)
+    monkeypatch.setitem(sb._RING_STATE, "role", "role-x")
+    monkeypatch.setattr(sb.user_data, "get_state",
+                        lambda key, role=None, default=None:
+                        saved.get(key, default))
+    monkeypatch.setattr(sb.user_data, "set_state",
+                        lambda key, value, role=None:
+                        saved.__setitem__(key, value))
+    monkeypatch.setattr(sb.debug_overlay, "record_rounds",
+                        lambda n: counted.append(n))
+    return saved, counted
+
+
+def test_ring_stats_note_resumes_across_restart(monkeypatch):
+    """任务进程重启后从持久化基线续计，不把重启前环数丢掉。"""
+    saved, counted = _ring_stats_persist_env(monkeypatch)
+    sb._ring_stats_note(60)   # 首次读数：只建基线并持久化
+    assert counted == []
+    assert saved[sb._RING_STATS_KEY] == {"ring": 60, "done": False}
+    monkeypatch.setitem(sb._RING_STATE, "stat_ring", None)  # 进程重启
+    sb._ring_stats_note(64)
+    assert counted == [4]
+    assert saved[sb._RING_STATS_KEY]["ring"] == 64
+
+
+def test_ring_stats_note_rebuilds_for_new_chain_after_done(monkeypatch):
+    """已结算链（done）遇到更小读数：外部领取的新链，重建基线后可计。"""
+    saved, counted = _ring_stats_persist_env(monkeypatch)
+    saved[sb._RING_STATS_KEY] = {"ring": sb.TOTAL_RINGS, "done": True}
+    sb._ring_stats_note(1)
+    sb._ring_stats_note(4)
+    assert counted == [3]
+
+
+def test_ring_stats_reset_clears_persisted_baseline(monkeypatch):
+    saved, _ = _ring_stats_persist_env(monkeypatch)
+    saved[sb._RING_STATS_KEY] = {"ring": 287, "done": False}
+    sb._ring_stats_reset()
+    assert saved[sb._RING_STATS_KEY] is None
+
+
+def test_ring_stats_complete_uses_persisted_baseline(monkeypatch):
+    """本进程未读到环数但持久化基线在：完成时用它补计，且标记 done。"""
+    saved, counted = _ring_stats_persist_env(monkeypatch)
+    saved[sb._RING_STATS_KEY] = {"ring": 168, "done": False}
+    sb._ring_stats_complete()
+    assert counted == [sb.TOTAL_RINGS - 168 + 1]
+    assert saved[sb._RING_STATS_KEY] == {"ring": sb.TOTAL_RINGS, "done": True}
+    sb._ring_stats_complete()  # 已 done：重复完成路径不再补计
     assert counted == [sb.TOTAL_RINGS - 168 + 1]
 
 

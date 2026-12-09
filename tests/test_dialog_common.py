@@ -886,3 +886,23 @@ def test_fast_advance_transient_overlay_not_clicked(monkeypatch):
     monkeypatch.setattr(gate, "_walking", lambda *a, **k: False)
     assert gate._fast_advance(_Win(), prefix="测试", img=old) == 0
     assert clicks == []
+
+
+def test_click_green_option_filters_txwz_decoy(monkeypatch):
+    """天下无贼诱饵选项「天下无贼，只是一个梦。」永不参与候选。
+
+    2026-12-09 用户实机：渔村村长入口选项是裸「天下无贼」，与诱饵行
+    互为子串——子串直配会同时命中诱饵，误点诱饵只走一段剧情、不进
+    任务，白跑一轮。排除表与「放弃」同层（click_green_option_safe）。
+    """
+    seen = {}
+    monkeypatch.setattr(
+        dialog_common, "_click_green_option_once",
+        lambda win, items, img_np, text, prefix="":
+        seen.update(items=items, text=text) or True)
+    items = [_item("天下无贼，只是一个梦。", 500, 450),
+             _item("天下无贼", 450, 420)]
+    assert dialog_common.click_green_option_safe(
+        None, items, None, "天下无贼")
+    assert [t for t, _r, _s in seen["items"]] == ["天下无贼"]
+    assert seen["text"] == "天下无贼"

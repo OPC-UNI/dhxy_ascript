@@ -51,6 +51,12 @@ def test_parse_give_offers_variants():
     assert [(o.name, o.honor) for o in task_info.parse_give_offers(
         "找到属性13的炼妖石(获得5点雅誉)，并给予梅花仙")] == [
         ("属性13的炼妖石", 5)]
+    # OCR 把雅誉括号的「（」读成「）」：收尾括号不得带进物品名
+    # （2026-12-04/06 实机「三级佩饰盒子）(2点雅誉)」；一级/二级同名
+    # 未登记物品的关键词带「）」永远匹配不上悬停提示行）
+    assert [(o.name, o.honor) for o in task_info.parse_give_offers(
+        "找到一个三级佩饰盒子）(2点雅誉)，并将其交给红娘")] == [
+        ("三级佩饰盒子", 2)]
     assert task_info.parse_give_offers("无关文案") == []
 
 

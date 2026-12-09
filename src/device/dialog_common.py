@@ -169,7 +169,10 @@ def _click_green_option_once(win, items, img_np, text, prefix=""):
 # 时子串直配也会命中放弃行（2026-11-10 日志实测 3 次误点放弃选项）。
 # 放弃选项被打中可能丢掉已领取任务（哪怕还要二次确认），从候选行
 # 直接剔除、任何路径都不点；代价仅是目标为放弃选项时本轮不推进。
-DIALOG_OPTION_EXCLUDE = ("放弃",)
+# 「只是一个梦」：天下无贼入口对话的诱饵选项「天下无贼，只是一个梦。」
+# 与入口选项「天下无贼」（2026-12-09 渔村村长实机）互为子串——子串
+# 直配会同时命中诱饵行，误点只走一段剧情、不进任务，白跑一轮。
+DIALOG_OPTION_EXCLUDE = ("放弃", "只是一个梦")
 
 
 def click_green_option_safe(win, items, img_np, text, prefix=""):

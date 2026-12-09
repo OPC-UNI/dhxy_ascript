@@ -69,6 +69,13 @@ from ..device.dialog_common import DIALOG_FRAME_THRESHOLD, dialog_frame_score
 
 # ---- 入口/过程文案（OCR 判据）----
 ENTRY_OPTION_TEXT = "毛贼！休想逃！"     # 入口绿字选项（两种类型共用前缀）
+# 入口选项第二形态（2026-12-09 用户实机 渔村村长）：「天下无贼」标准
+# 对话框选项（同屏另有科举考试/我你有其他事情等 NPC 活动选项）。诱饵
+# 选项「天下无贼，只是一个梦。」含相同子串，必须排除——按「只是一个梦」
+# 标记判诱饵。调用方只传对话框区行：追踪面板标题「天下无贼[江湖历练
+# 任务]」含同一子串，混进来会每帧误判入口。
+ENTRY_OPTION_TEXT_ALT = "天下无贼"
+ENTRY_DECOY_MARK = "只是一个梦"
 # 入口对话提前区分类型（用户 2026-11-28 规则）：
 # - 竞技场型（打盗贼）：选项带「(130分以上即可通关)」后缀；
 # - 战斗型（放爆竹）：裸「毛贼！休想逃！」无后缀。
@@ -91,21 +98,29 @@ def classify_entry(dialog_text):
 
 
 def entry_option_present(dialog_text):
-    """入口选项「毛贼！休想逃！」是否在场（入口分型的独立证据）。
+    """入口选项是否在场（入口分型的独立证据；两种形态）。
+
+    - 「毛贼！休想逃！」：乌鸡国王后型入口；
+    - 裸「天下无贼」：渔村村长型入口（2026-12-09 用户实机，同屏另有
+      科举考试等 NPC 活动选项）——诱饵选项「天下无贼，只是一个梦。」
+      不得判成入口。
 
     2026-11-28 实机教训：入口判定不得依赖任务追踪面板文本——NPC 剧情
     对话期间追踪面板可能暂时不在场/OCR 读废（同日 23:24:31 日志：面板
     文本残缺，任务侧整段跳过分型与注入，裸选项被 follow 对话链直接
-    点掉，战斗以无计划开打并进入常规自动调度）。本选项文案仅本环出现，
-    命中即可独立证明本环。norm_text 去标点后精确包含；OCR 漏字时按
-    「毛贼」+「休想逃」双标记兜底。
+    点掉，战斗以无计划开打并进入常规自动调度）。上述选项文案仅本环
+    对话出现，命中即可独立证明本环（调用方只传对话框区行）。norm_text
+    去标点后精确包含；OCR 漏字时按「毛贼」+「休想逃」双标记兜底。
     """
     t = norm_text(dialog_text or "")
     if not t:
         return False
     if norm_text(ENTRY_OPTION_TEXT) in t:
         return True
-    return "毛贼" in t and "休想逃" in t
+    if "毛贼" in t and "休想逃" in t:
+        return True
+    return norm_text(ENTRY_OPTION_TEXT_ALT) in t \
+        and norm_text(ENTRY_DECOY_MARK) not in t
 
 
 # ---- 竞技场开始检测：顶部计分条黄色字 ----

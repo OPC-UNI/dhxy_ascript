@@ -403,7 +403,8 @@ DIALOG_OPTION_MAP = {
     "幽幽的缝隙，混杂着混沌气息的黑水从里面缓缓溢出。":"尝试清理",
     "老头子我最喜欢的，就是在这里钓鱼了~":"请将鱼竿借我一用！",
     # 星魂归位（2026-11-17 实机）：星官角木蛟开场选「是武尊神遣我过来帮忙的。」
-    # 后传送到四象禁地；到达星宿石的归位确认对话（状态机也点，表作兜底）
+    # 后传送到四象禁地；到达星宿石的归位确认对话（状态机也点，表作兜底——
+    # 任务在场时表让位给状态机，防抢先点击跳过 _done/phase，2026-12-09）
     "卦象显示，东方七宿": "是武尊神遣我过来帮忙的。",
     "感觉差不多到对应的星位": "星魂归位！",
     "这该怎么办呢，好担心":"是武尊神遣我过来帮忙的。",
@@ -3989,6 +3990,13 @@ def _click_known_dialog_option(win, items, img_np):
     返回是否已处理。
     """
     for dtxt, opts in DIALOG_OPTION_MAP.items():
+        if dtxt == _xinghun_minigame.XH_ARRIVE_DIALOG_TEXT \
+                and _xinghun_minigame.task_active(items):
+            # 星魂归位「到达星宿石」确认对话只由状态机处理：表抢先点
+            # 「星魂归位！」会跳过状态机的 _done/phase 推进，之后重复点
+            # 同一星宿石链接卡死（2026-12-09 实机「心」归位）。本帧状态
+            # 机未处理（选项未渲染等）时留待下一轮询，不抢点。
+            continue
         if not _dialog_text_present(items, dtxt):
             continue
         if isinstance(opts, str):

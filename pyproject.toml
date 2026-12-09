@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dhxy2"
-version = "2.16.22"
+version = "2.16.23"
 description = "Ascript Project Template"
 readme = "README.md"
 requires-python = ">=3.9"

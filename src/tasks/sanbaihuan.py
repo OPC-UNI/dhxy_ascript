@@ -316,7 +316,8 @@ _RING_STATE = {"no": None, "total": TOTAL_RINGS, "read_at": 0.0,
                "pause_used": None, "pause_limit": WEEKLY_PAUSE_LIMIT,
                "pause_week": None,
                # 成就统计基线：已计入轮次的环数（见 _ring_stats_note）
-               "stat_ring": None}
+               # role：基线持久化归属的角色（run_300huan 启动时写入）
+               "stat_ring": None, "role": None}
 _RING_STILL = PositionStillness()
 _RING_WALK = MoveWatch()  # 寻路信号：追踪点击宽限期 + 像素移动/站定/退避
 
@@ -574,6 +575,54 @@ def _publish_ring(win, ring, total=None, chains_done=None):
 # 接手前的环数算给本次运行）；新链领取由 _ring_stats_reset 显式重建
 # 基线；环数回退一律视为读数抖动（OCR 掉位）不计也不改基线——否则
 # 一次误读会把后续环数变化放大成成百上千环。
+#
+# 基线跨进程持久化（2026-12-09 用户实机）：任务进程被停止/重启时内存
+# 基线随进程丢失，重启后首次读数被当成新基线，重启前未刷新的环数全部
+# 白丢——当天 1→133 环连续推进只记到 60 次（其中一段 28→64 环的运行
+# 在 5 分钟刷新前被停掉，整段 36 环丢失）。基线按角色写 state.json，
+# 重启后继续累计；已标记 done 的基线遇到更小读数（外部/手动领取的新链）
+# 重建基线，防整条新链被当成回退抖动一条不记。回退仍不重建基线。
+
+_RING_STATS_KEY = "sanbaihuan_stat_ring"  # {"ring": N, "done": bool}
+
+
+def _ring_stats_saved(role):
+    """持久化基线 → {"ring", "done"}；无记录/损坏/无角色返回 None。"""
+    if not role:
+        return None  # 单测/未初始化：不读写持久化
+    try:
+        entry = user_data.get_state(_RING_STATS_KEY, role, None)
+    except Exception:
+        return None
+    if not isinstance(entry, dict):
+        return None
+    try:
+        ring = int(entry.get("ring") or 0)
+    except (TypeError, ValueError):
+        return None
+    return {"ring": ring, "done": bool(entry.get("done"))} if ring > 0 else None
+
+
+def _ring_stats_save(role, ring, done=False):
+    """写持久化基线（按角色 state.json，跨任务进程重启续计）。"""
+    if not role:
+        return
+    try:
+        user_data.set_state(_RING_STATS_KEY,
+                            {"ring": int(ring), "done": bool(done)}, role)
+    except Exception as e:
+        log(f"{TAG}成就基线持久化失败：{e}", "WARN")
+
+
+def _ring_stats_clear(role):
+    """清除持久化基线（新链领取时调用）。"""
+    if not role:
+        return
+    try:
+        user_data.set_state(_RING_STATS_KEY, None, role)
+    except Exception as e:
+        log(f"{TAG}成就基线清理失败：{e}", "WARN")
+
 
 def _ring_stats_note(ring):
     """读到当前环数：较上次前进 N 环 → 记 N 次轮次（n≤0 不参与）。"""
@@ -583,19 +632,34 @@ def _ring_stats_note(ring):
         return
     if ring <= 0:  # 0/None = 无任务读数：链完成由 _ring_stats_complete 结算
         return
+    role = _RING_STATE.get("role")
     prev = _RING_STATE.get("stat_ring")
     if prev is None:
+        saved = _ring_stats_saved(role)
+        if saved and saved["done"] and ring < saved["ring"]:
+            # 上一条链已结算（done）而当前读数更小：外部/手动领取了新链，
+            # 重建基线（否则新链整条被当成回退抖动，一条不记）。
+            _RING_STATE["stat_ring"] = ring
+            _ring_stats_save(role, ring)
+            return
+        prev = saved["ring"] if saved else None
+        if prev is not None:
+            _RING_STATE["stat_ring"] = prev  # 跨重启续计：从上次基线累计
+    if prev is None:
         _RING_STATE["stat_ring"] = ring  # 首次/新链基线，不计
+        _ring_stats_save(role, ring)
         return
     if ring <= prev:
         return  # 同环重复读；回退=读数抖动（新链走 _ring_stats_reset）
     _RING_STATE["stat_ring"] = ring
+    _ring_stats_save(role, ring)
     debug_overlay.record_rounds(ring - prev)
 
 
 def _ring_stats_reset():
     """新链领取（环数从 1/300 重开）：成就基线随新链重建。"""
     _RING_STATE["stat_ring"] = None
+    _ring_stats_clear(_RING_STATE.get("role"))
 
 
 def _ring_stats_complete():
@@ -603,11 +667,20 @@ def _ring_stats_complete():
 
     例：最后读到 168/300 → 链跑完补计 300-168+1=133 环；最后读到
     300/300（末环进行中）→ 补计 1 环。置信完成（任务栏 none）才调用。
+    基线持久化后，本进程未读到环数（启动探测失败但跟踪跑完）时用持久化
+    基线结算；已 done 的基线（同一链跨重启的重复完成路径）不重复补计。
     """
+    role = _RING_STATE.get("role")
+    saved = _ring_stats_saved(role)
+    if saved and saved["done"]:
+        return  # 已结算过的链（跨重启重复完成路径）：不重复补计
     prev = _RING_STATE.get("stat_ring")
+    if prev is None:
+        prev = saved["ring"] if saved else None
     if not prev:
         return  # 本次会话从未读到环数：无从计算，不补计
     _RING_STATE["stat_ring"] = TOTAL_RINGS
+    _ring_stats_save(role, TOTAL_RINGS, done=True)
     debug_overlay.record_rounds(TOTAL_RINGS - int(prev) + 1)
 
 
@@ -1247,7 +1320,8 @@ def run_loop(win, cycle_interval=3.0):
     _RING_STATE.update(no=None, total=TOTAL_RINGS, read_at=0.0, active=True,
                        panel_left=False, panel_retry_at=0.0,
                        pause_used=None, pause_limit=WEEKLY_PAUSE_LIMIT,
-                       pause_week=None, stat_ring=None)
+                       pause_week=None, stat_ring=None,
+                       role=_role_of(win))
     _RING_STILL.reset()
     _RING_WALK.reset()
     # 开始先读任务栏：无任务=0；暂停/运行读「目前环数」（用户 2026-11-28）
@@ -1738,11 +1812,18 @@ def parse_required_item(text):
 
     例：「快去找到一个猕猴桃(4点雅)，并将其交给黑熊精」→「猕猴桃」；
         「…天书残卷三或十（3点雅誉）…」→「天书残卷三或十」。
+    收尾括号一并去掉：OCR 常把「（4点雅誉）」的「（」读成「）」，
+    品名会带出「）」，关键词匹配不上提示行（2026-12-04 实机一级/
+    二级佩饰盒子悬停「读到 无」）。雅誉括号的**开头连同数字**被整段
+    丢掉时（「灵宝天威印(21点雅誉)」读成「灵宝天威印点雅誉」），尾部
+    粘着「N点雅誉」片段也要剥掉——物品名不会以「雅誉」结尾（2026-12-09
+    实机：庭院打造名称、给与关键词都带出「点雅誉」）。
     """
     m = _GIVE_ITEM_RE.search(text or "")
     if not m:
         return ""
-    return m.group(1).strip("。！!；;：: 、\"'“”")
+    name = m.group(1).strip("。！!；;: 、\"'“”）)】」』")
+    return re.sub(r"\s*(?:获得|获取)?\s*\d*\s*点?雅[誉]?\s*$", "", name)
 
 
 def _task_text_from_items(items):
@@ -1835,14 +1916,18 @@ def _resolve_attr_item_name(name):
 def _courtyard_craft_item_name(item, text):
     """给与物品名 → 打造判定用名（剥离「属性N的」前缀，掉字恢复规范名）。
 
-    「属性13的忆梦符」→ 属性解析的类别「忆梦符」；其它写法原样返回。
-    追踪文案掉字（「属性13的武袍」）时同样恢复为登记名「武帝袍」，否则
-    背包预检/庭院打造触发都认不出这件可打造物品。
+    「属性13的忆梦符」→ 属性解析的类别「忆梦符」；其它写法按物品目录的
+    可打造登记名归一（追踪 OCR 把名称读脏成「灵宝天威印点雅誉」时，
+    背包预检/状态键/打造日志必须按规范名「灵宝天威印」走，2026-12-09
+    实机）；未登记的可打造物品（灵宝前缀兜底）原样返回。追踪文案掉字
+    （「属性13的武袍」）时同样恢复为登记名「武帝袍」，否则背包预检/
+    庭院打造触发都认不出这件可打造物品。
     """
     _attr, cat = parse_required_attr_item(text)
     if cat and cat in (item or ""):
         return _resolve_attr_item_name(cat)
-    return item
+    ent = item_catalog.find_craftable(item or "")
+    return ent.name if ent is not None else item
 
 
 def _courtyard_craft_attr(item, text):
@@ -1929,6 +2014,7 @@ def _courtyard_craft_guard_impl(win, items, img_np):
         return
     text = _task_text_from_items(items)
     spec = _craftable_attr_category(text)
+    name = item  # 规范名兜底：预检异常时日志/打造仍用解析名
     try:
         if spec is not None:
             # 类别型属性给与（「属性13的炼妖石」/「9-12属性的炼妖石」）：
@@ -1956,11 +2042,11 @@ def _courtyard_craft_guard_impl(win, items, img_np):
         # 未命中也要留痕：预检报「只扫当前储物格」「面板不在前台」等
         # 过程信息是排查漏检（伍格未扫/提示框遮挡）的关键证据
         log(f"{TAG}背包预检：{binfo}", "INFO")
-    log(f"{TAG}任务需要可打造物品「{item}」（交给{target}），"
+    log(f"{TAG}任务需要可打造物品「{name}」（交给{target}），"
         f"先到庭院聚灵台打造", "SYS")
     ok, info = False, ""
     for attempt in range(1, COURTYARD_CRAFT_ATTEMPTS + 1):
-        ok, info = courtyard_craft.craft_item(win, item, prefix=TAG)
+        ok, info = courtyard_craft.craft_item(win, name, prefix=TAG)
         if ok:
             break
         if attempt < COURTYARD_CRAFT_ATTEMPTS:
@@ -2085,9 +2171,17 @@ _LEVEL_ITEM_RE = re.compile(
 
 
 def _normalize_level_category(cat):
-    """等级类给与的类别名归一（OCR「宝宝装各」→ 宝宝装备）。"""
+    """等级类给与的类别名归一（OCR「宝宝装各」「宝宝备」→ 宝宝装备）。
+
+    2026-12-09 实机：追踪「找到1级或2级宝宝装备」被读成「…宝宝备」
+    （丢「装」字），旧归一只认含「宝宝装」的变体，「宝宝备」原样进入
+    find_by_category_range → 空候选 → 掉进未登记物品全格悬停（关键词
+    「1级或2级宝宝备」对不上任何提示行），即使面板里有 1 级宝宝装备
+    也永远给不出去。等级类文案没有其它含「宝宝」的类别，[宝宝] 一并
+    归一到「宝宝装备」。
+    """
     cat = (cat or "").strip()
-    if "宝宝装" in cat:
+    if "宝宝" in cat:
         return "宝宝装备"
     return cat
 
@@ -2679,18 +2773,25 @@ def _give_plan(text, phrase, entry):
             offers, high_first=settings.load_give_honor_high_first())
         attempts, seen, vols = [], set(), set()
         for offer in ordered:
-            ent = item_catalog.find_by_name(offer.name)
-            if ent is None:
+            # 同名多条目（灵宝天威印两款印鉴图标，2026-12-09 实机）全部
+            # 作为候选逐个尝试；find_all_by_name 只认完全相等的名称/别名，
+            # 天书残卷第X卷这类子串匹配仍走 find_by_name 兜底
+            ents = item_catalog.find_all_by_name(offer.name)
+            if not ents:
+                ent = item_catalog.find_by_name(offer.name)
+                ents = [ent] if ent is not None else []
+            if not ents:
                 kind = ("alias" if item_catalog.alias_patterns(offer.name)
                         else "unknown")
                 attempts.append((kind, offer.name, None))
                 continue
-            if ent.key == "tianshu":
-                vols |= set(offer.volumes)
-            if ent.key in seen:
-                continue
-            seen.add(ent.key)
-            attempts.append(("registered", ent.name, ent))
+            for ent in ents:
+                if ent.key == "tianshu":
+                    vols |= set(offer.volumes)
+                if ent.key in seen:
+                    continue
+                seen.add(ent.key)
+                attempts.append(("registered", ent.name, ent))
         return attempts, vols
     attempts = []
     if phrase:
@@ -2713,20 +2814,29 @@ def _give_plan(text, phrase, entry):
     return attempts, set()
 
 
-def _choice_give_candidates(text):
-    """双选一面板候选：按雅誉偏好排序的已登记物品 [(icon, name)]。"""
-    offers = task_info.parse_give_offers(text)
+def _choice_give_candidates(text, offers=None):
+    """双选一面板候选：按雅誉偏好排序的已登记物品 [(icon, name)]。
+
+    offers 为调用方合并后的候选（面板补齐追踪丢行）；None 时从文本解析。
+    """
+    if offers is None:
+        offers = task_info.parse_give_offers(text)
     if not offers:
         return [(e.icon, e.name) for e in _registered_entries_in_text(text)]
     ordered = task_info.order_give_offers(
         offers, high_first=settings.load_give_honor_high_first())
     out, seen = [], set()
     for offer in ordered:
-        ent = item_catalog.find_by_name(offer.name)
-        if ent is None or ent.key in seen:
-            continue
-        seen.add(ent.key)
-        out.append((ent.icon, ent.name))
+        # 同名多条目（灵宝天威印两款印鉴图标）两款图标都参与面板定位
+        ents = item_catalog.find_all_by_name(offer.name)
+        if not ents:
+            ent = item_catalog.find_by_name(offer.name)
+            ents = [ent] if ent is not None else []
+        for ent in ents:
+            if ent.key in seen:
+                continue
+            seen.add(ent.key)
+            out.append((ent.icon, ent.name))
     return out
 
 
@@ -2879,14 +2989,37 @@ def _give_attr_name_inexact(text):
                 or item_catalog.find_all_by_name(cat))
 
 
+def _give_level_inexact(text):
+    """等级类别给与的类别是否查不到登记（OCR 掉/错字 → 2x 重识别）。
+
+    与 _give_attr_name_inexact 同法：宝宝装备被读成「宝宝备」时由
+    _normalize_level_category 归一，但更隐蔽的变体（丢「宝宝」等）仍会
+    让 find_by_category_range 空候选、掉进未登记物品全格悬停（关键词
+    对不上任何提示行，永远给不出去，2026-12-09 实机）。类别查不到登记
+    先 2x 校正文案。裸「装备」（「11~14级装备」）是合法的未登记类别
+    （候选按提示框等级行区间判定，不依赖目录），不触发重识别。
+    """
+    text = text or ""
+    offers = task_info.parse_give_offers(text) or [None]
+    for offer in offers:
+        level = parse_required_level_item(offer.name if offer is not None
+                                          else text)
+        if level is None or level[2] == "装备":
+            continue
+        if not item_catalog.find_by_category(level[2]):
+            return True
+    return False
+
+
 def _give_text_best(win, text):
     """给与文案取更完整者：原帧文本 vs 追踪区 2x 重识别。
 
     只在文案缺要素、含天书残卷（卷号列表易丢字）、等级/属性数值读到
-    不可能的值（「11~14」读成「1114」、「9-12属性」读成「912属性」）
-    或属性物品名查不到精确登记（「武帝袍」读成「武袍」）时重识别，其余
-    环零开销；两份都可用时取卷号更多/数值可信/名称可解析者（2x 实测
-    能读回分隔符，2026-11-28 实机）。
+    不可能的值（「11~14」读成「1114」、「9-12属性」读成「912属性」）、
+    属性物品名查不到精确登记（「武帝袍」读成「武袍」）或等级类别查不到
+    登记（「宝宝装备」掉字）时重识别，其余环零开销；两份都可用时取
+    卷号更多/数值可信/名称可解析者（2x 实测能读回分隔符，2026-11-28
+    实机）。
 
     卷号比较用集合差而不是个数（2026-12-03 实机）：动态跟踪区域的 1x
     读取把「天书残卷三或十」的最后「十」误读成「一」（{1,3}），追踪区
@@ -2898,8 +3031,9 @@ def _give_text_best(win, text):
     """
     suspect = _give_spec_suspect(text)
     inexact = _give_attr_name_inexact(text)
+    lv_inexact = _give_level_inexact(text)
     if _give_text_complete(text) and "天书残卷" not in text \
-            and not suspect and not inexact:
+            and not suspect and not inexact and not lv_inexact:
         return text
     alt = _give_text_zoom(win)
     if not alt or alt == text:
@@ -2913,7 +3047,9 @@ def _give_text_best(win, text):
             or (suspect and _give_text_complete(alt)
                 and not _give_spec_suspect(alt)) \
             or (inexact and _give_text_complete(alt)
-                and not _give_attr_name_inexact(alt)):
+                and not _give_attr_name_inexact(alt)) \
+            or (lv_inexact and _give_text_complete(alt)
+                and not _give_level_inexact(alt)):
         fixed = (f"（卷号 {sorted(vols_text)}→{sorted(vols_alt)}）"
                  if vols_fixed else "")
         log(f"{TAG}给与文案 2x 重识别补全{fixed}：{alt[:60]}", "INFO")
@@ -2921,19 +3057,23 @@ def _give_text_best(win, text):
     return text
 
 
-def _log_give_structure(items, text):
+def _log_give_structure(items, text, offers=None):
     """把追踪内容结构化后写一条日志（同一任务文案只写一次）。
 
     例：任务结构：名称「急人所急」所需物品 [千年魂石(40雅誉)、天书残卷
     一(3雅誉)、天书残卷二(3雅誉)]（高雅誉值优先）。物品列表用传入的
-    text 解析（可能是 2x 重识别补全后的文案，items 里的原始行可能丢字）。
+    text 解析（可能是 2x 重识别补全后的文案，items 里的原始行可能丢字）；
+    offers 为调用方已合并好的候选（双选一面板补齐追踪丢行），None 时
+    从文本解析。
     """
     if not text or text == _LAST_GIVE_STRUCT["sig"]:
         return
     info = task_info.parse_track_task(items, category=TASK_TITLE)
     if info is None:
         return
-    offers = tuple(task_info.parse_give_offers(text)) or info.offers
+    if offers is None:
+        offers = tuple(task_info.parse_give_offers(text)) or info.offers
+    offers = tuple(offers or ())
     if not offers:
         return
     _LAST_GIVE_STRUCT["sig"] = text
@@ -2983,6 +3123,32 @@ def _choice_give_log(key, ok, msg, detail=""):
         log(f"{TAG}{text}", "WARN")
 
 
+# 旧给与面板（储物格列 + 给与按钮）结果日志：缺物/找不到时该环每 ~5s 重试
+# 一次，逐轮 WARN 会刷屏（2026-12-09 实机「千年寒铁」缺物重试 227 条）——
+# 按用户规则连续失败 3 次升级一条 ERROR（红字+自动展开），恢复后重新武装。
+_GIVE_PANEL_STATE = {"key": None, "fails": 0, "alerted": False}
+
+
+def _give_panel_log(key, ok, msg):
+    """旧给与面板结果日志：连续失败 3 次升级一条 ERROR，恢复后重新武装。"""
+    st = _GIVE_PANEL_STATE
+    if st["key"] != key:
+        st.update(key=key, fails=0, alerted=False)
+    if ok:
+        if st["fails"] >= CHOICE_GIVE_ALERT:
+            log(f"{TAG}给与面板恢复正常", "SYS")
+        st.update(fails=0, alerted=False)
+        log(f"{TAG}{msg}", "SYS")
+        return
+    st["fails"] += 1
+    if st["fails"] >= CHOICE_GIVE_ALERT:
+        if not st["alerted"]:
+            st["alerted"] = True
+            log(f"{TAG}{msg}（连续 {st['fails']} 次失败）", "ERROR")
+    else:
+        log(f"{TAG}{msg}", "WARN")
+
+
 def _level_matcher(low, high):
     """等级类别候选：提示框等级落在 [low, high] 即可交。"""
     def accept(_name, level, _lines=None):
@@ -3006,16 +3172,29 @@ def _attr_matcher(low, high):
 
 
 def _name_matcher(keyword):
-    """按提示框物品名匹配（已登记规范名 / 未登记文案名互含兜底在外面）。"""
-    def accept(name, _level, _lines=None):
-        return bool(name) and keyword in name
+    """按提示框物品名匹配（已登记规范名 / 未登记文案名互含兜底在外面）。
+
+    名称行之外也扫提示框全部行：标题被 OCR 拆框后名称行可能只剩碎片
+    （2026-12-09 实机「灵心要诀」被最短行启发式挤掉），整行文本里仍有
+    完整名字时按行命中。
+    """
+    def accept(name, _level, lines=None):
+        if name and keyword in name:
+            return True
+        return any(keyword in t for t in (lines or ()) if t)
     return accept
 
 
 def _volume_matcher(volumes):
-    """天书残卷按卷号（提示名「天书残卷 第三卷」）匹配。"""
-    def accept(name, _level, _lines=None):
-        return volume_of(name) in volumes
+    """天书残卷按卷号（提示名「天书残卷 第三卷」）匹配。
+
+    名称行读到碎片（「天」「卷一」）时同样按提示框整行文本找卷号
+    （2026-12-09 实机：双选一面板标题被拆框，名称行碎片卷号解析不出）。
+    """
+    def accept(name, _level, lines=None):
+        if volume_of(name) in volumes:
+            return True
+        return any(volume_of(t) in volumes for t in (lines or ()) if t)
     return accept
 
 
@@ -3032,6 +3211,50 @@ def _alias_matcher(pattern):
             texts = [name]
         return any(pattern.search(t) for t in texts)
     return accept
+
+
+def _choice_panel_offers(items):
+    """从双选一面板两列读回候选 → GiveOffer（追踪文案丢行时的权威兜底）。"""
+    offers = []
+    for name, honor in give_flow.choice_panel_options(items):
+        offers.extend(task_info.offer_from_name(name, honor))
+    return offers
+
+
+def _offer_related(a, b):
+    """同一天书卷号或名称同族 → 视为同一候选（合并去重用）。"""
+    return bool(set(a.volumes) & set(b.volumes)) \
+        or give_flow.names_related(a.name, b.name)
+
+
+def _merge_choice_offers(track_offers, panel_offers):
+    """面板候选并入追踪解析：面板补丢行，雅誉值优先沿用追踪读数。
+
+    2026-12-09 实机「急人所急…金丹(40点雅誉)或天书残卷四或六(3点雅誉)」：
+    追踪文案折行续行（行首「)」）被 OCR 漏读，解析只剩金丹(40雅誉)；
+    面板明明列着天书残卷四或六(3雅誉)，名称级排除却把两个天书格当
+    「已登记非目标物品」跳过，双选一给与空转到超时。以面板两列为准补齐
+    丢失的候选（追踪侧多出的候选也保留，面板物品格只列可交物品，多一个
+    候选不会给错，只会多悬停）。面板雅誉数字常读不到，同一候选沿用追踪
+    侧的雅誉值，排序/日志保持原口径。
+    """
+    track_offers = list(track_offers or ())
+    if not panel_offers:
+        return track_offers
+    merged = []
+    for po in panel_offers:
+        honor = po.honor
+        if honor is None:
+            for to in track_offers:
+                if _offer_related(to, po):
+                    honor = to.honor
+                    break
+        merged.append(task_info.GiveOffer(
+            name=po.name, honor=honor, volumes=po.volumes))
+    for to in track_offers:
+        if not any(_offer_related(to, po) for po in panel_offers):
+            merged.append(to)
+    return merged
 
 
 def _choice_matchers(offers):
@@ -3191,6 +3414,8 @@ def _choice_give_tick(win, items, img_np):
     再点确定。未点确定不会给出去，点已选中的物品不会取消选择
     （2026-11-27 实机验证），重试安全。
 
+    候选来源 = 追踪文案解析 ∪ 面板两列「物品/雅誉」（2026-12-09：追踪
+    文案折行续行被 OCR 漏读时面板补齐，防名称级排除把可交物品格跳过）。
     全部候选已登记图标模板时走图标快路径（一帧批量定位）；含未登记/
     等级类别候选（「11~14级装备」）时逐占用格悬停读提示框——图标路径
     无法定位未登记物品，也无法按雅誉偏好比较它们。逐格判定还能识别
@@ -3205,7 +3430,11 @@ def _choice_give_tick(win, items, img_np):
         return True
     _LAST_GIVE_TRY = now
     text = _give_text_best(win, _task_text_from_items(items))
-    _log_give_structure(items, text)
+    # 面板两列出当前可交物品：追踪文案折行续行被 OCR 漏读时补齐候选
+    # （2026-12-09 实机金丹/天书二选一只读到金丹，天书格被名称排除）
+    track_offers = task_info.parse_give_offers(text)
+    offers = _merge_choice_offers(track_offers, _choice_panel_offers(items))
+    _log_give_structure(items, text, offers=offers)
     target = parse_give_target_from_items(items)
     npc = give_flow.read_give_npc(
         win, region=give_flow.GIVE_CHOICE_NPC_REGION)
@@ -3220,10 +3449,9 @@ def _choice_give_tick(win, items, img_np):
         _choice_give_log(key, False, "双选一给与：任务等级/属性区间读取异常",
                          f"（{text[:40]}），本轮不给与")
         return True
-    offers = task_info.parse_give_offers(text)
     matchers, all_registered = _choice_matchers(offers)
     if all_registered or not offers:
-        candidates = _choice_give_candidates(text)
+        candidates = _choice_give_candidates(text, offers=offers)
         if not candidates:
             _choice_give_log(key, False, "双选一给与面板未解析到可交物品",
                              f"（任务文案：{text[:40]}）")
@@ -3366,8 +3594,10 @@ def _extra_dialog_handler(win, items, img_np):
             ok, info = give_flow.pick_and_give_level(
                 win, pairs, attr_lo, attr_hi, prefix=TAG,
                 family=level_category)
-            log(f"{TAG}给与面板：等级类别「{level_category}」{req}级 候选 "
-                f"{names} → {info}", "SYS" if ok else "WARN")
+            _give_panel_log(
+                norm_text(target) or "give", ok,
+                f"给与面板：等级类别「{level_category}」{req}级 候选 "
+                f"{names} → {info}")
         else:
             # 属性+具体物品名（「属性13的云罗帐」）接受两种形态：庭院打造
             # 任务道具（名称自带「属性N的」前缀、无抗性行）或普通同名
@@ -3381,8 +3611,10 @@ def _extra_dialog_handler(win, items, img_np):
                 named_attr_item=named_attr_item,
                 family="" if named_attr_item else attr_category)
             kind = "物品" if named_attr_item else "类别"
-            log(f"{TAG}给与面板：{kind}「{attr_category}」属性{req} 候选 "
-                f"{names} → {info}", "SYS" if ok else "WARN")
+            _give_panel_log(
+                norm_text(target) or "give", ok,
+                f"给与面板：{kind}「{attr_category}」属性{req} 候选 "
+                f"{names} → {info}")
         return True
     if not phrase and entry is None:
         log(f"{TAG}给与面板已打开但未解析到物品名"
@@ -3427,7 +3659,8 @@ def _extra_dialog_handler(win, items, img_np):
             ok, info = give_flow.pick_and_give_any(
                 win, accept=accept, keyword=pattern, prefix=TAG,
                 catalog_possible=possible)
-        log(f"{TAG}给与面板：{detail} → {info}", "SYS" if ok else "WARN")
+        _give_panel_log(norm_text(target) or "give", ok,
+                        f"给与面板：{detail} → {info}")
         if ok:
             return True
     return True
@@ -3459,7 +3692,13 @@ TASK_ACCEPT_OPTIONS = ("一切就交给我吧", "交给我吧",
                        # 验证）：入口选项「帮忙整理货物(达到5000即可)」→
                        # 货物成山面板（见 minigames/sanbaihuan_huowu.py）
                        "帮忙整理货物",
-                       txwz.ENTRY_OPTION_TEXT)
+                       # 天下无贼两种入口：乌鸡国王后「毛贼！休想逃！」；
+                       # 渔村村长裸「天下无贼」标准选项（2026-12-09 用户
+                       # 实机；同屏科举考试等其它活动选项不能点）。顺序
+                       # 保持毛贼在前——乌鸡王后屏另有诱饵「天下无贼，
+                       # 只是一个梦。」（已在 dialog_common 选项排除表）
+                       txwz.ENTRY_OPTION_TEXT,
+                       txwz.ENTRY_OPTION_TEXT_ALT)
 
 
 # ---- 挖宝类环（用户 2026-11-26）----
@@ -3779,8 +4018,14 @@ def _txwz_tick(win, items, img_np, img):
     """
     text = _task_text_from_items(items)
     dlg_text = "".join(t for t, _r, s in (items or []) if s >= 0.55)
+    # 入口选项判定只看对话框区行（x≥PANEL_MAX_X）：第二形态入口是裸
+    # 「天下无贼」选项（2026-12-09 渔村村长实机），追踪面板标题
+    # 「天下无贼[江湖历练任务]」含同一子串，混进来会每帧误判入口并
+    # 提前按战斗型注入爆竹计划
+    option_text = "".join(t for t, r, s in (items or [])
+                          if s >= 0.55 and r[0] >= task_tracker.PANEL_MAX_X)
     ring_active = _txwz_ring(text)
-    entry_visible = txwz.entry_option_present(dlg_text)
+    entry_visible = txwz.entry_option_present(option_text)
     # 战斗型：战斗线程已确认在战斗 → 爆竹计划接管，本模块不做竞技场/重试
     if battle_lib.watch_in_battle():
         _TXWZ_STATE["battle_seen"] = True

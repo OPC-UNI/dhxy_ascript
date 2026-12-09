@@ -72,6 +72,7 @@ from ..device import task_tracker
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
                                     StoryDialogDismisser,
                                     _click_green_option_once,
+                                    _dialog_text_present,
                                     dialog_frame_score)
 
 # 触发词：追踪面板任务名 + 四象禁地执行阶段特征词（NPC 阶段追踪
@@ -79,6 +80,11 @@ from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
 # 由 follow 引擎绿字点击 + 任务对话表走完入口）
 XH_TASK_KEYWORD = "星魂归位"
 XH_SCENE_KEYWORD = "星宿石"
+# 星宿石到达确认对话文案（与 mingwang.DIALOG_OPTION_MAP 同键）：判定走
+# 共享模糊匹配，容忍 OCR 漏字/误读/拆行（2026-12-09 实机「心」归位帧
+# 原始子串判据未命中，通用对话表抢先点了「星魂归位！」→ 状态机
+# _done/phase 未推进，之后重复点「心之星宿石」链接卡死）
+XH_ARRIVE_DIALOG_TEXT = "感觉差不多到对应的星位"
 # 星魂/星宿石元素与 OCR 形近字别名（实机：氐→氏、尾→尼、箕→页）
 XH_ELEMENTS = (
     ("箕", ("箕", "其", "页")),
@@ -212,6 +218,11 @@ def scene_active(items):
     """是否处于四象禁地执行阶段（任务名 + 星宿石文案同时在场）。"""
     sig = _sig(items)
     return XH_TASK_KEYWORD in sig and XH_SCENE_KEYWORD in sig
+
+
+def task_active(items):
+    """追踪签名含「星魂归位」任务名（到达确认对话只可能属本任务）。"""
+    return XH_TASK_KEYWORD in _sig(items)
 
 
 def _frame(win, items, frame_fn):
@@ -424,9 +435,17 @@ def _soul_dialog_present(items):
 
 
 def _arrive_dialog_present(items):
-    """星宿石到达确认对话在场（「感觉差不多到对应的星位了…」）。"""
-    return any(("差不多到对应" in t or "让星魂归位" in t)
-               and s >= 0.55 and r[0] >= task_tracker.PANEL_MAX_X
+    """星宿石到达确认对话在场（「感觉差不多到对应的星位了…」）。
+
+    与通用对话表同判据走共享模糊匹配（_dialog_text_present：逐行 +
+    全文拼接，阈值 0.85 抗单字误读/拆行）；保留「让星魂归位」原样
+    子串兜底。只看对话区行（x≥PANEL_MAX_X），防追踪面板同词误判。
+    """
+    dlg_items = [it for it in items if it[1][0] >= task_tracker.PANEL_MAX_X]
+    if _dialog_text_present(dlg_items, XH_ARRIVE_DIALOG_TEXT):
+        return True
+    return any("让星魂归位" in t and s >= 0.55
+               and r[0] >= task_tracker.PANEL_MAX_X
                for t, r, s in items)
 
 
@@ -751,7 +770,13 @@ def handle(win, items, img_np, frame_fn=None, prefix="[名望] "):
                 reset()
         return False
     _missing = 0
-    if XH_SCENE_KEYWORD not in sig:
+    if XH_SCENE_KEYWORD not in sig \
+            and not (_phase == 1 and _arrive_dialog_present(items)):
+        # 追踪「星宿石」行可能瞬时整行漏检（低对比度，2026-11-19）：到达
+        # 归位确认对话在场且已处于带魂阶段（phase 1）= 明确在星宿石处，
+        # 仍按场景处理。否则本帧会交回通用对话表抢先点「星魂归位！」，
+        # 状态机 _done/phase 不推进、随后重复点同一星宿石链接卡死
+        # （2026-12-09 实机「心」归位）。
         return False
     if frame_fn is not None:
         _frame_pos = _FRAME_UNSET  # 新轮询：位置按本 items 重读

@@ -14,7 +14,7 @@ workflow 均可复用；天书卷号解析从 tasks/sanbaihuan 下沉到这里
 （parse_volumes / volume_of），避免任务模块重复维护正则。
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Tuple
 
 from . import task_tracker
@@ -147,6 +147,22 @@ def parse_track_task(items, category="江湖历练任务"):
                      offers=tuple(parse_give_offers(content)))
 
 
+def offer_from_name(name, honor=None):
+    """物品名 + 雅誉 → GiveOffer 元组（天书残卷按卷展开，同一雅誉值）。
+
+    追踪文案解析与双选一面板（面板两列直接给出物品名/雅誉）共用同一
+    卷号展开规则：`天书残卷四或六` → 天书残卷四(4)/天书残卷六(6)。
+    """
+    name = (name or "").strip()
+    if not name:
+        return ()
+    vols = parse_volumes(name)
+    if "天书残卷" in name and vols:
+        return tuple(GiveOffer(name="天书残卷" + _CN_OF[v], honor=honor,
+                               volumes=(v,)) for v in sorted(vols))
+    return (GiveOffer(name=name, honor=honor),)
+
+
 def parse_give_offers(text):
     """给与文案 → 所需物品结构化列表（天书按卷展开，共享同一雅誉值）。
 
@@ -159,18 +175,16 @@ def parse_give_offers(text):
     offers = []
     for om in _OFFER_RE.finditer(m.group(1)):
         raw_name = (om.group(1) or "").strip().lstrip("或").strip(" 　")
+        # OCR 把雅誉括号的「（」误读成「）」时（2026-12-04/06 实机
+        # 「三级佩饰盒子）(2点雅誉)」），收尾括号会带进物品名；未登记
+        # 物品按品名逐格悬停匹配提示行，带括号的关键词永远匹配不上
+        # （一级/二级佩饰盒子实机「读到 无」）。名称必须干净。
+        raw_name = raw_name.rstrip("）)】」』").strip(" 　")
         if not raw_name:
             continue
         honor = int(om.group(2))
-        vols = parse_volumes(raw_name)
-        if "天书残卷" in raw_name and vols:
-            for v in sorted(vols):
-                offers.append(GiveOffer(
-                    name="天书残卷" + _CN_OF[v], honor=honor,
-                    volumes=(v,), raw=om.group(0)))
-        else:
-            offers.append(GiveOffer(name=raw_name, honor=honor,
-                                    raw=om.group(0)))
+        for offer in offer_from_name(raw_name, honor):
+            offers.append(replace(offer, raw=om.group(0)))
     return offers
 
 

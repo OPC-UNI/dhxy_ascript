@@ -1115,6 +1115,76 @@ def give_choice_panel_in_items(items):
     return n_yayu >= 2
 
 
+def choice_panel_options(items):
+    """双选一面板两列「物品 <名称>」「雅誉 <N>」→ [(名称, 雅誉|None), ...]。
+
+    面板上半部同时列出本次的两种可选物品及各自雅誉（左/右两列）。追踪
+    文案折行时续行行首是「)」，OCR 偶发整行漏读（2026-12-09 实机
+    「金丹(40点雅誉)或天书残卷四或六(3点雅誉)」只剩金丹），任务文案解析
+    少一种候选后，名称级排除会把真正的可交物品格（天书残卷）全跳过，
+    给与空转到超时。面板两列是当前面板的权威候选：按同行「物品」标签
+    配对名称行、按同列下方「雅誉」行读雅誉值（数字太小读不到时置 None）。
+    只在对话区（x≥400）找，左侧追踪文本不参与。
+    """
+    rows = [((txt or "").strip(), rect) for txt, rect, score in (items or [])
+            if score >= 0.55 and rect[0] >= 400]
+    options, seen = [], set()
+    for txt, rect in rows:
+        if not txt.startswith("物品"):
+            continue
+        rest = txt[len("物品"):].lstrip("：: ")
+        if rest:  # OCR 把「物品」标签和名称并成一行
+            pair = (rest, rect)
+        else:
+            cy = (rect[1] + rect[3]) / 2.0
+            pair = None
+            for txt2, rect2 in rows:
+                if not txt2 or txt2.startswith("物品") \
+                        or "雅誉" in txt2 or txt2.startswith("待给予") \
+                        or "任选" in txt2 or "确定" in txt2 \
+                        or txt2.startswith("NPC"):
+                    continue
+                if abs((rect2[1] + rect2[3]) / 2.0 - cy) > 12:
+                    continue
+                if not 15 <= rect2[0] - rect[0] <= 90:
+                    continue  # 名称在标签右侧同列（雅誉左侧「3」不算）
+                if pair is None or rect2[0] < pair[1][0]:
+                    pair = (txt2, rect2)
+        if pair is None or not pair[0]:
+            continue
+        key = re.sub(r"\s+", "", pair[0])
+        if key in seen:
+            continue
+        seen.add(key)
+        options.append((pair[0], _choice_option_honor(rows, pair[1])))
+    return options
+
+
+def _choice_option_honor(rows, name_rect):
+    """名称列下方的雅誉值：同行「雅誉N」或右侧纯数字行；读不到 None。"""
+    for txt, rect in rows:
+        if "雅誉" not in txt:
+            continue
+        cy = (rect[1] + rect[3]) / 2.0
+        if not (name_rect[3] - 6 <= cy <= name_rect[3] + 40):
+            continue
+        if not (name_rect[0] - 60 <= rect[0] <= name_rect[0] + 30):
+            continue
+        m = re.search(r"\d+", txt)
+        if m:
+            return int(m.group(0))
+        for txt2, rect2 in rows:
+            if not re.fullmatch(r"\d+", txt2):
+                continue
+            if abs((rect2[1] + rect2[3]) / 2.0 - cy) > 12:
+                continue
+            if not (rect[2] - 10 <= rect2[0] <= rect[2] + 120):
+                continue
+            return int(txt2)
+        return None
+    return None
+
+
 def _choice_panel_still_open(win):
     """换件重试前复核面板仍在场（防确定延迟关面板后点击落到世界）。
 
@@ -1261,6 +1331,10 @@ CHOICE_TOOLTIP_DIFF = 60            # 帧差阈值（三通道和）
 CHOICE_TOOLTIP_MIN_AREA = 2000      # 提示框遮罩最小面积（实机 ~34000）
 CHOICE_TOOLTIP_MAX_RATIO = 0.6      # 超过带区面积该比例视为画面异常，丢弃
 CHOICE_TOOLTIP_DARK_SUM = 150       # 提示框底色亮度上界（三通道和，实机 60-90）
+# 双选一面板悬停后等提示框完全渲染。2026-12-09 实机：0.75s（TOOLTIP_WAIT）
+# 截到半渲染提示框，标题读成「天」「卷一」碎片、整行读成左侧透出的竖排
+# 「道具」标签；本面板读格本来就是 ~2s 级慢路径，多等 0.45s 换准确更值。
+CHOICE_TOOLTIP_WAIT = 1.2
 CHOICE_EMPTY_RECHECK_WAIT = 0.5     # 全空复核（防面板刚开、物品未渲染）
 # 选中复核：点击后格子出现 2px 红框（实机选中 402 红像素、未选中 0），
 # 只数格子外圈防红色物品图标误判。
@@ -1387,12 +1461,44 @@ def parse_tooltip_level(text):
     return None
 
 
+def _merge_tooltip_rows(lines):
+    """提示框 OCR 行 → 按视觉行合并文本行（同行拆框拼接 + 竖排标签过滤）。
+
+    2026-12-09 实机（双选一面板悬停天书残卷/灵心要诀）：提示框标题被
+    OCR 拆成多个同行框（「天书残卷」+「第二卷」，名称行只剩「天」「卷一」
+    碎片），且提示框深色半透明底会透出左侧竖排分类标签「道具」——旧
+    「前 3 行取最短」启发式把碎片/标签当物品名，卷号 matcher 全不命中。
+    先丢弃窄高竖排标签，再把同一视觉行（y 中心差 ≤10px）的框按 x 序
+    拼回整行；行序按 y。返回合并后的文本行列表。
+    """
+    rows = []
+    for t, r, _s in lines or ():
+        w = (r[2] - r[0]) if r else 0
+        h = (r[3] - r[1]) if r else 0
+        if w and h > w * 1.3 and w < 40:
+            continue  # 竖排分类标签（道具/药品…），不是物品名/描述
+        cy = (r[1] + r[3]) / 2 if r else 0.0
+        x0 = r[0] if r else 0
+        for row in rows:
+            if abs(row["cy"] - cy) <= 10:
+                row["cells"].append((x0, t))
+                break
+        else:
+            rows.append({"cy": cy, "cells": [(x0, t)]})
+    merged = []
+    for row in sorted(rows, key=lambda rr: rr["cy"]):
+        cells = sorted(row["cells"], key=lambda c: c[0])
+        merged.append("".join(t for _x, t in cells))
+    return merged
+
+
 def read_choice_cell(win, pt, prefix=""):
     """悬停双选一面板物品格 → (物品名, 等级, 提示框文本行)。
 
     停光标清残留提示框 → 截基线帧 → 悬停目标格 → 等提示框渲染 → 截帧 →
-    帧差定位提示框只 OCR 提示框区域。名称取提示框最上方几行里最短的一行
-    （标题行，描述行更长）；等级按 parse_tooltip_level 读。空格悬停不出现
+    帧差定位提示框只 OCR 提示框区域。OCR 行先经 _merge_tooltip_rows 合并
+    同行拆框、过滤竖排分类标签，再取最上方几行里最短的一行作名称（标题
+    行，描述行更长）；等级按 parse_tooltip_level 读。空格悬停不出现
     提示框 → (None, None, [])。
     """
     park_cursor(win)
@@ -1401,7 +1507,7 @@ def read_choice_cell(win, pt, prefix=""):
         return None, None, []
     if not _hover(win, pt[0], pt[1]):
         return None, None, []
-    time.sleep(TOOLTIP_WAIT)
+    time.sleep(CHOICE_TOOLTIP_WAIT)
     hover = win.capture(force_activate=False)
     if hover is None:
         return None, None, []
@@ -1412,18 +1518,17 @@ def read_choice_cell(win, pt, prefix=""):
         items, _ = game_map.ocr_region(hover, box)
     except Exception:  # noqa: BLE001 —— OCR 异常按未读到提示框处理
         return None, None, []
-    lines = sorted(
-        [(t, r, s) for t, r, s in items or [] if s >= 0.55 and t],
-        key=lambda it: (it[1][1], it[1][0]))
-    if not lines:
+    merged = _merge_tooltip_rows(
+        [(t, r, s) for t, r, s in items or [] if s >= 0.55 and t])
+    if not merged:
         return None, None, []
-    name = min((t for t, _r, _s in lines[:3]), key=len)
+    name = min(merged[:3], key=len)
     level = None
-    for t, _r, _s in lines:
+    for t in merged:
         level = parse_tooltip_level(t)
         if level is not None:
             break
-    return name, level, [t for t, _r, _s in lines]
+    return name, level, merged
 
 
 def _matcher_hit(accept, name, level, lines):
@@ -1571,8 +1676,23 @@ def pick_choice_by_grid(win, matchers, prefix="", catalog_possible=None):
             time.sleep(CANDIDATE_GAP)
         if chosen is None:
             chosen = _choose()
+        if chosen is None and pending:
+            # 用户规则（2026-12-09 复述，2026-11-28 既定）：双选一面板里
+            # 列出来的物品都是本次可交的——提示框名称/等级读不出来（如实机
+            # 标题被 OCR 拆成「天」「卷一」碎片，卷号 matcher 全不命中）时
+            # 按格子顺序任选提交，不得空转到超时；雅誉偏好只在能识别时
+            # 生效（matchers 已按偏好排序，高优先在前）。已按登记图标
+            # 排除的格（pending 之外）不参与，防止类名别名环误提非目标。
+            free = [pt for pt in pending if pt not in failed]
+            if free:
+                pt = free[0]
+                name = next((n for p, n, _lv, _ls in reads if p == pt),
+                            None)
+                chosen = (pt, name or "面板可交物品", "面板可交物品兜底")
+                log(f"{prefix}双选一给与：候选名称未识别，按面板列出的"
+                    f"可交物品提交第 {len(reads)} 格", "SYS")
         if chosen is None:
-            break  # 没有可试候选：已读格都不满足且没有剩余格
+            break  # 没有可试候选：所有候选格都试过且面板仍未关闭
         pt, name, label = chosen
         chosen = None
         park_cursor(win)  # 提示框可能盖住确定按钮

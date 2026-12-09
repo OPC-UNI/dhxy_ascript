@@ -726,6 +726,32 @@ def test_dismiss_claim_dialog_uses_frame_gate(monkeypatch):
     assert ok and called == ["名望"] and "关闭" in info
 
 
+def test_known_dialog_table_skips_xinghun_arrive_when_task_active(monkeypatch):
+    """星魂归位任务在场时，通用对话表不得抢点到达确认「星魂归位！」。
+
+    2026-12-09 实机「心」归位：状态机因追踪「星宿石」行漏检未处理该帧，
+    通用表抢先点掉到达选项 → _done/phase 未推进、重复点星宿石链接卡死。
+    任务不在追踪面板（无「星魂归位」任务名）时保留兜底点击。
+    """
+    clicked = []
+    monkeypatch.setattr(
+        mingwang, "_click_green_option_once",
+        lambda *a, **k: clicked.append(a[3]) or True)
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    tracker = ("[日常]星魂归位[山河名望]", [14, 232, 204, 252], 0.97)
+    arrive = ("感觉差不多到对应的星位了，是否让星魂归位？",
+              [437, 381, 751, 400], 1.0)
+    option = ("星魂归位！", [436, 401, 508, 421], 0.998)
+    # 任务名在场：跳过，等待星魂状态机处理
+    assert mingwang._click_known_dialog_option(
+        object(), [tracker, arrive, option], frame) is False
+    assert clicked == []
+    # 任务名不在场：保留通用表兜底
+    assert mingwang._click_known_dialog_option(
+        object(), [arrive, option], frame) is True
+    assert clicked == ["星魂归位！"]
+
+
 def test_dismiss_claim_dialog_clicks_known_option(monkeypatch):
     """领取后对话框是选项对话（五庄封印）→ 先点选项，不点屏幕中间。"""
     win = _FakeWin([_pil(_noise_bgr(seed=12))])

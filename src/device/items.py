@@ -155,8 +155,20 @@ ITEMS = {
         "300环给与（用户 2026-11-27 提供 47x47）"),
     "lingbaotianweiyin": ItemDef(
         "lingbaotianweiyin", "灵宝天威印", "item_lingbaotianweiyin.png", BAG,
-        "300环给与（用户 2026-11-27 提供 48x48）",
-        aliases=("灵宝天成印",), craftable=True),
+        "300环给与（用户 2026-11-27 提供 48x48 整格截图：橙金印鉴款；"
+        "2026-12-09 改 full_cell 裁中心区匹配——整图带数量角标时仅 0.68 "
+        "未命中，裁中心区同格 0.968）",
+        aliases=("灵宝天成印",), craftable=True, full_cell=True),
+    # 灵宝天威印第二款图标（用户 2026-12-09 实机指出：暗红印鉴款）。
+    # 同一物品两种渲染，背包预检/给与必须两款都认；同名多条目由
+    # find_all_by_name 统一取回（见 courtyard_craft.bag_has_item、
+    # sanbaihuan._give_plan）。2026-12-09 长相思背包实采，48x48 整格
+    # 截图（裁中心区同格 1.000）。
+    "lingbaotianweiyin_b": ItemDef(
+        "lingbaotianweiyin_b", "灵宝天威印",
+        "item_lingbaotianweiyin_b.png", BAG,
+        "300环给与-灵宝天威印第二款图标（2026-12-09 长相思背包采集）",
+        full_cell=True),
     "lingbaozhutianyin": ItemDef(
         "lingbaozhutianyin", "灵宝诸天印", "item_lingbaozhutianyin.png", BAG,
         "300环给与（用户 2026-11-28 提供 47x47）", craftable=True),

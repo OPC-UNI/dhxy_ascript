@@ -971,7 +971,7 @@ def test_run_loop_daily_limit_reconciles_missed_completion(monkeypatch):
     assert "已完成 2 次" in info
     assert added == [("五环", 2)]
     assert rounds == [1]          # 漏计 1 次补进统计页
-    # 计数已对齐（done=2）时不动进度、不重复记统计
+    # 计数已对齐（done=2）时不补统计；进度只幂等重写同值
     monkeypatch.setattr(wuhuan.app_utils, "task_progress_done",
                         lambda win, mode: 2)
     monkeypatch.setattr(wuhuan, "load_task_counts", lambda: {"五环": 0})
@@ -979,4 +979,166 @@ def test_run_loop_daily_limit_reconciles_missed_completion(monkeypatch):
     rounds.clear()
     info = wuhuan.run_loop(object())
     assert "已完成 2 次" in info
-    assert added == [] and rounds == []
+    assert added == [("五环", 2)] and rounds == []
+
+
+def _pending_gone_env(monkeypatch, has_task_seq, follow_seq, dialog_seq):
+    """待确认完成的环境桩：has_task/follow/补查按序返回，收集计数。"""
+    added, rounds, stat_rounds, logs = [], [], [], []
+    has_iter = iter(has_task_seq)
+    follow_iter = iter(follow_seq)
+    dialog_iter = iter(dialog_seq)
+    monkeypatch.setattr(wuhuan, "load_task_counts", lambda: {"五环": 2})
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_done",
+                        lambda win, mode: 0)
+    monkeypatch.setattr(wuhuan.task_tracker, "has_task",
+                        lambda win, title: next(has_iter))
+    monkeypatch.setattr(wuhuan, "cooldown_remaining", lambda win: 0.0)
+    monkeypatch.setattr(wuhuan, "is_in_battle", lambda win: False)
+    monkeypatch.setattr(wuhuan, "_prepare",
+                        lambda win, need: (True, "准备完成"))
+    monkeypatch.setattr(wuhuan, "_daily_complete_open", lambda win: False)
+    monkeypatch.setattr(wuhuan, "_claim_task",
+                        lambda win, wait_cooldown=False:
+                        (True, "五环任务已领取"))
+    monkeypatch.setattr(wuhuan, "_follow_wuhuan",
+                        lambda win: next(follow_iter))
+    monkeypatch.setattr(wuhuan, "_wait_completion_dialog",
+                        lambda win: next(dialog_iter))
+    monkeypatch.setattr(wuhuan, "_click_screen_center",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_add",
+                        lambda win, mode, done: added.append((mode, done)))
+    monkeypatch.setattr(wuhuan.debug_overlay, "record_rounds",
+                        lambda count=1: rounds.append(count))
+    monkeypatch.setattr(wuhuan.debug_overlay, "record_round",
+                        lambda: stat_rounds.append(1))
+    monkeypatch.setattr(wuhuan.debug_overlay, "set_progress", lambda t: None)
+    monkeypatch.setattr(wuhuan.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wuhuan, "log",
+                        lambda msg, *a, **k: logs.append(msg))
+    return added, rounds, stat_rounds, logs
+
+
+def test_run_loop_pending_gone_counted_when_returning_to_claim(monkeypatch):
+    """任务消失但未见完成对话框：返回领取时复查仍无任务 → 补计完成。
+
+    2026-12-09 实机（可乐可口）：第一次完成 07:53 任务消失后 8s 补查
+    未命中对话框，旧逻辑直接丢弃（0 次），第二次完成走每日完成只到 1。
+    用户规则：任务消失且回去领取时即可判定一次完成——返回领取复查
+    （已过补查窗口+轮次间隔）仍无任务即补计，不依赖完成对话框。
+    """
+    gone = (True, "任务已从任务追踪中消失（本轮跟踪 9 次点击）")
+    # has_task：准备阶段的 tracked 预检 + 两轮开头各一次
+    added, rounds, stat_rounds, _logs = _pending_gone_env(
+        monkeypatch, has_task_seq=[False, False, False],
+        follow_seq=[gone, gone], dialog_seq=[None, "daily"])
+    info = wuhuan.run_loop(object())
+    assert "已完成 2 次" in info
+    assert added == [("五环", 1), ("五环", 2)]
+    assert rounds == []             # 每日完成已对齐，无需回补统计
+    assert stat_rounds == [1, 1]    # 补计轮 + 本轮各记一次统计
+
+
+def test_run_loop_pending_gone_discarded_when_task_reappears(monkeypatch):
+    """返回领取时任务仍在追踪面板：上一轮消失是瞬时不可读，不补计。
+
+    2026-10-13 教训：面板空 2~3s 会被误判完成；待确认机制在返回领取
+    时复查，任务仍在则丢弃标记，不产生虚假完成次数。
+    """
+    gone = (True, "任务已从任务追踪中消失（本轮跟踪 9 次点击）")
+    # has_task：准备阶段的 tracked 预检 + 两轮开头各一次
+    added, _rounds, stat_rounds, logs = _pending_gone_env(
+        monkeypatch, has_task_seq=[False, False, True],
+        follow_seq=[gone, gone], dialog_seq=[None, "single"])
+    monkeypatch.setattr(wuhuan, "load_task_counts", lambda: {"五环": 1})
+    info = wuhuan.run_loop(object())
+    assert "达到次数上限" in info
+    assert added == [("五环", 1)]      # 只计本轮真实完成，未补计消失轮
+    assert stat_rounds == [1]
+    assert any("任务仍在追踪面板" in m for m in logs)
+    assert not any("补计 1 次" in m for m in logs)
+
+
+def test_run_loop_daily_congrats_respects_single_round_config(monkeypatch):
+    """配置只做 1 次五环：完成一次统计 1，不补到游戏每日上限 2。
+
+    用户 2026-12-09 规则：设置只执行一次五环时不会回去重新领取，
+    完成一次统计 1 次即可——即使游戏因之前的完成回了每日完成对话框，
+    回补上限也按配置次数截断。
+    """
+    added, rounds, stat_rounds = [], [], []
+    monkeypatch.setattr(wuhuan, "load_task_counts", lambda: {"五环": 1})
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_done",
+                        lambda win, mode: 0)
+    monkeypatch.setattr(wuhuan.task_tracker, "has_task",
+                        lambda win, title: False)
+    monkeypatch.setattr(wuhuan, "cooldown_remaining", lambda win: 0.0)
+    monkeypatch.setattr(wuhuan, "is_in_battle", lambda win: False)
+    monkeypatch.setattr(wuhuan, "_prepare",
+                        lambda win, need: (True, "准备完成"))
+    monkeypatch.setattr(wuhuan, "_daily_complete_open", lambda win: False)
+    monkeypatch.setattr(wuhuan, "_claim_task",
+                        lambda win, wait_cooldown=False:
+                        (True, "五环任务已领取"))
+    monkeypatch.setattr(wuhuan, "_follow_wuhuan",
+                        lambda win: (True, "任务已从任务追踪中消失"))
+    monkeypatch.setattr(wuhuan, "_wait_completion_dialog",
+                        lambda win: "daily")
+    monkeypatch.setattr(wuhuan, "_click_screen_center",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_add",
+                        lambda win, mode, done: added.append((mode, done)))
+    monkeypatch.setattr(wuhuan.debug_overlay, "record_rounds",
+                        lambda count=1: rounds.append(count))
+    monkeypatch.setattr(wuhuan.debug_overlay, "record_round",
+                        lambda: stat_rounds.append(1))
+    monkeypatch.setattr(wuhuan.debug_overlay, "set_progress", lambda t: None)
+    monkeypatch.setattr(wuhuan, "log", lambda *a, **k: None)
+    info = wuhuan.run_loop(object())
+    assert "已完成 1 次" in info
+    assert added == [("五环", 1)]   # 回补上限按配置次数截断，不补到 2
+    assert rounds == []             # 无漏计可补
+    assert stat_rounds == [1]       # 本轮统计 1 次
+
+
+def test_run_loop_daily_congrats_during_track_reconciles(monkeypatch):
+    """跟踪期补查命中每日完成：本地只计本轮 1 次时按游戏口径回补到 2。
+
+    2026-12-09 实机（可乐可口）：今天游戏已完成两次，但本地当天进度为 0
+    （前一次完成未计数）；本轮完成后补查命中「恭喜你完成了今天五环任务」，
+    原逻辑只计本轮 1 次（1/2）并结束，任务进度与统计页少计 1。
+    """
+    added, rounds, stat_rounds = [], [], []
+    monkeypatch.setattr(wuhuan, "load_task_counts", lambda: {"五环": 2})
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_done",
+                        lambda win, mode: 0)
+    monkeypatch.setattr(wuhuan.task_tracker, "has_task",
+                        lambda win, title: False)
+    monkeypatch.setattr(wuhuan, "cooldown_remaining", lambda win: 0.0)
+    monkeypatch.setattr(wuhuan, "is_in_battle", lambda win: False)
+    monkeypatch.setattr(wuhuan, "_prepare",
+                        lambda win, need: (True, "准备完成"))
+    monkeypatch.setattr(wuhuan, "_daily_complete_open", lambda win: False)
+    monkeypatch.setattr(wuhuan, "_claim_task",
+                        lambda win, wait_cooldown=False:
+                        (True, "五环任务已领取"))
+    monkeypatch.setattr(wuhuan, "_follow_wuhuan",
+                        lambda win: (True, "任务已从任务追踪中消失"))
+    monkeypatch.setattr(wuhuan, "_wait_completion_dialog",
+                        lambda win: "daily")
+    monkeypatch.setattr(wuhuan, "_click_screen_center",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(wuhuan.app_utils, "task_progress_add",
+                        lambda win, mode, done: added.append((mode, done)))
+    monkeypatch.setattr(wuhuan.debug_overlay, "record_rounds",
+                        lambda count=1: rounds.append(count))
+    monkeypatch.setattr(wuhuan.debug_overlay, "record_round",
+                        lambda: stat_rounds.append(1))
+    monkeypatch.setattr(wuhuan.debug_overlay, "set_progress", lambda t: None)
+    monkeypatch.setattr(wuhuan, "log", lambda *a, **k: None)
+    info = wuhuan.run_loop(object())
+    assert "已完成 2 次" in info
+    assert added == [("五环", 2)]  # 一次写 2（本轮 + 回补漏计）
+    assert rounds == [1]           # 漏计 1 次补进统计页
+    assert stat_rounds == [1]      # 本轮正常计入统计页

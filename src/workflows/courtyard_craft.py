@@ -676,11 +676,14 @@ def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
     """背包里是否已有该任务物品（按物品目录的可打造条目图标检索）。
 
     300环给与环接到可打造物品时先查背包：已有则跳过打造，不白跑庭院、
-    不白耗灵气。检索走 bag.find_item_with_slots（含储物格切换）。
+    不白耗灵气。单图标条目检索走 bag.find_item_with_slots（含储物格
+    切换）；同名多条目（灵宝天威印两款印鉴图标，2026-12-09 实机）
+    走 _scan_category_slots 逐储物格一帧批量匹配全部同名图标，命中后
+    悬停复核名称/属性。
     attr_value：属性类任务（「属性13的云罗帐」）要求的属性值；给出时
     图标命中后悬停复核——庭院打造任务道具（名称带「属性N的」前缀）或
     抗性行等于要求值的普通同名炼妖石都算已有；属性不符（+8/+9）不算
-    （见 _attr_accept）。None 时只按图标判定。
+    （见 _attr_accept）。None 时按提示名复核。
     返回 (found, info)：True=命中；False=未命中；None=无法判定（物品
     未登记可打造图标模板，如未登记的灵宝物品、或开包失败），调用方
     按「需要打造」继续。打开背包后无论结果都关闭，防面板残留挡住
@@ -690,19 +693,34 @@ def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
     entry = item_catalog.find_craftable(item_name)
     if entry is None:
         return None, f"「{item_name}」未登记可打造图标模板，跳过背包检查"
+    entries = [e for e in item_catalog.find_all_by_name(entry.name)
+               if e.icon] or [entry]
     ok, info = bag.open_bag(win)
     if not ok:
         return None, f"打开背包失败：{info}"
-    accept = _attr_accept(win, entry.name, attr_value, attr_value, tag) \
-        if attr_value is not None else None
     try:
-        found, desc = bag.find_item_with_slots(win, entry.icon, entry.name,
-                                               accept=accept)
+        if len(entries) > 1:
+            def _verify(w, pt, seen_name):
+                if attr_value is not None:
+                    return _attr_verify(w, pt, seen_name,
+                                        attr_value, attr_value, tag)
+                return give_flow.hover_item_name(
+                    w, pt, seen_name) is not None
+            found, desc = _scan_category_slots(
+                win, entries, attr_value or 0, attr_value or 0, tag,
+                family=entry.category or "", verify=_verify)
+        else:
+            accept = _attr_accept(win, entry.name, attr_value,
+                                  attr_value, tag) \
+                if attr_value is not None else None
+            hit, desc = bag.find_item_with_slots(
+                win, entry.icon, entry.name, accept=accept)
+            found = hit is not None
     finally:
         closed, cinfo = bag.close_bag(win)
         if not closed:
             log(f"{tag}关闭背包失败：{cinfo}", "WARN")
-    if found is not None:
+    if found:
         return True, f"背包已有「{entry.name}」（{desc}）"
     return False, f"背包未找到「{entry.name}」（{desc}）"
 

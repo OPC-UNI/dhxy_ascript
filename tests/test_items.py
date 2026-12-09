@@ -178,6 +178,24 @@ def test_icon_match_crop_is_single_source():
     assert items.item("zhuangzi").full_cell is False
 
 
+def test_same_name_icon_variants_listed():
+    """同名多图标条目（灵宝天威印橙金/暗红两款印鉴）由 find_all_by_name 取回。
+
+    2026-12-09 实机：两款图标渲染差异大（整图带数量角标 0.68 未命中），
+    背包预检/给与按同名条目逐个尝试图标模板；两款都是整格截图，匹配
+    统一裁中心图标区（数量角标不影响）。
+    """
+    entries = items.find_all_by_name("灵宝天威印")
+    assert {e.icon for e in entries} == {
+        "item_lingbaotianweiyin.png", "item_lingbaotianweiyin_b.png"}
+    # 可打造解析仍取主条目（第二款只作图标变体，不进打造枚举）
+    assert items.find_craftable("灵宝天威印").key == "lingbaotianweiyin"
+    assert "lingbaotianweiyin_b" not in [e.key for e in
+                                         items.craftable_items()]
+    for e in entries:
+        assert items.icon_match_crop(e.icon) == items.BAG_CELL_CROP
+
+
 def test_find_by_category_gathers_any_candidates():
     """「属性13的炼妖石」类别型给与：按类别+属性值收集候选，任一可交。"""
     hits = items.find_by_category("炼妖石", 13)

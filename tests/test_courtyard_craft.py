@@ -151,26 +151,32 @@ def test_wait_progress_done_requires_two_absent_frames(monkeypatch):
 
 
 def test_bag_has_item_searches_registered_craftable(monkeypatch):
-    """背包预检：登记可打造物品 → 开包检索图标 → 无论结果都关包。
+    """背包预检：同名多图标（灵宝天威印两款印鉴）逐格批量匹配 → 关包。
 
-    用户 2026-11-28：背包已有任务物品就跳过打造，没有才打造。
+    用户 2026-11-28：背包已有任务物品就跳过打造，没有才打造。2026-12-09
+    实机：灵宝天威印有橙金/暗红两款图标，预检必须两款都扫（旧款整图带
+    数量角标仅 0.68 未命中，裁中心区 0.968）。
     """
     calls = []
     monkeypatch.setattr(cc.bag, "open_bag",
                         lambda win: calls.append("open") or (True, "ok"))
     monkeypatch.setattr(cc.bag, "close_bag",
                         lambda win: calls.append("close") or (True, "ok"))
-    found_pt = object()
-    monkeypatch.setattr(
-        cc.bag, "find_item_with_slots",
-        lambda win, icon, label, threshold=0.8, accept=None:
-        (found_pt if icon == "item_lingbaotianweiyin.png" else None, "检索"))
+    scanned = []
+
+    def _scan(win, entries, low, high, tag, family=None, verify=None):
+        scanned.append([e.icon for e in entries])
+        return True, "当前储物格「灵宝天威印」"
+
+    monkeypatch.setattr(cc, "_scan_category_slots", _scan)
     found, info = cc.bag_has_item(_Win(), "灵宝天威印")
     assert found is True and "背包已有" in info
+    assert scanned == [["item_lingbaotianweiyin.png",
+                        "item_lingbaotianweiyin_b.png"]]
     assert calls == ["open", "close"]
-    # 图标未命中 → 返回 False（调用方继续打造），背包同样已关闭
-    monkeypatch.setattr(cc.bag, "find_item_with_slots",
-                        lambda *a, **k: (None, "检索"))
+    # 两款图标都未命中 → 返回 False（调用方继续打造），背包同样已关闭
+    monkeypatch.setattr(cc, "_scan_category_slots",
+                        lambda *a, **k: (False, "已扫当前格与 4 个储物格"))
     found2, _info2 = cc.bag_has_item(_Win(), "灵宝天威印")
     assert found2 is False
     assert calls == ["open", "close", "open", "close"]

@@ -398,14 +398,48 @@ def test_txwz_entry_classification():
 
 
 def test_txwz_entry_option_present():
-    """入口选项独立判定：标点/换行/漏字都不影响。"""
+    """入口选项独立判定：标点/换行/漏字都不影响；两种入口形态。"""
     assert txwz.entry_option_present("毛贼！休想逃！")
     assert txwz.entry_option_present("毛贼！休想逃！(130分以上即可通关)")
     assert txwz.entry_option_present("乌鸡国王后：毛贼 休想逃")  # 漏感叹号
     assert txwz.entry_option_present("毛贼！休想逃")            # 漏末字
+    # 第二形态（2026-12-09 渔村村长实机）：裸「天下无贼」标准选项
+    assert txwz.entry_option_present("天下无贼")
+    assert txwz.entry_option_present(
+        "科举考试·乡试天下无贼我你有其他事情就来看看你！")
     assert not txwz.entry_option_present("找你有其他事情")
+    # 诱饵选项不得判成入口（与「天下无贼」互为子串）
     assert not txwz.entry_option_present("天下无贼，只是一个梦。")
     assert not txwz.entry_option_present("")
+
+
+def test_txwz_bare_entry_option_injects_battle_plan(monkeypatch):
+    """第二形态入口「天下无贼」选项（无130后缀）按战斗型注入爆竹计划。"""
+    from src.device import battle as battle_lib
+    battle_lib.clear_battle_plan()
+    sanbaihuan._TXWZ_STATE.update(ended_at=0.0, retry_at=0.0, retries=0,
+                                  battle_seen=False, entry_kind=None)
+    monkeypatch.setattr(battle_lib, "watch_in_battle", lambda: False)
+    items = _items("天下无贼[江湖历练任务]",
+                   "科举考试·乡试 天下无贼 我你有其他事情 就来看看你！")
+    assert not sanbaihuan._txwz_tick(None, items, None, object())
+    plan = battle_lib.battle_plan()
+    assert plan and plan.get("kind") == "firecracker"
+    assert sanbaihuan._TXWZ_STATE["entry_kind"] == "battle"
+    battle_lib.clear_battle_plan()
+
+
+def test_txwz_entry_option_ignores_tracking_panel(monkeypatch):
+    """追踪面板标题「天下无贼」不得当入口：只看对话框区行（x≥400）。"""
+    from src.device import battle as battle_lib
+    battle_lib.clear_battle_plan()
+    sanbaihuan._TXWZ_STATE.update(ended_at=0.0, retry_at=0.0, retries=0,
+                                  battle_seen=False, entry_kind=None)
+    monkeypatch.setattr(battle_lib, "watch_in_battle", lambda: False)
+    items = _items("天下无贼[江湖历练任务]渔村村长频频遭贼骚扰，过去查探一下。")
+    assert not sanbaihuan._txwz_tick(None, items, None, object())
+    assert battle_lib.battle_plan() is None
+    assert sanbaihuan._TXWZ_STATE["entry_kind"] is None
 
 
 def test_txwz_arena_entry_skips_firecracker_plan(monkeypatch):

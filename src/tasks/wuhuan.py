@@ -95,7 +95,7 @@ _LINK_STRIP_RE = re.compile(
 CHANGAN_CITY = "长安"                              # 位置识别地名（模糊匹配）
 CLOTH_SHOP_ENTER_POS = (750, 373)                  # 进入服装店的点击点
 CLOTH_SHOP_TARGET_POS = (130, 128)                 # 布店门口地图坐标（长安 130,128）
-YUNYOU_TARGET_POS = (95, 175)                      # 云游大师附近地图坐标（长安 95,175；
+YUNYOU_TARGET_POS = (88, 173)                      # 云游大师附近地图坐标（长安 95,175；
                                                    # 2026-11-21 用户按坐标化实测微调，
                                                    # 原 88,175）
 MAP_POS_TOLERANCE = 5                              # 到达判定容差（坐标 OCR 噪声）
@@ -120,7 +120,9 @@ INTRO_DIALOG_TEXT = "快去帮助他吧"
 # 今日还能再完成一次…」——完成次数的计数信号（用户确认：完成提示以
 # 对话框文案为准）。「任务从追踪中消失」只是面板现象，可能瞬时不可读
 # 误判（实测 2026-10-13 08:46:36 面板空 2~3s 被误判完成计 1 次，
-# 任务实际仍在），未见恭喜对话框的消失不计完成（run_loop 据此过滤）
+# 任务实际仍在）：消失当下不计数，回到领取点时复查仍无任务才补计
+# （pending_gone，2026-12-09 用户规则：任务消失且回去领取时即可判定
+# 一次完成；距首次消失已过 8s 补查窗口 + 轮次间隔，不会误计瞬时抖动）
 _congrats_seen_this_follow = False
 # ---- 无选项剧情对话点屏推进（2026-11-10 CPU 高峰实测） ----
 # 五环途中的 NPC 剧情台词（如「我被人骗了…20万两银子…」）是标准对话框、
@@ -1483,6 +1485,34 @@ def _follow_wuhuan(win):
                        walk_track_skip=True)
 
 
+def _reconcile_daily_done(win, done, max_rounds=0):
+    """每日完成对话框：按游戏口径回补本地漏计（不超过配置次数）。
+
+    每日完成恭喜对话框（「恭喜你完成了今天五环任务」）与领取每日上限
+    对话框都是「今天已完成两次」的确定性证据——前一次完成可能因弹窗
+    渲染竞态漏检：2026-12-07 实机第二环给与收尾被剧情点屏同帧关掉，
+    2026-12-09 实机跟踪期补查命中每日完成但本地只计了本轮 1 次（游戏
+    实际已完成 2 次）。
+    回补上限 = min(游戏每日上限, 配置次数)：用户 2026-12-09 规则——设置
+    只执行一次五环时不会回去重新领取，完成一次就统计 1 次（即使游戏因
+    之前的完成回了每日完成对话框，也不补到 2）；配置 0=不限按游戏上限。
+    done 落后于上限时补齐、持久化并按差额补记统计页；已对齐时只幂等
+    重写持久化（重复写同值，零副作用）。返回回补后的 done；调用方无需
+    再自行持久化。
+    """
+    target = WUHUAN_DAILY_MAX
+    if max_rounds > 0:
+        target = min(WUHUAN_DAILY_MAX, max_rounds)
+    missing = max(0, target - done)
+    if missing:
+        done = target
+        debug_overlay.record_rounds(missing)
+        log(f"[五环] 每日完成确认今日已完成 {target} 次，"
+            f"补回漏计 {missing} 次（已完成 {done} 次）", "SYS")
+    app_utils.task_progress_add(win, WUHUAN_TITLE, done)
+    return done
+
+
 def run_loop(win, cycle_interval=3.0):
     """五环主循环：领取任务 → 跟踪到完成 → 回云游大师领取下一次。
 
@@ -1543,6 +1573,9 @@ def run_loop(win, cycle_interval=3.0):
         if not ok:
             return f"准备阶段失败：{info}"
         log(f"[五环] {info}", "SYS")
+    # 上一轮「任务消失但未见完成对话框」的待确认标记：返回领取时复查
+    # 确认任务仍不在 → 补计 1 次（2026-12-09 用户规则，见消失分支说明）
+    pending_gone = False
     round_no = 0
     while True:
         round_no += 1
@@ -1558,16 +1591,40 @@ def run_loop(win, cycle_interval=3.0):
         # 计入并持久化（2026-10-22 实测漏计数修复）
         if _daily_complete_open(win):
             # 点屏幕中间关闭今日全部完成对话框（防遮挡后续队列任务，
-            # 用户 2026-11-03），计入并结束
+            # 用户 2026-11-03），计入并结束；每日完成=今日两次的确定性
+            # 证据，按游戏口径回补漏计（_reconcile_daily_done）。
+            # 该对话框即上一轮完成的证据，pending 不再单独补计。
+            pending_gone = False
             _click_screen_center(win, times=1, prefix="五环")
-            done += 1
-            app_utils.task_progress_add(win, WUHUAN_TITLE, done)
+            done = _reconcile_daily_done(win, done + 1, max_rounds)
             log(f"[五环] {COMPLETE_INFO}（含本轮共 {done} 次），结束任务", "SYS")
             return f"{COMPLETE_INFO}，结束五环任务（已完成 {done} 次）"
         # 任务追踪中已有「五环[五环]」任务：直接跟踪，跳过领取
         if task_tracker.has_task(win, WUHUAN_TITLE):
+            if pending_gone:
+                # 返回时任务仍在：上一轮消失是面板瞬时不可读（2026-10-13
+                # 教训），不补计，继续跟踪原任务
+                pending_gone = False
+                log("[五环] 返回领取时任务仍在追踪面板，上一轮消失为面板"
+                    "瞬时不可读，不计完成", "WARN")
             log("[五环] 任务追踪中已有五环任务，直接跟踪", "SYS")
         else:
+            if pending_gone:
+                # 上一轮任务消失后已过补查窗口 + 轮次间隔，返回领取时
+                # 复查仍无任务：完成已确定（用户 2026-12-09 规则：任务
+                # 消失且回去领取时即可判定一次完成），补计上一轮。
+                # 2026-10-13 的瞬时空面板仅 2~3s，本复查距首次消失
+                # ≥8s（补查窗口）+ 轮次间隔，不会误计。
+                pending_gone = False
+                done += 1
+                app_utils.task_progress_add(win, WUHUAN_TITLE, done)
+                total = max_rounds if max_rounds > 0 else "∞"
+                debug_overlay.set_progress(f"{done}/{total}")
+                debug_overlay.record_round()
+                log(f"[五环] 返回领取复查确认上一轮任务已完成（未见完成"
+                    f"对话框），补计 1 次（{done}/{total}）", "SYS")
+                if 0 < max_rounds <= done:
+                    return f"已完成 {done} 次五环任务，达到次数上限 {max_rounds}"
             debug_overlay.set_phase("领取任务")  # 看板阶段
             ok, info = _claim_task(win, wait_cooldown=cooldown_remaining(win) > 0)
             if not ok:
@@ -1580,14 +1637,7 @@ def run_loop(win, cycle_interval=3.0):
                     # 第二环给与收尾，完成弹窗被剧情点屏同帧竞态关掉，补查
                     # 8s 未命中 → 统计停在 1，游戏下一轮领取却回复已两次），
                     # 按游戏口径回补本地计数与统计页，不再少计。
-                    missing = max(0, WUHUAN_DAILY_MAX - done)
-                    if missing:
-                        done = WUHUAN_DAILY_MAX
-                        app_utils.task_progress_add(win, WUHUAN_TITLE, done)
-                        debug_overlay.record_rounds(missing)
-                        log(f"[五环] 每日上限确认今日已完成 "
-                            f"{WUHUAN_DAILY_MAX} 次，补回漏计 {missing} 次"
-                            f"（已完成 {done} 次）", "SYS")
+                    done = _reconcile_daily_done(win, done, max_rounds)
                     log(f"[五环] {info}（已完成 {done} 次），结束任务", "SYS")
                     return f"{DAILY_LIMIT_INFO}，结束五环任务（已完成 {done} 次）"
                 if info == COOLDOWN_INFO:
@@ -1615,10 +1665,11 @@ def run_loop(win, cycle_interval=3.0):
         except DailyComplete:
             # 恭喜对话框出现在本轮完成时：点屏幕中间关闭（防遮挡后续
             # 队列任务，用户 2026-11-03），计入本轮并持久化（对话框
-            # 即完成证据；2026-10-22 前未持久化导致进度漏记）
+            # 即完成证据；2026-10-22 前未持久化导致进度漏记）；
+            # 每日完成同时按游戏口径回补前一次漏计
             _click_screen_center(win, times=1, prefix="五环")
-            done += 1
-            app_utils.task_progress_add(win, WUHUAN_TITLE, done)
+            done = _reconcile_daily_done(win, done + 1, max_rounds)
+            debug_overlay.record_round()  # 统计页：本轮完成计入（对话框即证据）
             log(f"[五环] {COMPLETE_INFO}（含本轮共 {done} 次），结束任务", "SYS")
             return f"{COMPLETE_INFO}，结束五环任务（已完成 {done} 次）"
         except SingleComplete:
@@ -1645,7 +1696,13 @@ def run_loop(win, cycle_interval=3.0):
             # 瞬时不可读处理（下轮 has_task 重检，任务仍在则直接续跑）
             completion_kind = _wait_completion_dialog(win)
             if completion_kind is None:
-                log(f"[五环] {info} 但未出现完成恭喜对话框，判为面板瞬时不可读，不计完成", "WARN")
+                # 先不计数：任务消失可能只是面板瞬时不可读。标记待确认，
+                # 回到领取点时复查面板仍无任务才补计（2026-12-09 用户
+                # 规则：任务消失 + 回去领取 = 一次完成；2026-12-09 实机
+                # 第一次完成即因此被丢弃，统计少 1）
+                pending_gone = True
+                log(f"[五环] {info} 但未出现完成恭喜对话框，"
+                    f"待返回领取时复查确认", "WARN")
                 time.sleep(cycle_interval)
                 continue
             log(f"[五环] 补查检测到完成恭喜对话框（{'今日全部完成' if completion_kind == 'daily' else '单次完成'}），本轮计入", "SYS")
@@ -1653,7 +1710,12 @@ def run_loop(win, cycle_interval=3.0):
                 # 单次恭喜对话框仍开着：点屏幕中间关闭，防遮挡下一轮领取
                 _click_screen_center(win, times=1, prefix="五环")
         done += 1
-        app_utils.task_progress_add(win, WUHUAN_TITLE, done)
+        if completion_kind == "daily":
+            # 补查命中每日完成=今日两次已满：前一次漏计按游戏口径回补
+            # （2026-12-09 实机：本轮计入后仍为 1/2，游戏已两次）
+            done = _reconcile_daily_done(win, done, max_rounds)
+        else:
+            app_utils.task_progress_add(win, WUHUAN_TITLE, done)
         total = max_rounds if max_rounds > 0 else "∞"
         debug_overlay.set_progress(f"{done}/{total}")
         debug_overlay.record_round()  # 统计页：完成轮次计数

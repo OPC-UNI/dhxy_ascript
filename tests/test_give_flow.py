@@ -810,6 +810,39 @@ def test_choice_panel_detected_from_dialog_items():
     assert not give_flow.give_choice_panel_in_items([])
 
 
+def test_choice_panel_options_reads_two_item_columns():
+    """双选一面板两列「物品 <名称> + 雅誉 <N>」→ 候选（2026-12-09 实机）。
+
+    追踪文案折行续行（行首「)」）被 OCR 漏读时只剩一种候选，面板这两列
+    是当前面板全部可交物品的权威来源。坐标取自 18:57 实机截图 OCR。
+    """
+    items = [
+        ("请从两种物品任选一种给予（雅誉不同）", (529, 264, 829, 285), 0.98),
+        ("待给予", (672, 318, 716, 341), 1.00),
+        ("物品", (676, 335, 709, 356), 1.00),       # 待给予框标签：无同列名称
+        ("物品", (527, 381, 570, 404), 1.00),
+        ("天书残卷四或六", (568, 382, 665, 403), 1.00),
+        ("物品", (698, 382, 741, 404), 1.00),
+        ("金丹", (736, 384, 769, 404), 1.00),
+        ("雅誉", (527, 406, 573, 432), 1.00),
+        ("3", (568, 411, 587, 428), 1.00),
+        ("雅誉", (699, 408, 742, 431), 1.00),
+        ("40", (738, 411, 757, 428), 1.00),
+        ("确定", (672, 459, 718, 482), 1.00),
+        ("NPC：嬤嬤", (518, 615, 608, 637), 0.76),
+    ]
+    assert give_flow.choice_panel_options(items) == [
+        ("天书残卷四或六", 3), ("金丹", 40)]
+    # 雅誉数字太小读不到：名称仍要读出（雅誉置 None）
+    no_digits = [it for it in items if it[0] not in ("3", "40")]
+    assert give_flow.choice_panel_options(no_digits) == [
+        ("天书残卷四或六", None), ("金丹", None)]
+    # 没有面板两列（只有左侧任务追踪文本）→ 不猜
+    assert give_flow.choice_panel_options([
+        ("找到一个金丹(40点雅誉)或天书残卷四或六(3点雅誉)",
+         (21, 331, 221, 366), 0.97)]) == []
+
+
 def test_npc_names_match_tolerates_one_char_ocr_error():
     """追踪面板 NPC 名 1 字 OCR 误读不得拦截给与（2026-11-27 实机）。
 
@@ -927,6 +960,53 @@ def test_pick_choice_by_grid_picks_level_in_range(monkeypatch):
                and 11 <= lv <= 14)])
     assert status == "given" and "天魔爪" in info
     assert clicks == [(600, 320), (700, 470)]
+
+
+def test_merge_tooltip_rows_joins_split_title_drops_vertical_label():
+    """提示框标题同行拆框合并 + 竖排分类标签过滤（2026-12-09 实机）。
+
+    实机提示框标题被 OCR 拆成「天」「书残卷 第二」「卷」多个同行框，且
+    深色半透明底透出左侧竖排「道具」标签——旧「最短行」名称启发式把
+    「天」「道具」当物品名，卷号 matcher 全不命中卡死。合并后标题恢复。
+    """
+    lines = [
+        ("道具", [520, 500, 538, 545], 0.90),        # 竖排标签：窄高框
+        ("天", [560, 508, 580, 530], 0.80),          # 标题拆框碎片
+        ("书残卷 第二", [580, 508, 700, 530], 0.92),
+        ("卷", [700, 508, 720, 530], 0.85),
+        ("蕴含灵宝神威的印鉴", [560, 535, 760, 555], 0.90),
+    ]
+    merged = give_flow._merge_tooltip_rows(lines)
+    assert merged[0] == "天书残卷 第二卷"
+    assert merged[1] == "蕴含灵宝神威的印鉴"
+    assert all("道具" not in t for t in merged)
+    # 无拆框的单行提示框原样保留
+    assert give_flow._merge_tooltip_rows(
+        [("灵心要诀", [560, 508, 640, 530], 0.99)]) == ["灵心要诀"]
+    assert give_flow._merge_tooltip_rows([]) == []
+
+
+def test_pick_choice_by_grid_submits_listed_item_when_names_unreadable(
+        monkeypatch):
+    """提示框名称读成碎片（「天」「卷一」）→ 按用户规则提交面板列出的物品。
+
+    2026-12-09 实机：双选一面板只列了天书残卷（灵心要诀不在），悬停提示
+    标题被 OCR 拆成「天」「卷一」碎片，卷号 matcher 全不命中，旧逻辑每轮
+    「物品格没有可交物品」空转到用户停进程。用户规则：面板列出来的都是
+    本次可交物品，没有高雅誉的就提交低雅誉的——识别不了时按格子顺序
+    任选一格提交，不得空转。
+    """
+    cells = [(563, 515), (614, 515)]
+    reads = {cells[0]: ("天", None, ["天", "卷一"]),
+             cells[1]: ("卷一", None, ["卷一"])}
+    state = {"open": True}
+    win, clicks = _patch_grid_pick(monkeypatch, cells, reads, state)
+    status, info = give_flow.pick_choice_by_grid(
+        win, [("天书卷号 [1, 2]", lambda n, lv, lines=None: False)])
+    assert status == "given"
+    # 第一格选中 + 点确定；读到的碎片名进描述
+    assert clicks == [cells[0], CONFIRM_PT]
+    assert "天" in info
 
 
 def test_pick_choice_by_grid_stops_scan_on_top_priority_hit(monkeypatch):
@@ -1075,8 +1155,13 @@ def test_pick_choice_and_give_switches_on_locked(monkeypatch):
     assert clicks == [pt1, CONFIRM_PT, pt2, CONFIRM_PT]
 
 
-def test_pick_choice_by_grid_empty_and_no_match(monkeypatch):
-    """全空格 → empty（不点）；等级不符 → no_match（绝不递出）。"""
+def test_pick_choice_by_grid_empty_and_unmatched(monkeypatch):
+    """全空格 → empty（不点）；有物品但候选全不命中 → 按用户规则提交。
+
+    双选一面板列出的物品都是本次可交的（用户 2026-11-28/2026-12-09
+    规则），识别不出目标时按格子顺序任选提交，不得空转（2026-12-09
+    实机天书残卷提示名读成碎片卡死 2 分钟）。
+    """
     state = {"open": True}
     win, clicks = _patch_grid_pick(monkeypatch, [], {}, state)
     status, _info = give_flow.pick_choice_by_grid(win, [])
@@ -1089,7 +1174,8 @@ def test_pick_choice_by_grid_empty_and_no_match(monkeypatch):
     status, info = give_flow.pick_choice_by_grid(
         win, [("11~14级装备(30雅誉)", lambda n, lv: lv is not None
                and 11 <= lv <= 14)])
-    assert status == "no_match" and "天魔爪" in info and clicks == []
+    assert status == "given" and "天魔爪" in info
+    assert clicks == [cells[0], CONFIRM_PT]
 
 
 def test_close_choice_panel_clicks_x(monkeypatch):
@@ -1123,8 +1209,12 @@ def test_close_choice_panel_clicks_x(monkeypatch):
     assert clicks == [(866, 251)]
 
 
-def test_pick_choice_by_grid_read_failed_never_crafts(monkeypatch):
-    """格里有物品但提示框一次都读不到 → read_failed（不得据此去庭院打造）。"""
+def test_pick_choice_by_grid_unreadable_tooltip_submits_listed(monkeypatch):
+    """格里有物品但提示框读不到 → 仍按用户规则提交（不得据此去打造）。
+
+    面板列出的都是可交物品；读不出名称不改变可交性。旧逻辑返回
+    read_failed 空转（2026-12-09 实机卡死教训），现按格子顺序任选。
+    """
     cells = [(600, 320)]
     reads = {cells[0]: (None, None, [])}
     state = {"open": True}
@@ -1132,7 +1222,8 @@ def test_pick_choice_by_grid_read_failed_never_crafts(monkeypatch):
     status, _info = give_flow.pick_choice_by_grid(
         win, [("11~14级装备(30雅誉)",
                lambda n, lv: n is not None or lv is not None)])
-    assert status == "read_failed" and clicks == []
+    assert status == "given"
+    assert clicks == [cells[0], CONFIRM_PT]
 
 
 def test_pick_choice_by_grid_skips_impossible_catalog_cells(monkeypatch):

@@ -388,6 +388,37 @@ def test_soul_dialog_present_waits_if_click_missed(monkeypatch):
     assert clicks == [] and xh._phase == 0
 
 
+def test_arrive_dialog_handled_when_scene_line_missing(monkeypatch):
+    """到达确认对话在场且处于带魂阶段：追踪「星宿石」行瞬时漏检也由
+    状态机处理，不得因 scene 触发词缺失提前交回通用对话表。
+
+    2026-12-09 实机（长相思「心」归位）：该帧追踪末行「星宿石」漏检，
+    xinghun 提前返回，名望通用对话表抢先点了「星魂归位！」——状态机
+    _done/phase 未推进，随后重复点「心之星宿石」链接卡死。
+    """
+    clicked = []
+
+    def fake_click(win, items, img_np, text, prefix=""):
+        clicked.append(text)
+        return True
+
+    monkeypatch.setattr(xh, "_click_green_option_once", fake_click)
+    xh._phase = 1
+    xh._target = "心"
+    items = [
+        ("[日常]星魂归位[山河名望]", [14, 232, 204, 252], 0.97),
+        ("在四象禁地（160，50）附近，将星魂带到", [21, 250, 300, 273], 0.99),
+        ("感觉差不多到对应的星位了，是否让星魂归位？",
+         [437, 381, 751, 400], 1.0),
+        ("星魂归位！", [436, 401, 508, 421], 0.998),
+    ]
+    assert xh.XH_SCENE_KEYWORD not in xh._sig(items)  # 「星宿石」行漏检
+    assert xh.handle(_win(), items, _FRAME, frame_fn=_frame_fn) is True
+    assert clicked == ["星魂归位"]  # 状态机点击（非通用表的完整文案）
+    assert xh._done == 1
+    assert xh._phase == 2
+
+
 def test_stone_phase_clicks_stone_link(monkeypatch):
     """带魂阶段：点「X之星宿石」追踪链接。"""
     clicks = []
