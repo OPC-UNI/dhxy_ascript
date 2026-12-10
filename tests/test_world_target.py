@@ -147,15 +147,45 @@ def test_yellow_text_lines_recovers_overlapped_name(monkeypatch):
     rect = (600, 500, 680, 520)
     img = _img_with([rect], (240, 240, 121))
     _env(monkeypatch, [])
-    # 3x 放大帧内的框映射回裁剪区（裁剪余量 3px）→ 全帧 (600,500,677,516)
+    # 4x 放大帧内的框映射回裁剪区（裁剪余量 3px）→ 全帧 (600,500,677,516)
     monkeypatch.setattr(world_target.game_map, "ocr_zoom",
-                        lambda im: ([("惊涛修罗", [9, 9, 240, 57], 0.99)],
+                        lambda im: ([("惊涛修罗", [12, 12, 320, 76], 0.99)],
                                     None))
     lines = world_target.yellow_text_lines(img)
     assert [t for t, _rect, _score in lines] == ["惊涛修罗"]
     pts = world_target.find_suffix_targets(
         img, ("修罗",), yellow_only=True)
     assert [(t, pt) for t, pt, _r in pts] == [("惊涛修罗", (638, 460))]
+
+
+def test_yellow_text_lines_merges_near_fragments(monkeypatch):
+    """叠字残缺黄名：两段黄字仅隔 10px 须合并成一段再 OCR（2026-12-10）。"""
+    rects = [(600, 500, 611, 514), (621, 500, 660, 514)]
+    img = _img_with(rects)
+    _env(monkeypatch, [])
+    calls = []
+
+    def _zoom(im):
+        calls.append(im.size)
+        return [("怒雲修罗", [12, 12, 240, 76], 0.90)], None
+
+    monkeypatch.setattr(world_target.game_map, "ocr_zoom", _zoom)
+    lines = world_target.yellow_text_lines(img)
+    # 两段合并成一段：宽 61 + 两侧余量 6 → 67，4x 放大后 268x84（只 OCR 一次）
+    assert calls == [(268, 84)]
+    assert [t for t, _rect, _score in lines] == ["怒雲修罗"]
+
+
+def test_faded_mask_accepts_dim_yellow_only():
+    """暗淡黄掩码（叠字怪名）：收暗黄，排玩家米白/蓝色称谓（2026-12-10）。"""
+    region = np.zeros((3, 3, 3), dtype=np.uint8)
+    region[0, 0] = (120, 120, 15)       # 被叠绘后的暗淡黄笔画
+    region[0, 1] = (255, 246, 220)      # 玩家米白名
+    region[0, 2] = (109, 161, 212)      # 叠绘蓝白称谓
+    region[1, 0] = (230, 120, 20)       # 橙色特效（R≫G）
+    mask = world_target.yellow_mask(region, faded=True)
+    assert mask[0, 0]
+    assert not mask[0, 1] and not mask[0, 2] and not mask[1, 0]
 
 
 def test_find_named_points_yellow_only_skips_player_lines(monkeypatch):
@@ -169,7 +199,7 @@ def test_find_named_points_yellow_only_skips_player_lines(monkeypatch):
 
 
 def test_player_map_edge_and_order_edge_points():
-    """上下边判定与候选过滤/排序；过滤后为空回退完整列表。"""
+    """上下边判定与候选过滤/排序；边缘半边过滤为空不回退（用户约定）。"""
     assert world_target.player_map_edge(766) == "bottom"
     assert world_target.player_map_edge(400) == "top"
     assert world_target.player_map_edge(581) is None
@@ -181,8 +211,9 @@ def test_player_map_edge_and_order_edge_points():
             world_target.order_edge_points(pts, "top")] == ["A"]
     assert [t for t, _pt in
             world_target.order_edge_points(pts, None)] == ["A", "B", "C"]
-    assert [t for t, _pt in world_target.order_edge_points(
-        [("A", (100, 100))], "bottom")] == ["A"]
+    # 顶部时下半屏候选不得回退使用（2026-12-10 凤巢五层教训）
+    assert world_target.order_edge_points([("A", (100, 100))], "bottom") == []
+    assert world_target.order_edge_points([("A", (100, 600))], "top") == []
 
 
 def test_scan_name_lines_returns_scored_triples(monkeypatch):

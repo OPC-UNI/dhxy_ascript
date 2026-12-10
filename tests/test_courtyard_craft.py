@@ -182,6 +182,36 @@ def test_bag_has_item_searches_registered_craftable(monkeypatch):
     assert calls == ["open", "close", "open", "close"]
 
 
+def test_bag_has_item_multientry_verify_uses_bag_tooltip_band(monkeypatch):
+    """同名多图标悬停复核必须用背包提示框参数（2026-12-10 实机）。
+
+    背包面板在屏幕左侧，提示框标题行右缘可低至 ~300：给与面板的默认
+    右缘过滤（min_right=400）会把名称行整行删掉，悬停复核恒 None，
+    预检误判「未拥有」直接去庭院打造（实机：灵宝天威印在贰格、图标
+    1.00 命中仍报背包未找到；用户截图确认背包有物）。
+    """
+    monkeypatch.setattr(cc.bag, "open_bag", lambda win: (True, "ok"))
+    monkeypatch.setattr(cc.bag, "close_bag", lambda win: (True, "ok"))
+    captured = {}
+
+    def _hover(win, pt, keyword, **kw):
+        captured.update(kw)
+        return keyword
+    monkeypatch.setattr(cc.give_flow, "hover_item_name", _hover)
+
+    def _scan(win, entries, low, high, tag, family=None, verify=None):
+        assert len(entries) == 2 and verify is not None  # 两款图标同名
+        ok = verify(win, (10, 20), "灵宝天威印")
+        return (True, "当前储物格「灵宝天威印」") if ok \
+            else (False, "已扫当前格与 5 个储物格")
+    monkeypatch.setattr(cc, "_scan_category_slots", _scan)
+
+    found, info = cc.bag_has_item(_Win(), "灵宝天威印")
+    assert found is True and "背包已有" in info
+    assert captured["min_right"] == 0
+    assert captured["max_dy"] == cc.BAG_TOOLTIP_MAX_DY
+
+
 def test_bag_has_item_attr_verify_accepts_task_item_or_matching_attr(monkeypatch):
     """属性类任务（属性13的云罗帐）：任务道具名称前缀或普通款 +13 都算已有。
 

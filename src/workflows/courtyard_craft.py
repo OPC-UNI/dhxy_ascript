@@ -704,8 +704,15 @@ def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
                 if attr_value is not None:
                     return _attr_verify(w, pt, seen_name,
                                         attr_value, attr_value, tag)
+                # 背包面板在屏幕左侧：提示框标题行右缘可低至 ~300，给与
+                # 面板的默认右缘过滤（min_right=400）会把名称行整行删掉，
+                # 悬停复核恒 None、预检误判未拥有直接去庭院打造（2026-
+                # 12-10 实机：灵宝天威印在贰格、图标 1.00 命中仍报未找到）。
+                # 与 _attr_verify 同一背包读名口径：不按右缘过滤，按悬停
+                # 点纵向距离（BAG_TOOLTIP_MAX_DY）排除左侧任务追踪文字。
                 return give_flow.hover_item_name(
-                    w, pt, seen_name) is not None
+                    w, pt, seen_name, min_right=0,
+                    max_dy=BAG_TOOLTIP_MAX_DY) is not None
             found, desc = _scan_category_slots(
                 win, entries, attr_value or 0, attr_value or 0, tag,
                 family=entry.category or "", verify=_verify)

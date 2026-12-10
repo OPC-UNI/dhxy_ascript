@@ -84,6 +84,64 @@ def test_link_line_missing_returns_empty():
     assert _sig(_F) == ""
 
 
+# ---- 面板 OCR 漏检的任务块 2x 重识别兜底（2026-12-10 实测）----
+
+_DEGRADED = _make([  # 面板压明亮纹理：区域引擎只剩链接行尾部碎片
+    ("五环[五环]", 14, 233, 100, 253),
+    ("7,160)李冰", 141, 249, 219, 273),
+    ("剩余时间：00:57:58", 19, 284, 168, 307),
+])
+_RECOVERED = _make([  # 同帧任务块 2x 重识别结果（全帧坐标）
+    ("五环[五环]", 22, 232, 100, 251),
+    ("去找大唐边境(187,160)李冰", 22, 251, 222, 271),
+    ("冰的替身[1/5]", 23, 268, 123, 287),
+    ("剩余时间：00:57:58", 22, 285, 165, 305),
+])
+
+
+def test_text_key_zoom_fallback_recovers_signature(monkeypatch):
+    """正常读取无链接行（只剩尾部碎片）时，2x 重识别兜底出签名。
+
+    2026-12-10 实机：签名恒空导致领取后 45~160s 不点追踪链接。
+    """
+    monkeypatch.setattr(wuhuan, "_wuhuan_zoom_items",
+                        lambda _img: _RECOVERED)
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    sig = wuhuan._wuhuan_text_key(_DEGRADED, img)
+    assert sig and "去找" in sig
+
+
+def test_text_key_zoom_fallback_empty_keeps_empty(monkeypatch):
+    """2x 重识别也无结果：签名仍为空（过渡帧语义不变）。"""
+    monkeypatch.setattr(wuhuan, "_wuhuan_zoom_items", lambda _img: [])
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert wuhuan._wuhuan_text_key(_DEGRADED, img) == ""
+
+
+def test_progress_key_zoom_fallback_recovers_keyword(monkeypatch):
+    """子目标行漏检时进度键用 2x 重识别兜底（退化帧推进信号不失效）。"""
+    monkeypatch.setattr(wuhuan, "_wuhuan_zoom_items",
+                        lambda _img: _RECOVERED)
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[270:286, 30:120] = (0, 255, 0)  # 子目标行亮绿像素（像素判定用原帧）
+    assert wuhuan._wuhuan_progress_key(_DEGRADED, img) == "替身"
+
+
+def test_zoom_items_cached_per_frame(monkeypatch):
+    """同一帧对象的 2x 重识别只执行一次（签名+进度键共用，省 OCR）。"""
+    calls = []
+
+    def fake_zoom(_img):
+        calls.append(1)
+        return []
+
+    monkeypatch.setattr(task_tracker, "ocr_task_block_zoom", fake_zoom)
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    wuhuan._wuhuan_zoom_items(img)
+    wuhuan._wuhuan_zoom_items(img)
+    assert len(calls) == 1
+
+
 # ---- 链接行精确定位（_wuhuan_link_picker）----
 
 def _frame_with_link_fragments():
@@ -129,6 +187,28 @@ def test_link_picker_refuses_when_link_line_missing():
     items = [it for it in _panel_items() if "去找" not in it[0]
              and it[0] != "情缘"]
     assert wuhuan._wuhuan_link_picker(items, img) == task_tracker.PICK_FAIL
+
+
+def test_link_picker_zoom_fallback_recovers_click(monkeypatch):
+    """正常 items 无链接标记（只剩尾部碎片）时，2x 重识别兜底定位
+    下划线点击点（2026-12-10 退化帧实测形态）。"""
+    img = _frame_with_link_fragments()
+    degraded = [it for it in _panel_items() if "去找" not in it[0]
+                and it[0] != "情缘"]
+
+    monkeypatch.setattr(wuhuan, "_wuhuan_zoom_items",
+                        lambda _img: _panel_items())
+    assert wuhuan._wuhuan_link_picker(degraded, img) == (204, 268)
+
+
+def test_link_picker_refuses_when_zoom_unavailable(monkeypatch):
+    """2x 重识别也无安全目标：仍返回 PICK_FAIL，绝不回退行级兜底。"""
+    img = _frame_with_link_fragments()
+    degraded = [it for it in _panel_items() if "去找" not in it[0]
+                and it[0] != "情缘"]
+
+    monkeypatch.setattr(wuhuan, "_wuhuan_zoom_items", lambda _img: [])
+    assert wuhuan._wuhuan_link_picker(degraded, img) == task_tracker.PICK_FAIL
 
 
 def test_link_picker_tail_only_read_clicks_underline():

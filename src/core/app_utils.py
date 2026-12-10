@@ -1,9 +1,11 @@
 """通用工具：日志输出、拟人化鼠标操作。"""
+import datetime
 import json
 import os
 import pathlib
 import random
 import re
+import shutil
 import sys
 import threading
 import time
@@ -91,13 +93,34 @@ def _open_log_file():
         _LOG_FH = None
 
 
+# 本地日志保留天数：logs/ 下只保留最近 7 天（用户 2026-10-15 要求）。
+_LOG_RETENTION_DAYS = 7
+_DAY_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def _cleanup_old_logs():
-    """删除 logs/ 下修改时间超过 7 天的日志文件（含旧版根目录日期文件
-    与多窗口按日目录；清理失败静默）。"""
+    """清理 logs/ 下的过期日志，只保留最近 7 天（清理失败静默）。
+
+    多窗口布局 `logs/YYYY-MM-DD/<角色>.log` 按**日期目录**整目录删除
+    （目录名早于保留窗口起始日）：只删目录内的 *.log 文件会把日期目录
+    删空、而目录本身一直残留（2026-12-10 用户反馈七天前的日期目录还
+    在）。只认 YYYY-MM-DD 目录名，prof/profiling/region_maps 等工具
+    目录不受影响；旧版根目录日期文件 logs/YYYY-MM-DD.log 仍按修改
+    时间删除。
+    """
     try:
-        cutoff = time.time() - 7 * 86400
-        paths = list(_LOG_DIR.glob("*.log")) + list(_LOG_DIR.glob("*/*.log"))
-        for p in paths:
+        cutoff_day = (datetime.date.today()
+                      - datetime.timedelta(days=_LOG_RETENTION_DAYS - 1)
+                      ).isoformat()
+        for d in _LOG_DIR.iterdir():
+            try:
+                if (d.is_dir() and _DAY_DIR_RE.match(d.name)
+                        and d.name < cutoff_day):
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                pass
+        cutoff = time.time() - _LOG_RETENTION_DAYS * 86400
+        for p in _LOG_DIR.glob("*.log"):
             try:
                 if p.stat().st_mtime < cutoff:
                     p.unlink()

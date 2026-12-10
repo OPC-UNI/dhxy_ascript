@@ -2537,8 +2537,9 @@ def _scan_name_targets(win, img):
     """扫描世界区「xx修罗」怪名候选（黄字），日志带点击点与名字框。
 
     2026-12-05：怪名标签是黄字，玩家名/称谓不是——yellow_only 过滤
-    避免点到玩家；再按角色名标签屏幕位置判地图上/下边，边沿候选优先
-    （下边保留屏幕中线以下、最下面优先；上边反向，见 world_target）。
+    避免点到玩家；再按角色名标签屏幕位置判地图上/下边，**只在该半边
+    选择**（下边只留屏幕中线以下、最下面优先；上边反向；过滤为空不
+    点击、不跨中线回退——2026-12-10 用户约定，见 world_target）。
     """
     targets = world_target.find_suffix_targets(
         img, MANUAL_NAME_SUFFIXES, yellow_only=True)

@@ -344,6 +344,41 @@ def ocr_track_enhanced(img_np, title_rect=None):
             for txt, rect, score in items]
 
 
+def ocr_task_block_zoom(img_np, fallback=None):
+    """任务块 2x 放大重识别（面板低对比/纹理背景漏检兜底），返回全帧坐标 items。
+
+    区域快引擎在追踪面板文字压明亮/纹理背景时会把长链接行整段漏检
+    （五环 2026-12-10 实机：领取后人物站在长安水边树影前，链接行
+    「去找大唐边境(187,160)李冰」只读出尾部碎片「7,160)李冰」，子目标
+    行「冰的替身[1/5]」整行丢失——签名恒空，follow 不点链接，领取后
+    空等 45~160s 等侥幸读全一帧）。任务块 2x 放大后交 ocr_zoom
+    （max/1600 快引擎）稳定读全：同帧实测链接/子目标/倒计时 4 行
+    置信度 1.0、热态 ~0.17s。不用全帧引擎 'min'/736（同帧约 1.6s）：
+    该额外放大用于小字级文本（修罗任务块徽标），本场景文字 2x 后已
+    足够检出（性能规则 12 的适用边界，2026-12-10 实测）。
+
+    区域取 task_block_region（标题行 + 内容链接行，含折行续行）；
+    标题条模板未命中时用 fallback，仍无区域/异常返回 []。
+    仅作按需兜底（正常帧走 ocr_follow）：调用方每帧最多重识别一次。
+    """
+    img_np = np.asarray(img_np)
+    region = task_block_region(img_np, fallback)
+    if region is None:
+        return []
+    l, t, r, b = region
+    h, w = img_np.shape[:2]
+    l, t = max(0, l), max(0, t)
+    r, b = min(w, r), min(h, b)
+    if r <= l or b <= t:
+        return []
+    crop = Image.fromarray(img_np[t:b, l:r]).resize(
+        ((r - l) * 2, (b - t) * 2), Image.LANCZOS)
+    items, _ = game_map.ocr_zoom(crop)
+    return [(txt, [l + rect[0] // 2, t + rect[1] // 2,
+                   l + rect[2] // 2, t + rect[3] // 2], score)
+            for txt, rect, score in items]
+
+
 class TrackGate:
     """追踪面板差分门（follow 轮询与各任务领取校验循环共用）。
 
@@ -1126,23 +1161,45 @@ def track_task(win, title, text=None, green_index=0, retries=4, retry_interval=1
             # 增强帧标题误读/漏检：补偿帧不判失败，回到正常重试（正常
             # 帧此分支直接返回，不能因一次增强重识别丢掉后续重试机会）
             if is_enhanced:
-                log(f"[任务追踪] 「{title}」增强重识别未读到标题，回退正常重试", "INFO")
-                time.sleep(retry_interval)
-                continue
-            # 标题行被区域 OCR 漏检（修罗实测：彩色徽标前缀致整行缺失）
-            # 时，用关键词兜底直接点面板左区的绿字链接行（内容行即
-            # 跟踪目标，无锚点纵向约束）——否则跟踪失败整轮重试
-            if fallback_keywords:
-                fb = _keyword_fallback(items, img_np, fallback_keywords, None,
-                                       require_coord=require_coord)
-                if fb is not None:
-                    txt, rect = fb
-                    cx, cy = green_text_center(img_np, rect)
-                    human_click(win, cx, cy)
-                    log(f"[任务追踪] 已点击「{title}」绿色文案（标题漏检兜底）: "
-                        f"{txt} @ ({cx},{cy})", "SYS")
-                    return True, f"已跟踪「{title}」（标题漏检兜底: {txt}）"
-            return False, f"任务追踪中未找到「{title}」"
+                # 补偿帧与正常帧同源（同一次截图）：标题文案读不出时按
+                # 正常帧锚点矩形在同一视觉行找锚点行，继续内容采集。
+                # 2026-12-10 玄枢轶闻实测：贴回标题条后增强帧只读出截断
+                # 标题「玄闻辨真[玄」（整帧 3x 对比度下 det 把标题行截断），
+                # title_key 匹配失败 → 补偿结果整份丢弃，track_task 连续
+                # 失败 8 分钟——而白字内容行只有增强帧读得出（正常帧内容
+                # 0 行）。行位一致是可靠几何证据，标题文案读不全不阻塞。
+                if last_arect is not None:
+                    for i, (txt, rect, score) in enumerate(items):
+                        if score < 0.55 or not (col_lo <= rect[0] < col_hi):
+                            continue
+                        ov = min(rect[3], last_arect[3]) \
+                            - max(rect[1], last_arect[1])
+                        if ov >= 0.6 * min(rect[3] - rect[1],
+                                           last_arect[3] - last_arect[1]):
+                            anchor_idx = i
+                            break
+                if anchor_idx is not None:
+                    log(f"[任务追踪] 「{title}」增强帧标题未读出，"
+                        f"按同帧锚点行位继续内容采集", "INFO")
+                else:
+                    log(f"[任务追踪] 「{title}」增强重识别未读到标题，回退正常重试", "INFO")
+                    time.sleep(retry_interval)
+                    continue
+            else:
+                # 标题行被区域 OCR 漏检（修罗实测：彩色徽标前缀致整行缺失）
+                # 时，用关键词兜底直接点面板左区的绿字链接行（内容行即
+                # 跟踪目标，无锚点纵向约束）——否则跟踪失败整轮重试
+                if fallback_keywords:
+                    fb = _keyword_fallback(items, img_np, fallback_keywords, None,
+                                           require_coord=require_coord)
+                    if fb is not None:
+                        txt, rect = fb
+                        cx, cy = green_text_center(img_np, rect)
+                        human_click(win, cx, cy)
+                        log(f"[任务追踪] 已点击「{title}」绿色文案（标题漏检兜底）: "
+                            f"{txt} @ ({cx},{cy})", "SYS")
+                        return True, f"已跟踪「{title}」（标题漏检兜底: {txt}）"
+                return False, f"任务追踪中未找到「{title}」"
         arect = items[anchor_idx][1]
         last_img_np = img_np
         last_anchor_txt = items[anchor_idx][0]

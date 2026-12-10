@@ -32,8 +32,9 @@ OCR 条带与用法对齐名望沙都修罗 / 客栈阿旺的既有实测：区�
 - OCR 条带底边 760→812：地图最下边目标的怪名会落到屏幕最下方（实测
   名框 y≈782~799），旧条带整行漏识别；
 - 目标在地图最上/最下边时相机被钳制、人物贴在屏幕对应边 → 用角色自身
-  名字标签的屏幕 y 判上/下边（player_map_edge），边沿候选优先
-  （order_edge_points：下边保留屏幕中线以下、最下面优先；上边反向）。
+  名字标签的屏幕 y 判上/下边（player_map_edge），**只在该半边选择**
+  （order_edge_points：下边只保留屏幕中线以下、最下面优先；上边反向；
+  过滤为空返回空列表，不跨中线回退——2026-12-10 用户约定）。
 """
 import numpy as np
 from PIL import Image
@@ -77,18 +78,28 @@ YELLOW_MIN_RATIO = 0.05      # 文字框内黄像占比下限
 # ---- 黄色文字段兜底（2026-12-05 瑶池实机）----
 # 怪名与玩家名/称谓同排叠绘时，整行 OCR 会把怪名读丢（实测「惊涛修罗」
 # 所在行被读成「红潮花惊佐峰羿仙」）。把行内黄色文字段裁出，按宽松黄
-# 掩码做成白字黑底、3x 放大再 OCR，可稳定读出「惊涛修罗」(1.00)；玩家
+# 掩码做成白字黑底、放大再 OCR，可稳定读出「惊涛修罗」(1.00)；玩家
 # 淡紫/米白/绿字不入掩码。只对黄字段 OCR，正常帧段数 4~8、成本 ~0.5-1s。
+# 2026-12-10 凤巢五层实测（「怒雷修罗」漏检，目标在屏幕上边、黄名被玩家
+# 称谓叠绘）：上方怪名行与玩家称谓行在严格黄掩码下只隔 10px，8px 字距
+# 会把名字拆成两段（544-554 / 565-602），残缺主段 3x OCR 读成「=」；
+# 且怪名行常在屏幕另一侧与金色等级徽记合并成 h=34 的行带，旧 h 上限
+# 24 整段丢弃。放宽为 16px 字距 + h≤40 + 4x 放大 + 暗淡黄掩码（faded）
+# 后，同帧可读回「怒雲修罗」(0.81，后缀命中即可) 与「虚无修罗」(1.00)；
+# 后缀匹配 + 严格黄像复核（is_yellow_text）继续兜底误检，快捷栏 h=132
+# 仍被排除。
 YELLOW_SEG_MIN_H = 10         # 段高下限（像素；名字约 14~20）
-YELLOW_SEG_MAX_H = 24         # 段高上限（排除 HUD/快捷栏大块黄像）
+YELLOW_SEG_MAX_H = 40         # 段高上限（含与金色徽记合并的行带；快捷栏
+                              # h≈132 仍排除，2026-12-10 实测）
 YELLOW_SEG_MIN_W = 20
 YELLOW_SEG_MAX_W = 200
 YELLOW_SEG_MIN_PX = 40        # 段内黄像像素数下限（滤噪声）
 YELLOW_SEG_MAX = 16           # 单帧最多 OCR 段数（防 UI 异常刷爆）
-YELLOW_SEG_GAP_X = 8          # 同段字符间距
+YELLOW_SEG_GAP_X = 16         # 同段字符间距（8→16：残缺黄名分片合并，
+                              # 2026-12-10 实测）
 YELLOW_SEG_GAP_Y = 2          # 段行高合并间距
 YELLOW_SEG_MARGIN = 3         # 裁剪余量
-YELLOW_SEG_ZOOM = 3           # 放大倍数
+YELLOW_SEG_ZOOM = 4           # 放大倍数（3→4：整名读出所需，2026-12-10）
 # 宽松黄掩码（隔离怪名用；紫色/米白/绿字不入——与严格掩码同一色相方向，
 # 只是放宽亮度/饱和度，保证叠绘下被半透明盖住的笔画仍有足够像素）
 YELLOW_LOOSE_MIN_R = 140
@@ -96,13 +107,30 @@ YELLOW_LOOSE_MIN_G = 120
 YELLOW_LOOSE_MAX_B = 210
 YELLOW_LOOSE_MIN_RB = 45
 YELLOW_LOOSE_MIN_GB = 35
+# 暗淡黄掩码（叠字残缺怪名隔离；2026-12-10 凤巢五层「怒雷修罗」实测）：
+# 怪名被玩家称谓叠绘后大量笔画只剩 R/G≈100~160 的暗淡黄，宽松掩码
+# (R≥140) 只剩碎片、OCR 读成「=」。faded 放宽亮度到 R≥90/G≥80，同时
+# 收紧蓝色上限（≤170）并限定 |R-G|≤70（黄字 R≈G）：橙色特效（R≫G）、
+# 蓝白/青色称谓（B 高）、玩家米白 (255,246,220)（R-B 仅 35）都不入掩码。
+YELLOW_FADED_MIN_R = 90
+YELLOW_FADED_MIN_G = 80
+YELLOW_FADED_MAX_B = 170
+YELLOW_FADED_MIN_RB = 50
+YELLOW_FADED_MIN_GB = 40
+YELLOW_FADED_MAX_RG = 70
 
 
-def yellow_mask(region, loose=False):
-    """RGB 区域的黄色像素掩码（loose=True 用于叠绘隔离）。"""
+def yellow_mask(region, loose=False, faded=False):
+    """RGB 区域的黄色像素掩码（loose/faded 用于叠绘隔离，见常量注释）。"""
     rr = region[:, :, 0].astype(int)
     gg = region[:, :, 1].astype(int)
     bb = region[:, :, 2].astype(int)
+    if faded:
+        return ((rr >= YELLOW_FADED_MIN_R) & (gg >= YELLOW_FADED_MIN_G)
+                & (bb <= YELLOW_FADED_MAX_B)
+                & ((rr - bb) >= YELLOW_FADED_MIN_RB)
+                & ((gg - bb) >= YELLOW_FADED_MIN_GB)
+                & (np.abs(rr - gg) <= YELLOW_FADED_MAX_RG))
     if loose:
         return ((rr >= YELLOW_LOOSE_MIN_R) & (gg >= YELLOW_LOOSE_MIN_G)
                 & (bb <= YELLOW_LOOSE_MAX_B)
@@ -177,9 +205,10 @@ def _yellow_segments(arr, bands):
 def yellow_text_lines(img, bands=None):
     """按黄色文字段裁剪放大 OCR，返回 [(txt, rect, score)]。
 
-    叠绘/合并行把怪名读丢时的兜底：段内按宽松黄掩码做白字黑底、3x 放大
-    再 OCR；文字框映射回全帧并做严格黄像占比复核（杂色文字段丢弃）。
-    rect 为全帧坐标，供 find_named_points / find_suffix_targets 直接匹配。
+    叠绘/合并行把怪名读丢时的兜底：段内按暗淡黄掩码（faded，见常量注释
+    2026-12-10）做白字黑底、放大再 OCR；文字框映射回全帧并做严格黄像
+    占比复核（杂色文字段丢弃）。rect 为全帧坐标，供 find_named_points /
+    find_suffix_targets 直接匹配。
     """
     arr = np.asarray(img)
     out = []
@@ -189,11 +218,11 @@ def yellow_text_lines(img, bands=None):
                min(arr.shape[1], r + YELLOW_SEG_MARGIN),
                min(arr.shape[0], b + YELLOW_SEG_MARGIN))
         region = np.asarray(img.crop(box))
-        loose = yellow_mask(region, loose=True)
-        if not loose.any():
+        faded = yellow_mask(region, faded=True)
+        if not faded.any():
             continue
         iso = np.zeros_like(region)
-        iso[loose] = 255
+        iso[faded] = 255
         zoom = Image.fromarray(iso)
         zoom = zoom.resize((zoom.width * YELLOW_SEG_ZOOM,
                             zoom.height * YELLOW_SEG_ZOOM), Image.LANCZOS)
@@ -255,19 +284,21 @@ def player_map_edge(anchor_y):
 def order_edge_points(points, edge, point_idx=1, mid_y=SCREEN_MID_Y):
     """按地图边过滤并排序点击候选（(…, (x, y), …) 序列）。
 
-    edge='bottom'：过滤屏幕中线以上的候选，剩余按 y 降序（最下面优先）；
-    edge='top'：过滤中线以下，剩余按 y 升序（最上面优先）；
-    edge=None：原样返回。过滤后为空回退完整列表（防误杀）。
+    edge='bottom'：只保留屏幕中线以下的候选，按 y 降序（最下面优先）；
+    edge='top'：只保留中线以上，按 y 升序（最上面优先）；
+    edge=None：原样返回。
+    用户约定（2026-12-10）：判定在边缘后**只在该半边做选择**，过滤后
+    为空返回空列表——不再回退完整列表。旧「防误杀」回退会在边缘目标
+    名字漏检时点到屏幕另一侧的怪（2026-12-10 凤巢五层实机：上边目标
+    「怒雷修罗」被叠字行漏检 → 回退后点了下半屏的「烈焰修罗」）。
     """
     items = list(points)
     if edge == "bottom":
         kept = [p for p in items if p[point_idx][1] >= mid_y]
-        if kept:
-            return sorted(kept, key=lambda p: -p[point_idx][1])
-    elif edge == "top":
+        return sorted(kept, key=lambda p: -p[point_idx][1])
+    if edge == "top":
         kept = [p for p in items if p[point_idx][1] <= mid_y]
-        if kept:
-            return sorted(kept, key=lambda p: p[point_idx][1])
+        return sorted(kept, key=lambda p: p[point_idx][1])
     return items
 
 

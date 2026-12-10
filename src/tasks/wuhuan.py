@@ -1299,6 +1299,42 @@ def _do_give(win):
     return True  # 面板仍在，下次轮询从阶段二继续
 
 
+# 任务块 2x 放大重识别缓存（同一帧的签名/进度键/点击回调共用一次 OCR，
+# 按帧对象身份缓存——follow 每轮询新建帧数组，不会复用旧结论）
+_zoom_cache_ref = None
+_zoom_cache_items = []
+_zoom_cache_log_at = 0.0
+
+
+def _wuhuan_zoom_items(img_np):
+    """任务块 2x 放大重识别（面板 OCR 漏检兜底），返回全帧坐标 items。
+
+    2026-12-10 实机：领取后人物站在长安水边树影前，追踪面板半透明、
+    链接行压在明亮纹理上，区域快引擎只读出尾部碎片「7,160)李冰」、
+    子目标行整行丢失——文本签名/进度键恒空，follow 不点链接，领取后
+    空等 45~160s（两个账号当天均复现）。任务块 2x 放大 + ocr_zoom
+    同帧读全（实现与实测见 task_tracker.ocr_task_block_zoom）。
+    同一帧缓存结果：签名与进度键同轮询调用只付一次 OCR（~0.17s）。
+    不可用/异常返回 []（调用方按原语义退化为「内容不可读」）。
+    """
+    global _zoom_cache_ref, _zoom_cache_items, _zoom_cache_log_at
+    if img_np is None:
+        return []
+    if img_np is _zoom_cache_ref:
+        return _zoom_cache_items
+    try:
+        _zoom_cache_items = task_tracker.ocr_task_block_zoom(img_np)
+    except Exception as e:
+        log(f"[五环] 任务块放大重识别异常: {e}", "WARN")
+        _zoom_cache_items = []
+    _zoom_cache_ref = img_np
+    if _zoom_cache_items and time.time() - _zoom_cache_log_at >= 10.0:
+        _zoom_cache_log_at = time.time()
+        log("[五环] 追踪面板 OCR 漏检，任务块 2x 重识别恢复读取"
+            f"（{len(_zoom_cache_items)} 行）", "INFO")
+    return _zoom_cache_items
+
+
 def _wuhuan_progress_key(items, img_np):
     """五环进度键：追踪面板中亮绿子目标关键词集合（去重、行序无关）。
 
@@ -1311,7 +1347,19 @@ def _wuhuan_progress_key(items, img_np):
     亮绿集同为 {惯骗}，不再误触发。
     旧行先于新行移除/渲染的过渡帧亮绿集短暂不变 → 延迟一拍检出
     （不误点击），文本签名兜底。
+    正常读取为空（子目标行漏检）时用 2x 重识别兜底——退化帧里进度键
+    是除文本签名外的独立推进信号，不能随漏检一起失效。
     """
+    key = _wuhuan_progress_key_items(items, img_np)
+    if key:
+        return key
+    zitems = _wuhuan_zoom_items(img_np)
+    if zitems:
+        return _wuhuan_progress_key_items(zitems, img_np)
+    return ""
+
+
+def _wuhuan_progress_key_items(items, img_np):
     found = set()
     for txt, rect, score in items:
         if score >= 0.55 and rect[0] < task_tracker.PANEL_MAX_X:
@@ -1325,15 +1373,35 @@ def _wuhuan_progress_key(items, img_np):
 def _wuhuan_link_picker(items, img_np):
     """五环绿字精确定位回调（track_task 的 green_picker）。
 
+    正常读取定位失败（PICK_FAIL：链接行被整段/半段漏检、只剩尾部碎片）
+    时，用任务块 2x 放大重识别再定位一次（2026-12-10 面板压纹理背景
+    实测：链接行只剩「7,160)李冰」，正常路径无链接标记可点；2x 重识别
+    读全后精确定位到与生产最终点击一致的下划线点）。两轮都无安全目标
+    仍返回 PICK_FAIL，绝不做行级兜底点击（语义见下）。
+    """
+    pt = _wuhuan_link_picker_items(items, img_np)
+    if pt is not None:
+        return pt
+    zitems = _wuhuan_zoom_items(img_np)
+    if zitems:
+        pt = _wuhuan_link_picker_items(zitems, img_np)
+        if pt is not None:
+            return pt
+    return task_tracker.PICK_FAIL
+
+
+def _wuhuan_link_picker_items(items, img_np):
+    """五环绿字精确定位（items 版）：返回点击坐标或 None（无安全目标）。
+
     链接行「去找大雁塔二层(13，47)情缘」较长，区域 OCR 每次读取的拆分
     方式不同（实测拆成「去找大雁塔二」+「情缘」、坐标读成 1347 混入文案
     或整段漏检），行级选择在碎片间漂移——点中描述文字 (108,264) 或
     子目标行/剩余时间行 (63~69,285)（2026-10-31）。本回调把锚点下方
     面板行按同行合并，选最靠上且含链接标记（去找/去我/前往或地图坐标）
     的合并行点击：下划线检测在合并框内命中行尾链接下划线。
-    无链接标记行时返回 PICK_FAIL：track_task 等待重试，绝不做行级兜底
-    点击——子目标行同为亮绿带下划线、剩余时间行因 OCR 框重叠沾绿
-    （实测 3.2%），颜色与下划线都无法区分。
+    无链接标记行时返回 None（外层转 PICK_FAIL）：track_task 等待重试，
+    绝不做行级兜底点击——子目标行同为亮绿带下划线、剩余时间行因 OCR
+    框重叠沾绿（实测 3.2%），颜色与下划线都无法区分。
 
     面板左列约束（2026-11-19 实测）：任务变化瞬间游戏在同一帧弹出同文案
     的绿色浮字提示（距面板左列 ≥200px，落在追踪 OCR 区域「区域左缘
@@ -1367,7 +1435,7 @@ def _wuhuan_link_picker(items, img_np):
         anchor = rect
         break
     if anchor is None:
-        return task_tracker.PICK_FAIL
+        return None
     if base is None:
         base = anchor[0]
     col_lo = base - 10
@@ -1384,7 +1452,7 @@ def _wuhuan_link_picker(items, img_np):
             continue  # 锚点下方内容范围外（同 track_task 内容采集纵向限制）
         rows.append((list(rect), txt))
     if not rows:
-        return task_tracker.PICK_FAIL
+        return None
     if dropped:
         img_np = img_np.copy()
         h, w = img_np.shape[:2]
@@ -1398,10 +1466,28 @@ def _wuhuan_link_picker(items, img_np):
                or task_tracker.MAP_COORD_RE.search(txt)
                for _rect, txt in members):
             return task_tracker.green_text_center(img_np, mrect)
-    return task_tracker.PICK_FAIL
+    return None
 
 
 def _wuhuan_text_key(items, img_np):
+    """五环文本签名键（带回退）：正常读取无链接行时用任务块 2x 重识别。
+
+    2026-12-10 实机：链接行压在明亮纹理背景上被区域快引擎大段漏检
+    时（只剩「7,160)李冰」碎片），签名恒空——follow 视作内容不可读，
+    不点击也不作变化信号，领取后空等 45~160s 直到侥幸读全一帧。
+    2x 重识别（见 _wuhuan_zoom_items）读全后按正常规则出签名。
+    两轮都读不出链接行仍返回空串（过渡帧语义不变）。
+    """
+    key = _wuhuan_text_key_items(items, img_np)
+    if key:
+        return key
+    zitems = _wuhuan_zoom_items(img_np)
+    if zitems:
+        return _wuhuan_text_key_items(zitems, img_np)
+    return ""
+
+
+def _wuhuan_text_key_items(items, img_np):
     """五环文本签名键：标题 + 链接行归一化拼接（行序无关、噪声行过滤）。
 
     链接行「去找大雁塔二层(13，47)情缘」较长，区域 OCR 每次读取的拆分

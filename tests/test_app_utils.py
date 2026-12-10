@@ -11,6 +11,10 @@ SendInput，pydirectinput 已从依赖中移除），旧 SDK 为
 pydirectinput.FailSafeException。这里优先导入新类型，旧环境下回退，
 避免在只装 requirements.txt 的 CI 全新环境里 collection failure。
 """
+import datetime
+import os
+import time
+
 import pytest
 
 try:  # ascript 1.3.31+
@@ -491,3 +495,34 @@ def test_chat_input_lock_acquires_and_releases():
     thread.start()
     thread.join(timeout=2.0)
     assert result == [True]
+
+
+def test_cleanup_old_logs_prunes_old_day_dirs(tmp_path, monkeypatch):
+    """保留窗口外的日期目录整目录删除（含图片等非日志文件）；窗口内目录、
+    非日期工具目录、根目录新日志保留，根目录旧 .log 仍按修改时间删除。"""
+    monkeypatch.setattr(app_utils, "_LOG_DIR", tmp_path)
+    today = datetime.date.today()
+    keep_days = app_utils._LOG_RETENTION_DAYS - 1
+    old_day = (today - datetime.timedelta(days=keep_days + 1)).isoformat()
+    keep_day = (today - datetime.timedelta(days=keep_days)).isoformat()
+    (tmp_path / old_day).mkdir()
+    (tmp_path / old_day / "123.log").write_text("old", encoding="utf-8")
+    (tmp_path / old_day / "diag.png").write_bytes(b"png")
+    (tmp_path / keep_day).mkdir()
+    (tmp_path / keep_day / "123.log").write_text("keep", encoding="utf-8")
+    (tmp_path / "profiling").mkdir()
+    (tmp_path / "profiling" / "old.txt").write_text("tool", encoding="utf-8")
+    root_old = tmp_path / "2026-01-01.log"
+    root_old.write_text("old", encoding="utf-8")
+    stale = time.time() - (app_utils._LOG_RETENTION_DAYS + 1) * 86400
+    os.utime(root_old, (stale, stale))
+    root_new = tmp_path / "diag_run.log"
+    root_new.write_text("new", encoding="utf-8")
+
+    app_utils._cleanup_old_logs()
+
+    assert not (tmp_path / old_day).exists()
+    assert (tmp_path / keep_day / "123.log").read_text("utf-8") == "keep"
+    assert (tmp_path / "profiling" / "old.txt").exists()
+    assert not root_old.exists()
+    assert root_new.exists()

@@ -1466,6 +1466,33 @@ def test_lingxin_ring_signature_target_only():
     assert sig("收藏了神秘宝贝，过去打听一下吧！。") == ""  # 行首名未读出
 
 
+def test_txwz_ring_signature_target_only():
+    """天下无贼签名只取行首受害者 NPC 名（2026-12-10 用户实机）。
+
+    追踪行「X频频遭贼骚扰，过去查探一下。」连环两个天下无贼环只换
+    行首受害者名（云紫仙→凤姑娘）：默认标题+首行签名相似度 0.88 ≥ 0.8
+    被当 OCR 抖动过滤，战斗打完后任务已变、链接可点却不点，人物站定
+    约 2 分钟（17:02:56 战斗结束 → 17:05:01 对话框出现才恢复）。签名
+    只取受害者名后切换立即检出；「频」字数/行尾截断抖动按未变化过滤；
+    行首名未读出（过渡帧）返回空串，不作变化信号。
+    """
+    from src.workflows.follow import _signatures_similar
+
+    def sig(line):
+        return sb._track_sig_key(
+            _track_items("天下无贼[江湖历练任务]", line), None)
+
+    a = sig("云紫仙频频遭贼骚扰，过去查探一下。")
+    b = sig("凤姑娘频频遭贼骚扰，过去查探一下。")
+    assert a and b and a != b
+    assert not _signatures_similar(a, b)      # 云紫仙 → 凤姑娘：立即检出
+    assert _signatures_similar(
+        b, sig("凤姑娘频遭贼骚扰，过去查探一下。"))   # 「频」字数抖动过滤
+    assert _signatures_similar(
+        b, sig("凤姑娘频频遭贼骚扰，过去查"))         # 行尾截断过滤
+    assert sig("频频遭贼骚扰，过去查探一下。") == ""   # 行首名未读出：不作信号
+
+
 # ---- 庭院打造类给与（灵宝物品，用户 2026-11-27） ----
 
 def _give_track_items(first, second):

@@ -415,6 +415,39 @@ def test_track_task_low_contrast_enhanced_fallback(monkeypatch):
     assert passed.get("title_rect") == [14, 230, 160, 255]
 
 
+def test_track_task_enhanced_title_truncated_uses_anchor_row(monkeypatch):
+    """增强帧标题被截断（title_key 不匹配）时按同帧锚点行位继续采集。
+
+    2026-12-10 玄枢轶闻实测：贴回标题条后增强帧只读出截断标题
+    「玄闻辨真[玄」，锚点文案匹配失败 → 补偿结果整份丢弃，track_task
+    连续失败 8 分钟（白字内容行只有增强帧读得出，正常帧内容 0 行）。
+    补偿帧与正常帧同源，按锚点矩形同行即可找到锚点行继续采集。
+    """
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[276:286, 60:215:4] = (0, 255, 0)   # 内容行绿字（仅增强帧检出）
+    img[290, 60:210] = (0, 255, 0)         # 内容行下划线
+    normal = [("玄闻辨真[玄枢轶闻]", [14, 230, 160, 255], 0.99)]
+    enhanced = [("玄闻辨真[玄", [15, 231, 112, 252], 0.99),
+                ("根据李玄启提供的线索，去大", [18, 249, 223, 275], 0.99),
+                ("唐边境找高老先生了解玄石之", [14, 265, 224, 296], 0.98)]
+    clicks = []
+
+    class FakeWin:
+        def capture(self, force_activate=False):
+            return Image.fromarray(img)
+
+    monkeypatch.setattr(task_tracker, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(task_tracker, "ocr_follow",
+                        lambda im: (normal, np.asarray(im)))
+    monkeypatch.setattr(task_tracker, "ocr_track_enhanced",
+                        lambda img_np, title_rect=None: enhanced)
+    ok, info = task_tracker.track_task(FakeWin(), "玄枢轶闻", retries=2,
+                                       pre_items=(normal, img))
+    assert ok, info
+    assert clicks == [(135, 288)]  # 同正常补偿路径的点击点
+
+
 def test_ocr_track_enhanced_maps_full_frame_rects(monkeypatch):
     """补偿 OCR 只增强面板裁剪，rect 映射回全帧坐标（绿字判定同源）。"""
     img_np = np.zeros((831, 1378, 3), dtype=np.uint8)
@@ -463,6 +496,25 @@ def test_ocr_track_enhanced_title_strip_paste_back(monkeypatch):
     seen.clear()
     task_tracker.ocr_track_enhanced(img_np)
     assert not seen.get("title_strip_original")
+
+
+def test_ocr_task_block_zoom_recovers_degraded_panel_text():
+    """2026-12-10 实机退化帧（面板文字压明亮纹理）：区域引擎只读出
+    链接行尾部碎片「7,160)李冰」、子目标行整行丢失；任务块 2x 放大
+    重识别读全链接行与折行子目标行（OCR 真图回归，fixture 为实机
+    任务块裁剪）。"""
+    from pathlib import Path
+    path = Path(__file__).resolve().parent / "fixtures" \
+        / "wuhuan_tracker_degraded.png"
+    img = Image.open(path).convert("RGB")
+    img_np = np.asarray(img)
+    h, w = img_np.shape[:2]
+    items = task_tracker.ocr_task_block_zoom(img_np, fallback=(0, 0, w, h))
+    joined = "".join(txt for txt, _r, _s in items)
+    assert "去找" in joined   # 链接行主体（正常区域 OCR 只剩尾部碎片）
+    assert "替身" in joined   # 折行子目标行（正常区域 OCR 整行丢失）
+    rect = next(r for txt, r, _s in items if "去找" in txt)
+    assert 0 <= rect[0] < rect[2] <= w and 0 <= rect[1] < rect[3] <= h
 
 
 def test_keyword_fallback_require_coord_filters_subgoal_line():

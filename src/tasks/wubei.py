@@ -2580,8 +2580,8 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
                 and dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
             # 黄字过滤：只点怪名标签（玩家名/称谓/聊天不是黄色）。
             # 地图上/下边（目标边缘小牌不渲染）时按角色名标签屏幕位置
-            # 过滤屏幕另一半并优先点击边沿候选（同修罗名字兜底，
-            # 用户 2026-12-05）。
+            # 只在该半边选择候选（过滤为空不点击、不跨中线回退——同修罗
+            # 名字兜底，用户 2026-12-10 约定；2026-12-05 首版）。
             pts = world_target.find_named_points(img, names, yellow_only=True)
             if pts:
                 anchor = world_target.player_anchor(win, img=img)
