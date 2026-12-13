@@ -182,15 +182,30 @@ def test_checker_sees_known_edges():
     assert ("src.tasks.kezhan", "src.tasks.xuanshu") not in edges
 
 
+def _task_group(module):
+    """任务模块所属任务组：src.tasks.<组>.* 视为同一任务（拆包后子模块）。
+
+    任务隔离的本意是**不同任务**之间禁止互引；同一任务拆成子包
+    （如 src.tasks.mingwang 的 task/claim/shadu 子模块）后，包内共享
+    常量、状态机与编排入口是允许的（2026-12-13 名望拆包）。
+    """
+    parts = module.split(".")
+    if len(parts) >= 3 and parts[1] == "tasks":
+        return parts[2]
+    return module
+
+
 def test_no_task_to_task_imports():
-    """任务模块之间禁止 import（白名单仅 P1 前的 follow 债务）。"""
+    """不同任务模块之间禁止 import（同一任务子包内允许，白名单仅历史债务）。"""
     violations = {
         (a, b) for a, b in _collect_edges()
         if _layer(a) == "tasks" and _layer(b) == "tasks"
+        and _task_group(a) != _task_group(b)
         and (a, b) not in TASK_EDGE_ALLOWLIST
     }
     assert not violations, (
-        "任务模块之间禁止互相 import（共享能力请下沉到 workflows/ 或 device/）：\n"
+        "任务模块之间禁止互相 import（共享能力请下沉到 workflows/ 或 device/；"
+        "同一任务拆包后的子模块互引不受此限）：\n"
         + _fmt(violations))
 
 

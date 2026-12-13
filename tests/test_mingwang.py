@@ -1,4 +1,4 @@
-"""mingwang.py：名望任务第一阶段（种族判定 + 魔族领取入口）。
+"""src/tasks/mingwang/：名望任务第一阶段（种族判定 + 魔族领取入口）。
 
 验证点：
 - 模板校准：四个用户素材（renwushuxing / shijie_datangbianjing /
@@ -20,9 +20,63 @@ from PIL import Image
 from ascript.windows.system import R
 
 from src.device import map as game_map
-from src.tasks import mingwang
+from src.tasks import mingwang as _mingwang_pkg
+from src.tasks.mingwang import (chuanyinshi as _mw_chuanyinshi,
+                                claim as _mw_claim,
+                                common as _mw_common,
+                                dialogs as _mw_dialogs,
+                                diaoyu as _mw_diaoyu,
+                                jiamo as _mw_jiamo,
+                                lingligao as _mw_lingligao,
+                                race as _mw_race,
+                                shadu as _mw_shadu,
+                                shahai as _mw_shahai,
+                                task as _mw_task,
+                                tiangong as _mw_tiangong,
+                                wuzhuang as _mw_wuzhuang)
 from src.minigames import moqushendan as moqu
 from src.minigames import shahai
+
+
+class _MingwangProxy:
+    """测试兼容代理：把 mingwang.X 读写转发到拆包后的子模块。
+
+    2026-12-13 名望任务拆分为 src/tasks/mingwang/ 子包（task/claim/
+    shadu/...）。本文件沿用原 `mingwang.X` 写法：
+    - 读取：按子模块顺序返回当前值（全局状态是活的，不是导入时快照）；
+    - 写入（monkeypatch/直接赋值）：写到所有定义了该名字的子模块，
+      等价于旧单模块的全局变量；未定义的名字落到包对象。
+    """
+
+    def __init__(self, package, modules):
+        object.__setattr__(self, "_package", package)
+        object.__setattr__(self, "_modules", tuple(modules))
+
+    def __getattr__(self, name):
+        for mod in self._modules:
+            if name in vars(mod):
+                return vars(mod)[name]
+        return getattr(self._package, name)
+
+    def __setattr__(self, name, value):
+        found = False
+        for mod in self._modules:
+            if name in vars(mod):
+                setattr(mod, name, value)
+                found = True
+        if not found:
+            setattr(self._package, name, value)
+
+    def __delattr__(self, name):
+        for mod in self._modules:
+            if name in vars(mod):
+                delattr(mod, name)
+
+
+mingwang = _MingwangProxy(_mingwang_pkg, (
+    _mw_common, _mw_race, _mw_claim, _mw_dialogs, _mw_shadu, _mw_wuzhuang,
+    _mw_lingligao, _mw_chuanyinshi, _mw_tiangong, _mw_jiamo, _mw_shahai,
+    _mw_diaoyu, _mw_task))
 
 
 @pytest.fixture(autouse=True)
@@ -1316,6 +1370,8 @@ def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300),
     """
     from src.device import map_nav
 
+    mingwang._reset_shadu_state()  # 巡查状态跨用例复位（防前序用例残留）
+
     def _start(w, map_name, x, y, log_fn=None, on_map_open=None):
         calls.append(("nav", (x, y)))
         return True, "已点击", (0, 0)
@@ -1414,17 +1470,20 @@ def test_shadu_search_coord_nav_uses_waypoint_coords(
     monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
     ok, info = mingwang._shadu_search_npc(object())
     assert ok is False and "未找到" in info
-    # 全部路点各导航一次；从 (1,1) 出发应先走最近的 (66,87)
+    # 全部路点各导航一次；从 (1,1) 出发应先走最近的路点
     assert len(calls) == len(mingwang.SHADU_WAYPOINTS)
     assert set(calls) == {(mingwang.SHADU_MAP, t[0], t[1])
                           for t in mingwang.SHADU_WAYPOINTS}
-    assert calls[0] == (mingwang.SHADU_MAP, 66, 87)
+    nearest = min(mingwang.SHADU_WAYPOINTS,
+                  key=lambda t: (t[0] - 1) ** 2 + (t[1] - 1) ** 2)
+    assert calls[0] == (mingwang.SHADU_MAP, nearest[0], nearest[1])
 
 
 def test_shadu_search_skips_nav_when_already_at_waypoint(
         monkeypatch):
     """已在某搜索点容差内且站定：该点跳过导航，其余路点照常。"""
     from src.device import map_nav
+    mingwang._reset_shadu_state()  # 防前序用例残留巡查模式
     calls = []
     first = mingwang.SHADU_WAYPOINTS[0]
     monkeypatch.setattr(
@@ -1455,13 +1514,139 @@ def test_shadu_search_skips_nav_when_already_at_waypoint(
 def test_shadu_waypoint_order_nearest_first():
     """路点按当前位置由近到远；不在蟠桃园时保持原顺序。"""
     order = mingwang._shadu_waypoint_order((mingwang.SHADU_MAP, 111, 130))
-    assert order[0][0] == 5  # (111,130) 本身最近
+    assert order[0][1] == (111, 130)  # 站的位置本身最近（路点增减不敏感）
     assert sorted(i for i, _t in order) == \
         list(range(1, len(mingwang.SHADU_WAYPOINTS) + 1))
     assert mingwang._shadu_waypoint_order(None) == \
         list(enumerate(mingwang.SHADU_WAYPOINTS, 1))
     assert mingwang._shadu_waypoint_order(("长安", 1, 1)) == \
         list(enumerate(mingwang.SHADU_WAYPOINTS, 1))
+
+
+def test_shadu_patrol_grid_covers_map_bounds():
+    """全图巡查网格覆盖标定包络四角、点唯一、相邻间距不超过步长。"""
+    pts = mingwang._shadu_patrol_points()
+    x0, y0, x1, y1 = mingwang.SHADU_PATROL_BOUNDS
+    assert (x0, y0) in pts and (x1, y1) in pts  # 蛇形行首尾含边界
+    assert len(set(pts)) == len(pts)
+    assert len(pts) >= 50  # 整图覆盖（包络 144x190，步长 24）
+    xs = sorted({p[0] for p in pts})
+    ys = sorted({p[1] for p in pts})
+    assert max(b - a for a, b in zip(xs, xs[1:])) \
+        <= mingwang.SHADU_PATROL_STEP + 1
+    assert max(b - a for a, b in zip(ys, ys[1:])) \
+        <= mingwang.SHADU_PATROL_STEP + 1
+
+
+def test_shadu_search_switches_to_patrol_after_waypoints(monkeypatch):
+    """固定路点全部未找到 → 切全图巡查；下一次搜索走巡查网格点。"""
+    calls = []
+    _patch_shadu_search(monkeypatch, calls)
+    monkeypatch.setattr(mingwang, "_shadu_scan_npc",
+                        lambda w, timeout=None: (None, "未找到"))
+    ok, info = mingwang._shadu_search_npc(object())
+    assert ok is False and "全图巡查" in info
+    assert mingwang._shadu_patrol is True
+    assert len(calls) == len(mingwang.SHADU_WAYPOINTS)
+    ok, info = mingwang._shadu_search_npc(object())
+    assert ok is False and "全图巡查第 1/" in info
+    assert calls[-1][0] == "nav"
+    assert calls[-1][1] in mingwang._shadu_patrol_points()
+
+
+def test_shadu_search_resumes_waypoints_across_calls(monkeypatch):
+    """路点进度跨 follow 调用累计：已扫点跳过，扫完最后一点即切巡查。
+
+    回归：follow 单次跟踪超时（300s）后重入搜索，旧实现没有进度，
+    每次都从最近路点重搜，慢路点场景永远走不完、永远切不到全图巡查。
+    """
+    calls = []
+    _patch_shadu_search(monkeypatch, calls)
+    monkeypatch.setattr(mingwang, "_shadu_scan_npc",
+                        lambda w, timeout=None: (None, "未找到"))
+    n = len(mingwang.SHADU_WAYPOINTS)
+    mingwang._shadu_waypoint_seen = set(range(1, n))  # 除最后一点外已扫
+    ok, info = mingwang._shadu_search_npc(object())
+    assert ok is False and "全图巡查" in info
+    assert calls == [("nav", mingwang.SHADU_WAYPOINTS[-1])]
+    assert mingwang._shadu_patrol is True
+
+
+def test_shadu_patrol_nav_failure_advances_point(monkeypatch):
+    """巡查点前往失败：标记已扫并换下一个点，不终止巡查。"""
+    from src.device import map_nav
+    mingwang._reset_shadu_state()
+    mingwang._shadu_patrol = True
+    calls = []
+    monkeypatch.setattr(
+        map_nav, "start_navigation",
+        lambda w, name, x, y, **k: calls.append((x, y))
+        or (False, "打开小地图失败", None))
+    monkeypatch.setattr(mingwang.game_map, "near_and_still",
+                        lambda *a, **k: (False, (0, 0)))
+    monkeypatch.setattr(mingwang, "log", lambda *a, **k: None)
+    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
+    pos = (mingwang.SHADU_MAP, 30, 30)
+    ok, info = mingwang._shadu_patrol_step(object(), pos)
+    assert ok is False and "前往失败" in info
+    assert len(mingwang._shadu_patrol_seen) == 1
+    mingwang._shadu_patrol_step(object(), pos)
+    assert len(mingwang._shadu_patrol_seen) == 2
+    assert calls[0] != calls[1]  # 不反复卡在同一个不可达巡查点
+
+
+def test_shadu_patrol_click_miss_retries_then_advances(monkeypatch):
+    """点中但未接管：原地重试；连续达上限后换点（防原地卡死）。"""
+    mingwang._reset_shadu_state()
+    mingwang._shadu_patrol = True
+    monkeypatch.setattr(mingwang.game_map, "near_and_still",
+                        lambda *a, **k: (True, (0, 0)))
+    monkeypatch.setattr(mingwang, "_shadu_scan_npc",
+                        lambda w, timeout=None: ((600, 300), "找到"))
+    monkeypatch.setattr(mingwang, "_shadu_click_and_verify",
+                        lambda w, pt: (False, "点击后仍未进入战斗/对话"))
+    monkeypatch.setattr(mingwang, "log", lambda *a, **k: None)
+    pos = (mingwang.SHADU_MAP, 30, 30)
+    for _ in range(mingwang.SHADU_PATROL_MISS_MAX):
+        ok, info = mingwang._shadu_patrol_step(object(), pos)
+        assert ok is False and "未接管" in info
+    assert len(mingwang._shadu_patrol_seen) == 1  # 达上限才标记已扫
+    assert mingwang._shadu_patrol_miss == 0
+    idx0 = next(iter(mingwang._shadu_patrol_seen))
+    mingwang._shadu_patrol_step(object(), pos)
+    # 新卡点未达上限仍不标记，但取点已不再是原卡点（巡查继续推进）
+    assert mingwang._shadu_patrol_seen == {idx0}
+    idx1, _target = mingwang._shadu_patrol_pick(
+        pos, mingwang._shadu_patrol_seen)
+    assert idx1 != idx0
+
+
+def test_shadu_search_click_miss_cap_advances_waypoint(monkeypatch):
+    """同一路点连续点中未接管达上限 → 标记已扫转下一个（防卡死）。"""
+    calls = []
+    _patch_shadu_search(monkeypatch, calls, engaged=False)
+    monkeypatch.setattr(mingwang, "_shadu_scan_npc",
+                        lambda w, timeout=None: ((640, 280), "找到"))
+    for _ in range(mingwang.SHADU_WAYPOINT_MISS_MAX):
+        ok, _info = mingwang._shadu_search_npc(object())
+        assert ok is False
+    first = mingwang.SHADU_WAYPOINTS[0]
+    assert 1 in mingwang._shadu_waypoint_seen
+    # 前两轮原地重试第 1 路点，第 3 轮转下一个路点
+    assert calls.count(("nav", first)) == \
+        mingwang.SHADU_WAYPOINT_MISS_MAX
+    assert ("nav", mingwang.SHADU_WAYPOINTS[1]) in calls
+
+
+def test_shadu_reset_clears_patrol_state():
+    """触发词消失/新任务复位：巡查模式与已扫点全部清空。"""
+    mingwang._shadu_patrol = True
+    mingwang._shadu_patrol_seen = {0, 1}
+    mingwang._shadu_patrol_miss = 2
+    mingwang._reset_shadu_state()
+    assert mingwang._shadu_patrol is False
+    assert mingwang._shadu_patrol_seen == set()
+    assert mingwang._shadu_patrol_miss == 0
 
 
 def test_shadu_click_and_verify_reclicks_until_battle(monkeypatch):
@@ -1552,6 +1737,21 @@ def test_shadu_handler_resets_when_keyword_gone(monkeypatch):
     for _ in range(mingwang.SHADU_ABSENT_RESET):
         assert mingwang._handle_shadu_xiuluo(object(), items, None) is False
     assert mingwang._shadu_click_until == 0.0
+
+
+def test_shadu_handler_battle_absent_keeps_patrol(monkeypatch):
+    """战斗中追踪面板不可读：触发词缺席不复位全图巡查进度。"""
+    mingwang._reset_shadu_state()
+    mingwang._shadu_patrol = True
+    mingwang._shadu_patrol_seen = {0, 1, 2}
+    mingwang._shadu_patrol_miss = 2
+    monkeypatch.setattr(mingwang, "battle_watch_in_battle", lambda: True)
+    items = [("日常五庄封印山河名望", [100, 300, 300, 320], 0.95)]
+    for _ in range(mingwang.SHADU_ABSENT_RESET * 2):
+        assert mingwang._handle_shadu_xiuluo(object(), items, None) is False
+    assert mingwang._shadu_patrol is True
+    assert mingwang._shadu_patrol_seen == {0, 1, 2}
+    assert mingwang._shadu_patrol_miss == 2
 
 
 def test_mingwang_diaoyu_option_arms_check(monkeypatch):
@@ -3211,6 +3411,29 @@ def test_handle_tiangong_qiyu_clicks_link_when_not_at_target(monkeypatch):
                         clicks.append((x, y)))
     assert mingwang._handle_tiangong_qiyu(object(), items, img) is True
     assert len(clicks) == 1 and l_nav <= clicks[0][0] <= r_nav
+    assert mingwang._tgqy_need_move is True
+
+
+def test_handle_tiangong_qiyu_clicks_link_once_while_moving(monkeypatch):
+    """已见位移后不得每轮询重复点追踪链接（2026-12-13 实机刷屏）。
+
+    旧实现把 need_move 复位为 False，下一轮询又走「尚未点击」分支，
+    到达前每 ~2s 重复点一次 @(98,347)（15:39 日志连点十余次）。
+    """
+    monkeypatch.setattr(mingwang, "_tgqy_link_point",
+                        lambda items, img_np: (98, 347))
+    clicks = []
+    monkeypatch.setattr(mingwang, "human_click",
+                        lambda w, x, y, button="primary":
+                        clicks.append((x, y)))
+    seq = [("天宫", 100, 50), ("天宫", 100, 53), ("天宫", 100, 56),
+           ("天宫", 100, 59), ("天宫", 100, 62), ("天宫", 100, 65)]
+    monkeypatch.setattr(mingwang, "_seal_pos",
+                        lambda w, items: seq.pop(0))
+    items = [("前往老君丹房门口，使用偷丹", [22, 251, 221, 272], 0.96)]
+    for _ in range(len(seq)):
+        mingwang._tgqy_wait_arrival(object(), items, None, time.time())
+    assert clicks == [(98, 347)]  # 只点一次，之后等到达
     assert mingwang._tgqy_need_move is True
 
 
