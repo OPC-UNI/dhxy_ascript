@@ -21,6 +21,8 @@ from ...device.dialog_common import (_click_green_option_once,
                                      clear_blocking_dialog,
                                      dialog_frame_score,
                                      close_scene_panels,
+                                     green_option_row_present,
+                                     StoryDialogDismisser,
                                      DIALOG_FRAME_THRESHOLD)
 from .common import TASK_TITLE
 from .dialogs import _click_known_dialog_option
@@ -168,6 +170,58 @@ CLAIM_TASKS = (
 )
 
 
+# ---- 领取导航前的残留对话框前置门（2026-12-14 用户实机）----
+# 上一轮任务完成留下的无选项剧情对话（如五庄封印「正在优哉游哉地使用
+# 唤风符……将你吹到了方丈室。」）到下一轮领取开始时仍在场：对话框在场
+# 时地图点（自动寻路指令）会被吞掉——黄色任务 NPC 名点击不触发自动
+# 寻路，人物原地不动，领取入口链空等满 120s 超时（同一机制实证：五庄
+# 封印点封印链接前必须等对话框处理完，「点击链接会被对话框吞掉」）。
+# 历史同款：2026-12-12 09:48、2026-12-13 15:30、2026-12-14 08:21 三次，
+# 均为「战斗结束 → 任务追踪消失 → 立即接下一轮」的轮次。领取导航前先
+# 把无选项剧情对话按文字行推进（复用 StoryDialogDismisser 的站定/绿字
+# 选项/文字行守卫）；带绿字选项的对话不自动选择，直接跳过本轮领取
+# （fail-fast，避免 120s 空等）。
+CLAIM_DIALOG_GATE_TIMEOUT = 8.0    # 残留对话框清理时限（秒，多页剧情含在内）
+CLAIM_DIALOG_GATE_POLL = 0.4       # 对话框复检轮询间隔（秒）
+
+
+def _claim_dialog_gate(win, timeout=CLAIM_DIALOG_GATE_TIMEOUT):
+    """领取导航前的对话框前置门：清掉会吞掉自动寻路指令的残留对话。
+
+    无对话框（绝大多数轮次）只付一帧截图 + 模板匹配（~10ms），不打
+    日志；有对话框则逐页点文字行推进，关闭后返回可继续领取。
+    返回 (是否可继续领取, 描述)。
+    """
+    dismisser = StoryDialogDismisser()
+    deadline = time.time() + timeout
+    clicks = 0
+    while time.time() < deadline:
+        img = win.capture(force_activate=False)
+        if img is None:
+            time.sleep(CLAIM_DIALOG_GATE_POLL)
+            continue
+        if is_in_battle_frame(img):  # 清场期间开战：交战斗线程，跳过本轮
+            return False, "战斗中，跳过本轮小地图快捷领取"
+        if dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
+            if clicks:
+                log(f"[名望] 领取前残留剧情对话已推进 {clicks} 屏，"
+                    f"继续领取", "SYS")
+            return True, "对话框已清理"
+        items, img_np = game_map.ocr_region(img, task_tracker.DIALOG_REGION)
+        dl, dt = task_tracker.DIALOG_REGION[0], task_tracker.DIALOG_REGION[1]
+        region_items = [it for it in items
+                        if it[2] >= 0.55 and it[1][0] >= dl and it[1][1] >= dt]
+        if green_option_row_present(img_np, region_items):
+            return False, ("领取前存在带绿字选项的对话框（不自动选择），"
+                           "跳过本轮领取")
+        if dismisser.try_dismiss(win, items, img_np, prefix="名望", img=img):
+            clicks += 1
+            continue
+        time.sleep(CLAIM_DIALOG_GATE_POLL)
+    return False, (f"领取前残留对话框 {timeout:.0f}s 内未能清理，"
+                   f"跳过本轮领取")
+
+
 def navigate_to_claim_by_map_label(win, claim):
     """小地图快捷领取（名望唯一领取路线）：打开种族地图小地图 → 任务
     筛选 → 点黄色任务 NPC 名 → 取消任务筛选 → 关闭小地图。
@@ -181,12 +235,22 @@ def navigate_to_claim_by_map_label(win, claim):
     NPC 模板点击」路线已移除（用户 2026-11-16 规则：名望一律走小地图
     快捷领取）。
     点击黄字后立即取消「任务」筛选并关闭小地图（2026-11-30 用户规则，
-    同 300环领取逻辑，见下方说明）。返回 (是否成功, 描述)。
+    同 300环领取逻辑，见下方说明）。
+    领取导航前先清场残留剧情对话（_claim_dialog_gate）：对话框在场时
+    地图点（自动寻路指令）会被吞掉——上一轮任务完成留对话时黄字点击
+    不触发寻路、入口链空等 120s（2026-12-12/13/14 三次实机）；带绿字
+    选项的对话不自动选择，跳过本轮领取。
+    返回 (是否成功, 描述)。
     """
     if is_in_battle(win):
         return False, "战斗中，跳过本轮小地图快捷领取"
     # 场景前置：清理残留地图/物品栏
     close_scene_panels(win, "名望")
+    # 前置门：残留剧情对话会吞掉黄字点击（自动寻路指令），先点文字行
+    # 推进关闭再开图（2026-12-14 实机，见上方 CLAIM_DIALOG_GATE_*）
+    ok_d, dinfo = _claim_dialog_gate(win)
+    if not ok_d:
+        return False, dinfo
     ok, info = game_map.minimap_quick_navigate(
         win, claim["map"], claim["map_filter_pos"], claim["map_label_pos"])
     if not ok:

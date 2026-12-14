@@ -845,6 +845,30 @@ def test_dialog_click_target_excludes_xp_float_text():
     assert txt == "对话正文行"
 
 
+def test_dialog_click_target_excludes_contribution_float_text():
+    """「您的师门贡献增加了xx点」奖励飘字不参与点屏目标（2026-12-14 实报）。
+
+    飘字透过半透明对话框面板被对话区 OCR 读到，且通常是最宽行；旧
+    内容过滤只认「经验」→ 被当剧情正文点击（12-08 起日志累计 52 次）。
+    """
+    l, t, _r, _b = dialog_common.DIALOG_BOX_REGION
+    items = [
+        ("您的师门贡献增加了232222点", [l + 10, t + 20, l + 400, t + 40], 0.99),
+        ("对话正文行", [l + 10, t + 50, l + 200, t + 70], 0.99),
+        ("另一条正文", [l + 10, t + 80, l + 180, t + 100], 0.99),
+    ]
+    assert dialog_common._is_transient_float_line("您的师门贡献增加了232222点")
+    # OCR 把「点经验」拆到第二行时，首行片段（无「经验」）同样排除
+    # （2026-12-09 日志 14 次召唤兽经验飘字被点击）
+    assert dialog_common._is_transient_float_line(
+        "恭喜你！你的召唤兽吉祥果得到了24246")
+    # 合法剧情/选项文案（含「贡献」但无增加/获得/得到）不误伤
+    assert not dialog_common._is_transient_float_line(
+        "我们也可以为服务器的比武大会贡献力量，放心吧。")
+    _pt, txt = dialog_common._dialog_text_click_target(items)
+    assert txt == "对话正文行"
+
+
 def test_story_dismiss_walking_no_click_when_only_outside_text(monkeypatch):
     """行走中且框内无文字行（只有框外浮字）：不点屏、不取消寻路。"""
     gate, clicks, frame = _dismiss_env(monkeypatch)

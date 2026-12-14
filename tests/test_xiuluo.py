@@ -1994,7 +1994,6 @@ def test_ocr_name_movement_rescans_before_next_candidate(monkeypatch):
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append((x, y)))
     monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
-    monkeypatch.setattr(xiuluo, "_dump_name_diag", lambda img, pts: None)
     logs = []
     monkeypatch.setattr(xiuluo, "log",
                         lambda msg, level="INFO": logs.append(msg))
@@ -2032,28 +2031,12 @@ def test_ocr_name_no_movement_keeps_frame(monkeypatch):
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append((x, y)))
     monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
-    monkeypatch.setattr(xiuluo, "_dump_name_diag", lambda img, pts: None)
     monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
     ok, info = xiuluo._ocr_name_candidates_and_fight(_FakeWin())
     assert not ok and "未触发战斗" in info
     assert clicks == [(100, 100), (300, 260)]  # 原帧第二个候选
     assert settle == []                        # 位置没变不进站定等待
     assert len(scans) == 1                     # 不重扫
-
-
-def test_name_diag_frame_saved_with_marks(monkeypatch, tmp_path):
-    """全候选失败存现场帧（画名字框/点击点），供核对落点与本体偏差。"""
-    monkeypatch.setattr(xiuluo.app_utils, "_LOG_DIR", tmp_path)
-    monkeypatch.setattr(xiuluo, "_name_diag_last", 0.0)
-    monkeypatch.setattr(xiuluo, "log", lambda msg, level="INFO": None)
-    img = Image.new("RGB", (200, 200), (20, 20, 20))
-    xiuluo._dump_name_diag(
-        img, [("狂风修罗", (100, 120), (80, 140, 120, 160))])
-    files = list(tmp_path.glob("diag_xiuluo_name_*.png"))
-    assert len(files) == 1
-    saved = Image.open(files[0]).convert("RGB")
-    assert saved.getpixel((80, 150)) == (255, 0, 0)    # 名字框描边（红）
-    assert saved.getpixel((100, 120)) == (0, 255, 0)   # 点击点十字（绿）
 
 
 def test_step_aside_stuck_tries_next_direction(monkeypatch):

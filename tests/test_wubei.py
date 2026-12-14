@@ -635,12 +635,21 @@ def test_xj_template_missing_dialog_present_reclicks(monkeypatch):
     assert wubei._xj_tpl_best[0] == 0.62  # 失败诊断用最高分
 
 
-def _patch_xj_dialog_env(monkeypatch, last_center_click_ago):
+def _patch_xj_dialog_env(monkeypatch, last_center_click_ago, tpl_pts=None):
     clicks, logs = [], []
     monkeypatch.setattr(wubei, "battle_watch_in_battle", lambda: False)
     monkeypatch.setattr(wubei, "_xj_dialog_present", lambda items: True)
+    monkeypatch.setattr(wubei, "_xj_fight_dialog_open", lambda items: False)
+    monkeypatch.setattr(wubei, "_xj_frame",
+                        lambda win, items: (None, np.zeros((10, 10, 3),
+                                                           dtype=np.uint8)))
+    monkeypatch.setattr(wubei.game_map, "match_frame_all",
+                        lambda *a, **k: list(tpl_pts or []))
     monkeypatch.setattr(wubei, "_click_screen_center",
                         lambda win, times=1, prefix="": clicks.append("center"))
+    monkeypatch.setattr(wubei, "human_click",
+                        lambda win, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(wubei, "move_away", lambda win: None)
     monkeypatch.setattr(wubei, "log",
                         lambda msg, level="INFO": logs.append(msg))
     monkeypatch.setattr(wubei, "dc_last_center_click_at",
@@ -650,6 +659,12 @@ def _patch_xj_dialog_env(monkeypatch, last_center_click_ago):
     monkeypatch.setattr(wubei, "_xj_tpl_best", (0.9, (1, 1)))
     monkeypatch.setattr(wubei, "_xj_quota_exhausted_at", 0.0)
     monkeypatch.setattr(wubei, "_xj_warned", False)
+    monkeypatch.setattr(wubei, "_xj_btn_clicked_at", 0.0)
+    monkeypatch.setattr(wubei, "_xj_btn_missing", 0)
+    monkeypatch.setattr(wubei, "_xj_btn_candidates", [])
+    monkeypatch.setattr(wubei, "_xj_btn_idx", 0)
+    monkeypatch.setattr(wubei, "_xj_btn_from_dialog", False)
+    monkeypatch.setattr(wubei, "_xj_block_clicked_at", 0.0)
     return clicks, logs
 
 
@@ -664,6 +679,63 @@ def test_xj_dialog_click_skipped_when_story_gate_just_clicked(monkeypatch):
     assert clicks == []
     assert any("不重复点击" in m for m in logs)
     assert wubei._xj_dismissed_at > 0  # 模板窗口照常开启
+
+
+def test_xj_dialog_present_template_first_clicks_button(monkeypatch):
+    """用户 2026-12-14：白龙马对话框在场先找模板——任务按钮可见即
+    直接点击开始对话，不先点屏幕中间；判定窗保留首个候选供重试。"""
+    clicks, logs = _patch_xj_dialog_env(
+        monkeypatch, last_center_click_ago=0.3,
+        tpl_pts=[(0.95, 966, 359), (0.90, 700, 300)])
+    items = [("一阵光芒闪过，白龙马出现在眼前", (400, 300, 900, 340), 0.9)]
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert wubei._handle_xianxingjing(object(), items, img) is True
+    assert clicks == [(966, 359)]          # 点任务按钮，不点屏幕中间
+    assert wubei._xj_btn_clicked_at > 0
+    assert wubei._xj_btn_idx == -1         # 对话框关闭后重试首个候选
+    assert wubei._xj_btn_candidates[0] == (0.95, 966, 359)
+    assert wubei._xj_dismissed_at == 0.0
+    assert any("先找到任务按钮" in m for m in logs)
+
+
+def test_xj_judgment_window_reclicks_first_candidate(monkeypatch):
+    """对话框在场时的模板点击被文字吞掉：对话框关闭后判定窗超时，
+    重新点击首个候选（_xj_btn_idx=-1）。"""
+    clicks, logs = _patch_xj_dialog_env(monkeypatch, last_center_click_ago=9.0)
+    monkeypatch.setattr(wubei, "_xj_dialog_present", lambda items: False)
+    monkeypatch.setattr(wubei, "_xj_btn_clicked_at",
+                        wubei.time.time() - wubei.XIANXINGJING_BTN_WAIT - 1.0)
+    monkeypatch.setattr(wubei, "_xj_btn_candidates", [(0.95, 966, 359)])
+    monkeypatch.setattr(wubei, "_xj_btn_idx", -1)
+    items = [("显形镜查探。", (40, 276, 140, 292), 0.99)]
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert wubei._handle_xianxingjing(object(), items, img) is True
+    assert clicks == [(966, 359)]
+    assert wubei._xj_btn_idx == 0
+
+
+def test_xj_dialog_first_candidates_failed_rescan_template(monkeypatch):
+    """对话框在场先找模板的候选可能只有假按钮（真按钮被文字遮挡）：
+    全部点完仍未触发对话且模板窗口未过期 → 清判定窗回找模板窗口重扫，
+    不直接替换任务。"""
+    clicks, logs = _patch_xj_dialog_env(monkeypatch, last_center_click_ago=9.0)
+    monkeypatch.setattr(wubei, "_xj_dialog_present", lambda items: False)
+    monkeypatch.setattr(wubei, "_xj_btn_clicked_at",
+                        wubei.time.time() - wubei.XIANXINGJING_BTN_WAIT - 1.0)
+    monkeypatch.setattr(wubei, "_xj_btn_candidates", [(0.82, 500, 300)])
+    monkeypatch.setattr(wubei, "_xj_btn_idx", 0)
+    monkeypatch.setattr(wubei, "_xj_btn_from_dialog", True)
+    monkeypatch.setattr(wubei, "_xj_dismissed_at", wubei.time.time() - 1.0)
+    replaced = []
+    monkeypatch.setattr(wubei, "_fail_xj_replace",
+                        lambda reason: replaced.append(reason))
+    items = [("显形镜查探。", (40, 276, 140, 292), 0.99)]
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert wubei._handle_xianxingjing(object(), items, img) is False
+    assert replaced == []                       # 未直接替换任务
+    assert wubei._xj_btn_from_dialog is False   # 兜底只一次
+    assert wubei._xj_btn_candidates == []
+    assert any("重扫" in m for m in logs)
 
 
 def test_xj_template_hit_clicks_button_not_reclick(monkeypatch):
@@ -1027,8 +1099,11 @@ def test_manual_read_after_battle_unknown_not_completed(monkeypatch):
     assert wubei._manual_read_task_after_battle(_FakeWin()) == ("gone", None)
 
 
-def _xj_manual_dialog_env(monkeypatch, items):
-    """装配 _manual_template_fight 显形镜腿的对话框场景（虚拟时钟）。"""
+def _xj_manual_dialog_env(monkeypatch, items, tpl_pts=None):
+    """装配 _manual_template_fight 显形镜腿的对话框场景（虚拟时钟）。
+
+    tpl_pts：对话框在场时「先找模板」的候选（默认无模板）。
+    """
     clock = _FakeClock()
     monkeypatch.setattr(wubei, "time", clock)
     monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
@@ -1036,6 +1111,9 @@ def _xj_manual_dialog_env(monkeypatch, items):
     monkeypatch.setattr(wubei, "dialog_frame_score", lambda img: 0.99)
     monkeypatch.setattr(wubei.game_map, "ocr_region",
                         lambda img, region: (list(items), None))
+    monkeypatch.setattr(wubei.game_map, "match_frame_all",
+                        lambda *a, **k: list(tpl_pts or []))
+    monkeypatch.setattr(wubei, "_manual_xj_spot_confirmed", False)
     clicks = []
     monkeypatch.setattr(wubei, "_click_screen_center",
                         lambda win, times=1, prefix="": clicks.append(times))
@@ -1070,6 +1148,196 @@ def test_manual_template_fight_bailongma_dialog_not_misjudged(monkeypatch):
     assert ok is False and "未命中白龙马" not in info
     assert clicks                     # 白龙马对话框照常点屏关闭遮挡
     assert "未出现白龙马任务模板" in info
+
+
+def test_manual_template_fight_template_first_when_dialog_hit(monkeypatch):
+    """用户 2026-12-14：白龙马用镜后命中对话框文案，先找模板——
+    任务按钮可见时直接点击开打，不先点屏幕中间。"""
+    items = [("一阵光芒闪过，白龙马出现在眼前，竟开口说起话来。",
+              [430, 520, 950, 560], 0.95)]
+    clock, clicks = _xj_manual_dialog_env(
+        monkeypatch, items, tpl_pts=[(0.95, 500, 300)])
+    calls = []
+
+    def fake_try(win, pts, preferred_pt=None, source="任务模板", window=None,
+                 budget=None):
+        calls.append((list(pts), window if window is not None
+                      else wubei.MANUAL_CAND_WAIT))
+        return True, "战斗已结束（手动寻路回合）", (500, 300)
+
+    monkeypatch.setattr(wubei, "_manual_try_task_points", fake_try)
+    ok, info, hit = wubei._manual_template_fight(
+        _FakeWin(), expect_bailongma=True, wait=1.0)
+    assert ok is True and hit == (500, 300)
+    assert clicks == []                                  # 未点屏幕中间
+    assert calls == [([(0.95, 500, 300)], wubei.MANUAL_CAND_WAIT)]
+    assert wubei._manual_xj_spot_confirmed is True       # 目标已确认
+
+
+def test_manual_template_fight_template_first_blocked_center_fallback(monkeypatch):
+    """对话框在场先点的模板未触发战斗（点击被文字吞掉）：回退点屏关闭
+    遮挡文字，本处仍按目标已确认处理（不再换另一处用镜）。"""
+    items = [("一阵光芒闪过，白龙马出现在眼前，竟开口说起话来。",
+              [430, 520, 950, 560], 0.95)]
+    clock, clicks = _xj_manual_dialog_env(
+        monkeypatch, items, tpl_pts=[(0.95, 500, 300)])
+    monkeypatch.setattr(wubei, "_manual_try_task_points",
+                        lambda *a, **k: (False, "模板点击被吞", None))
+    ok, info, hit = wubei._manual_template_fight(
+        _FakeWin(), expect_bailongma=True, wait=1.5)
+    assert ok is False and hit is None
+    assert clicks                                          # 回退点屏一次
+    assert wubei._manual_xj_spot_confirmed is True
+
+
+def _step_aside_env(monkeypatch, pos, after_pos, tpl_pts=(), named=(),
+                    anchor=None):
+    """装配 _manual_step_aside_rescan：人物在目标旁、地图轻推成功。
+
+    anchor：角色名标签屏幕位置 (x, y)，用于地图边判定（默认读不到）。
+    """
+    monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
+    monkeypatch.setattr(wubei, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(wubei, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(wubei.game_map, "read_map_position",
+                        lambda w, img=None: pos)
+    monkeypatch.setattr(wubei.world_target, "player_anchor",
+                        lambda w, img=None: anchor)
+    monkeypatch.setattr(wubei.map_nav, "special_map_entry", lambda name: None)
+    moved = []
+
+    def _nav(w, name, x, y, log_fn=None, trusted=False):
+        moved.append((name, x, y))
+        return True, "ok", (1, 1)
+
+    monkeypatch.setattr(wubei.map_nav, "start_navigation", _nav)
+    monkeypatch.setattr(wubei.game_map, "close_maps",
+                        lambda w, quiet=False: None)
+    monkeypatch.setattr(wubei, "_manual_wait_step_movement",
+                        lambda w, start: ("settled", after_pos))
+    monkeypatch.setattr(wubei.game_map, "match_frame_all",
+                        lambda *a, **k: list(tpl_pts))
+    monkeypatch.setattr(wubei.world_target, "find_named_points",
+                        lambda img, names, **k: list(named))
+    tried = []
+
+    def _try(win, pts, preferred_pt=None, source="任务模板", window=None,
+             budget=None):
+        tried.append((list(pts), source))
+        return True, "战斗已结束（手动寻路回合）", (pts[0][1], pts[0][2])
+
+    monkeypatch.setattr(wubei, "_manual_try_task_points", _try)
+    return moved, tried
+
+
+def test_manual_step_aside_rescan_moves_and_hits_template(monkeypatch):
+    """模板/名字都找不到且人物停在目标旁：轻推 6 格后重扫模板并开打
+    （用户 2026-12-03 修罗规则、2026-12-14 五倍对齐）。"""
+    moved, tried = _step_aside_env(
+        monkeypatch, pos=("平顶山", 100, 100),
+        after_pos=("平顶山", 106, 100), tpl_pts=[(0.95, 500, 300)])
+    ok, info, hit = wubei._manual_step_aside_rescan(
+        _FakeWin(), ("平顶山", 100, 100), ["白龙马"])
+    assert ok is True and hit == (500, 300)
+    assert moved == [("平顶山", 106, 100)]        # 目标旁 6 格轻推
+    assert tried[0] == ([(0.95, 500, 300)], "任务模板")
+
+
+def test_manual_step_aside_rescan_ocr_name_after_move(monkeypatch):
+    """走开后模板仍未出现：OCR 世界区目标名（显形镜腿即白龙马）开打。"""
+    moved, tried = _step_aside_env(
+        monkeypatch, pos=("平顶山", 100, 100),
+        after_pos=("平顶山", 106, 100), named=[("白龙马", (640, 420))])
+    ok, info, hit = wubei._manual_step_aside_rescan(
+        _FakeWin(), ("平顶山", 100, 100), ["白龙马"])
+    assert ok is True and hit == (640, 420)
+    assert tried == [([(0.0, 640, 420)], "名字")]
+
+
+def test_manual_step_aside_rescan_skips_when_far_from_target(monkeypatch):
+    """人物离目标坐标远（未走到任务点）：不走开、不重扫（不浪费走位）。"""
+    moved, tried = _step_aside_env(
+        monkeypatch, pos=("平顶山", 40, 40),
+        after_pos=("平顶山", 46, 40), tpl_pts=[(0.95, 500, 300)])
+    ok, info, hit = wubei._manual_step_aside_rescan(
+        _FakeWin(), ("平顶山", 100, 100), ["白龙马"])
+    assert ok is False and info == "" and hit is None
+    assert moved == [] and tried == []
+
+
+def test_manual_step_aside_rescan_battle_returns_sentinel(monkeypatch):
+    """走开途中入战斗（白龙马任务无暗雷，出现即任务战斗）：返回哨兵
+    交调用方等战斗结束收尾，不能按普通未命中继续 Alt+A/点名字。"""
+    moved, tried = _step_aside_env(
+        monkeypatch, pos=("平顶山", 100, 100),
+        after_pos=("平顶山", 106, 100))
+    monkeypatch.setattr(wubei, "is_in_battle_frame", lambda img: True)
+    ok, info, hit = wubei._manual_step_aside_rescan(
+        _FakeWin(), ("平顶山", 100, 100), ["白龙马"])
+    assert ok is False and info == wubei._STEP_ASIDE_BATTLE and hit is None
+    assert moved == [] and tried == []
+
+
+def test_manual_step_aside_rescan_uses_xiuluo_directions(monkeypatch):
+    """走开方向与修罗一致（右/左/+y/-y）：即使判出地图下边也先往 +x
+    走（用户 2026-12-14：走开方向参考修罗，不按地图边改序）。"""
+    moved, tried = _step_aside_env(
+        monkeypatch, pos=("平顶山", 100, 100),
+        after_pos=("平顶山", 106, 100), tpl_pts=[(0.95, 500, 300)],
+        anchor=(700, 780))  # 名字标签在屏幕底部（地图下边）
+    ok, info, hit = wubei._manual_step_aside_rescan(
+        _FakeWin(), ("平顶山", 100, 100), ["白龙马"])
+    assert ok is True and hit == (500, 300)
+    assert moved == [("平顶山", 106, 100)]  # 第一个方向是 +x（同修罗）
+
+
+def test_manual_name_ocr_fight_caps_clicks_and_budget(monkeypatch):
+    """名字兜底与修罗统一（用户 2026-12-14）：最多 4 个候选、总耗时 30s，
+    候选窗口用 3.5s。"""
+    monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
+    monkeypatch.setattr(wubei, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(wubei, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(wubei.world_target, "find_named_points",
+                        lambda img, names, **k: [("白龙马", (100, 600 + i))
+                                                 for i in range(6)])
+    monkeypatch.setattr(wubei.world_target, "player_anchor",
+                        lambda w, img=None: None)
+    calls = []
+
+    def _try(win, pts, preferred_pt=None, source="任务模板", window=None,
+             budget=None):
+        calls.append((list(pts), source, window, budget))
+        return True, "战斗已结束（手动寻路回合）", pts[0][1:]
+
+    monkeypatch.setattr(wubei, "_manual_try_task_points", _try)
+    ok, info, hit = wubei._manual_name_ocr_fight(_FakeWin(), ["白龙马"])
+    assert ok is True
+    pts, source, window, budget = calls[0]
+    assert len(pts) == wubei.MANUAL_NAME_MAX_CLICKS      # 截到 4 个
+    assert source == "名字"
+    assert window == wubei.MANUAL_CAND_WAIT_ALT
+    assert budget is not None                             # 30s 总预算
+
+
+def test_manual_step_aside_rescan_ocr_filters_other_half(monkeypatch):
+    """走开后 OCR 名字只取目标所在半屏（用户 2026-12-14：底部目标
+    过滤掉上半屏）；走开后锚点读不到时沿用走开前判定的地图边。"""
+    moved, tried = _step_aside_env(
+        monkeypatch, pos=("平顶山", 100, 100),
+        after_pos=("平顶山", 100, 106),
+        named=[("白龙马", (600, 300)), ("白龙马", (640, 700))],
+        anchor=(700, 780))
+    calls = {"n": 0}
+
+    def _anchor(w, img=None):
+        calls["n"] += 1
+        return (700, 780) if calls["n"] == 1 else None  # 走开后锚点读不到
+
+    monkeypatch.setattr(wubei.world_target, "player_anchor", _anchor)
+    ok, info, hit = wubei._manual_step_aside_rescan(
+        _FakeWin(), ("平顶山", 100, 100), ["白龙马"])
+    assert ok is True and hit == (640, 700)
+    assert tried == [([(0.0, 640, 700)], "名字")]  # 上半屏候选被过滤
 
 
 def _manual_alt_ocr_env(monkeypatch, points):
@@ -1114,6 +1382,9 @@ def _manual_alt_ocr_env(monkeypatch, points):
         return [(t, pt) for t, pt in points.items()]
 
     monkeypatch.setattr(wubei.world_target, "find_named_points", _named)
+    # 走开重扫单独用例覆盖；本环境保持「模板→Alt+A→名字 OCR」原链路
+    monkeypatch.setattr(wubei, "_manual_step_aside_rescan",
+                        lambda *a, **k: (False, "", None))
     return state, hotkeys, clicked, named
 
 
@@ -1212,7 +1483,7 @@ def test_manual_nav_round_xianxing_ab(monkeypatch):
     monkeypatch.setattr(wubei, "_manual_close_task_panel", lambda w: True)
     monkeypatch.setattr(wubei.time, "sleep", lambda s: None)
     rec = _manual_rec("xianxing")
-    nav, fights, items = [], [], []
+    nav, fights, items, dests = [], [], [], []
     bm_flags = []  # 用镜腿必须要求白龙马文案判定
     monkeypatch.setattr(wubei, "_manual_navigate",
                         lambda w, m, c: nav.append((m, c)) or (True, "ok"))
@@ -1223,6 +1494,8 @@ def test_manual_nav_round_xianxing_ab(monkeypatch):
 
     def fake_fight(w, **k):
         bm_flags.append(k.get("expect_bailongma"))
+        # 镜点坐标同时用于特殊地图坐标反查与走开重扫（用户 2026-12-14）
+        dests.append((k.get("target_map"), k.get("target_coord")))
         fights.append(1)
         return next(results)
 
@@ -1238,6 +1511,61 @@ def test_manual_nav_round_xianxing_ab(monkeypatch):
     assert nav == [("平顶山", (187, 27)), ("平顶山", (269, 28))]
     assert len(items) == 2 and len(fights) == 2
     assert bm_flags == [True, True]  # 两条腿都走白龙马文案判定
+    assert dests == [("平顶山", (187, 27)), ("平顶山", (269, 28))]
+
+
+def test_manual_nav_round_xianxing_spot_confirmed_skips_other_spot(monkeypatch):
+    """本处已确认白龙马目标（命中对话框文案/找到任务按钮）但未完成：
+    白龙马只在这一处出现，不再前往另一处重复用镜（修罗看打确认
+    规则同款，用户 2026-12-14），按本轮失败重领替换。"""
+    monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
+    monkeypatch.setattr(wubei, "_manual_close_task_panel", lambda w: True)
+    monkeypatch.setattr(wubei.time, "sleep", lambda s: None)
+    rec = _manual_rec("xianxing")
+    nav, items = [], []
+    monkeypatch.setattr(wubei, "_manual_navigate",
+                        lambda w, m, c: nav.append((m, c)) or (True, "ok"))
+    monkeypatch.setattr(wubei, "_manual_use_xianxingjing",
+                        lambda w: items.append(1) or (True, "已使用"))
+
+    def fake_fight(w, **k):
+        wubei._manual_xj_spot_confirmed = True  # 本处命中白龙马文案
+        return False, "任务按钮未出现", None
+
+    monkeypatch.setattr(wubei, "_manual_template_fight", fake_fight)
+    ok, info = wubei._manual_nav_round(
+        _FakeWin(), pre_result={"recognition": rec})
+    assert ok is False and "已确认白龙马目标" in info
+    assert nav == [("平顶山", (187, 27))]   # 未去 B 处
+    assert items == [1]                     # 未重复用镜
+
+
+def test_manual_try_task_points_confirmed_dialog_retries(monkeypatch):
+    """开打对话框出现=目标已确认（修罗同款）：选项点击失败只在该
+    对话框重试，不再点击下一个候选。"""
+    monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
+    monkeypatch.setattr(wubei, "_manual_phase", lambda m: None)
+    monkeypatch.setattr(wubei.time, "sleep", lambda s: None)
+    clicks = []
+    monkeypatch.setattr(wubei, "human_click",
+                        lambda w, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(wubei, "move_away", lambda w: None)
+    monkeypatch.setattr(wubei, "is_in_battle_frame", lambda img: False)
+    items = [("证明实力", (700, 500, 860, 530), 0.95)]
+    monkeypatch.setattr(wubei.game_map, "ocr_region",
+                        lambda img, region: (list(items), None))
+    monkeypatch.setattr(wubei, "_xj_fight_dialog_open", lambda it: True)
+    monkeypatch.setattr(wubei, "_handle_fight_dialog",
+                        lambda w, it, np_: False)  # 选项点击失败
+    retried = []
+    monkeypatch.setattr(
+        wubei, "_manual_retry_fight_from_dialog",
+        lambda w, attempts=2: retried.append(1) or (False, "仍未进入战斗"))
+    ok, info, hit = wubei._manual_try_task_points(
+        _FakeWin(), [(0.95, 500, 300), (0.90, 600, 400)])
+    assert ok is False and hit is None
+    assert retried == [1]
+    assert clicks == [(500, 300)]  # 未尝试第二个候选
 
 
 def test_manual_nav_round_reclaim_fails_fast(monkeypatch):

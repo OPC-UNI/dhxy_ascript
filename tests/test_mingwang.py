@@ -3221,6 +3221,83 @@ def test_navigate_to_claim_by_map_label_failure_closes_map(monkeypatch):
     assert ("close", True) in calls  # 失败清理地图（quiet）
 
 
+def test_navigate_to_claim_dialog_gate_advances_story_dialog(monkeypatch):
+    """领取前残留无选项剧情对话：先点文字行推进关闭，再进入地图导航。
+
+    2026-12-14 实机：五庄封印完成后遗留「将你吹到了方丈室」剧情对话，
+    下一轮领取点黄字不触发自动寻路（对话框吞掉地图点指令），入口链
+    空等 120s 超时。前置门必须先把对话推进关闭再开图。
+    """
+    claim = mingwang.CLAIM_POINTS["魔族"]
+    win = _FakeWin([_pil(_noise_bgr(seed=11))])
+    scores = iter([0.9, 0.9, 0.2])
+    dismiss_calls, quick_calls = [], []
+
+    class _FakeDismisser:
+        def try_dismiss(self, *a, **k):
+            dismiss_calls.append(1)
+            return len(dismiss_calls) >= 2  # 2 轮确认后模拟点击推进一屏
+
+    monkeypatch.setattr(mingwang, "CLAIM_DIALOG_GATE_POLL", 0)
+    monkeypatch.setattr(mingwang, "dialog_frame_score",
+                        lambda img: next(scores))
+    monkeypatch.setattr(mingwang, "StoryDialogDismisser", _FakeDismisser)
+    monkeypatch.setattr(mingwang, "green_option_row_present",
+                        lambda img_np, items: False)
+    monkeypatch.setattr(
+        mingwang.game_map, "ocr_region",
+        lambda img, region=None: (
+            [("正在优哉游哉地使用唤风符，风暴陡然变得猛烈",
+              [60, 230, 600, 260], 0.9)],
+            np.zeros((10, 10, 3), np.uint8)))
+    monkeypatch.setattr(mingwang, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(mingwang, "close_scene_panels",
+                        lambda w, p="", quiet=False: None)
+    monkeypatch.setattr(mingwang.game_map, "minimap_quick_navigate",
+                        lambda *a, **k: quick_calls.append(1) or (True, "ok"))
+    monkeypatch.setattr(mingwang.game_map, "uncheck_minimap_task_filter",
+                        lambda w, img=None: (True, "「任务」筛选未勾选"))
+    monkeypatch.setattr(mingwang.game_map, "close_mini_map",
+                        lambda w, quiet=False: (True, "小地图已关闭"))
+    ok, _info = mingwang.navigate_to_claim_by_map_label(win, claim)
+    assert ok and quick_calls == [1]
+    assert len(dismiss_calls) == 2  # 首轮回合确认 + 第二轮点击推进
+
+
+def test_navigate_to_claim_dialog_gate_skips_option_dialog(monkeypatch):
+    """领取前带绿字选项的对话框：不自动选择，fail-fast 跳过本轮。
+
+    选项对话交给任务对话表/人工；继续开图只会让黄字点击被吞、空等
+    120s（2026-12-14 教训），必须直接返回失败。
+    """
+    claim = mingwang.CLAIM_POINTS["仙族"]
+    win = _FakeWin([_pil(_noise_bgr(seed=12))])
+    quick_calls, dismiss_calls = [], []
+
+    class _FakeDismisser:
+        def try_dismiss(self, *a, **k):
+            dismiss_calls.append(1)
+            return True
+
+    monkeypatch.setattr(mingwang, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(mingwang, "close_scene_panels",
+                        lambda w, p="", quiet=False: None)
+    monkeypatch.setattr(mingwang, "dialog_frame_score", lambda img: 0.99)
+    monkeypatch.setattr(mingwang, "green_option_row_present",
+                        lambda img_np, items: True)
+    monkeypatch.setattr(mingwang, "StoryDialogDismisser", _FakeDismisser)
+    monkeypatch.setattr(
+        mingwang.game_map, "ocr_region",
+        lambda img, region=None: (
+            [("开启山河名望志", [430, 440, 530, 470], 0.95)],
+            np.zeros((10, 10, 3), np.uint8)))
+    monkeypatch.setattr(mingwang.game_map, "minimap_quick_navigate",
+                        lambda *a, **k: quick_calls.append(1) or (True, "ok"))
+    ok, info = mingwang.navigate_to_claim_by_map_label(win, claim)
+    assert not ok and "带绿字选项" in info
+    assert quick_calls == [] and dismiss_calls == []
+
+
 def test_verify_map_claim_flow_only_uses_quick_route(monkeypatch):
     """诊断-魔族/仙族领取：仅走小地图快捷领取（不做种族判定/旧路线）。"""
     seen = []

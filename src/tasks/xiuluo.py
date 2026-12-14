@@ -385,15 +385,14 @@ MANUAL_NAME_SUFFIXES = ("修罗", "修羅")  # 名字后缀别名（游戏字体
 # 条带底边 760 会漏，已延到 812；角色名标签屏幕位置判地图上/下边
 # （正常≈581、下边≈766），下边过滤屏幕中线以上、最下面优先点击
 # （上边反向，阈值待实机标定）。规则同样适用于五倍名字兜底。
-MANUAL_NAME_MAX_CLICKS = 8        # 名字兜底总点击次数上限（重扫后累计，
-                                  # 防走动重扫死循环）
-MANUAL_NAME_BUDGET = 60.0         # 名字兜底总耗时上限（秒；走动等待+重扫累计）
+MANUAL_NAME_MAX_CLICKS = 4        # 名字兜底总点击次数上限（重扫后累计，
+                                  # 防走动重扫死循环；用户 2026-12-14 定）
+MANUAL_NAME_BUDGET = 30.0         # 名字兜底总耗时上限（秒；走动等待+重扫累计，
+                                  # 用户 2026-12-14 定）
 NAME_SETTLE_MAX = 8.0             # 点击后人物被带走时等站定/接管的时长上限
                                   # （秒；目标在领取坐标附近，1-2s 即到，
                                   # 8s 覆盖点到远处修罗的走近）
 NAME_SETTLE_POLL = 0.4            # 走动等待轮询间隔（秒）
-NAME_DIAG_INTERVAL = 60.0         # 名字候选全失败诊断帧保存限频（秒）
-_name_diag_last = 0.0             # 最近一次名字诊断帧保存时间
 # ---- 到达后目标被人物/叠绘遮挡：走开拉开视角再重扫（用户 2026-12-03 确认）----
 # 手动寻路点击的地图点就是任务坐标本身，客户端会走到坐标格上（map_nav 的
 # ±10 到达判定只是我们的检查，不会让客户端提前停）。人物本体+坐骑特效压
@@ -2607,37 +2606,6 @@ def _wait_settle_or_dialog(win, timeout, last_pos):
     return None, last_pos
 
 
-def _dump_name_diag(img, targets):
-    """名字候选全失败时保存现场帧（画名字框/点击点，限频 60s）。
-
-    正式日志无法看出点击落点与怪物本体的偏差（2026-12-05 实机排查
-    「烈焰修罗」连点无反应）：存帧供人工核对 offset/遮挡，不影响流程。
-    """
-    global _name_diag_last
-    now = time.time()
-    if now - _name_diag_last < NAME_DIAG_INTERVAL:
-        return
-    _name_diag_last = now
-    try:
-        from PIL import ImageDraw
-        frame = img.copy()
-        draw = ImageDraw.Draw(frame)
-        for _txt, pt, rect in targets:
-            draw.rectangle([int(rect[0]), int(rect[1]),
-                            int(rect[2]), int(rect[3])],
-                           outline=(255, 0, 0), width=2)
-            x, y = int(pt[0]), int(pt[1])
-            draw.line([x - 8, y, x + 8, y], fill=(0, 255, 0), width=2)
-            draw.line([x, y - 8, x, y + 8], fill=(0, 255, 0), width=2)
-        d = app_utils._LOG_DIR
-        d.mkdir(parents=True, exist_ok=True)
-        p = d / f"diag_xiuluo_name_{time.strftime('%m%d-%H%M%S')}.png"
-        frame.save(str(p))
-        log(f"[修罗][手动] 名字候选均未触发战斗，现场帧已保存: {p}", "INFO")
-    except Exception as e:  # noqa: BLE001
-        log(f"[修罗][手动] 名字诊断帧保存失败: {e}", "WARN")
-
-
 def _ocr_name_candidates_and_fight(win):
     """OCR 世界区「xx修罗」名字兜底：逐个候选点击开打并等战斗结束。
 
@@ -2668,7 +2636,6 @@ def _ocr_name_candidates_and_fight(win):
     tried = {}       # 名字 → 已失败点击次数（重扫后跳过已点过的同名候选）
     clicks = 0
     pos = game_map.read_map_position(win, img=img)
-    last_img = img
     deadline = time.time() + MANUAL_NAME_BUDGET
     while clicks < MANUAL_NAME_MAX_CLICKS and time.time() < deadline:
         cand = _pick_untried(targets, tried)
@@ -2720,13 +2687,11 @@ def _ocr_name_candidates_and_fight(win):
                 return _wait_manual_battle_end(win)
             if dialog_frame_score(img2) >= DIALOG_FRAME_THRESHOLD:
                 break  # 对话框仍在前台，不在对话框上扫名字
-            last_img = img2
             targets = _scan_name_targets(win, img2)
             pos = game_map.read_map_position(win, img=img2)
             if not targets:
                 break
     if clicks:
-        _dump_name_diag(last_img, targets)
         return False, f"OCR 名字候选均未触发战斗（点击 {clicks} 次）"
     return False, "OCR 名字兜底未找到可点击的「xx修罗」"
 
