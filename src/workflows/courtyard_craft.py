@@ -691,7 +691,7 @@ def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
     """
     tag = prefix or TAG
     entry = item_catalog.find_craftable(item_name)
-    if entry is None:
+    if entry is None or not entry.icon:
         return None, f"「{item_name}」未登记可打造图标模板，跳过背包检查"
     entries = [e for e in item_catalog.find_all_by_name(entry.name)
                if e.icon] or [entry]

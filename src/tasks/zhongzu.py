@@ -889,6 +889,16 @@ def _maybe_tab_bars_pass(win):
     return _team_flow.maybe_tab_bars_pass(win)
 
 
+def _stall_veto_handler(win, items, img_np, img=None):
+    """统一站定看门狗豁免：任务选项已点击后的等待完成阶段。
+
+    点「进入战斗/开始采集/开始开采/开始训练」后由战斗线程/游戏计时
+    推进到任务消失，人物站定属正常等待；通用补点会重点追踪链接
+    （可能重放对话/把人物带离当前活动）。
+    """
+    return _started_via_option
+
+
 def _follow_to_done(win, first_items=None):
     """跟踪任务直到完成（共享实现在 workflows/claim_flow.py）。"""
     return claim_flow.follow_to_done(
@@ -896,7 +906,8 @@ def _follow_to_done(win, first_items=None):
         extra_dialog_handler=_handle_task_dialog,
         fallback_keywords=TASK_FALLBACK_TEXTS,
         post_track_handler=_maybe_tab_bars_pass,
-        battle_extras_tpl_gate=True)
+        battle_extras_tpl_gate=True,
+        stall_veto_handler=_stall_veto_handler)
 
 
 # ---- 返程（任务储物格 → 助威令） ----

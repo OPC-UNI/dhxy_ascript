@@ -15,9 +15,11 @@
 2. 点击掌柜对话 → 逐屏处理对话链直到任务进入追踪面板：
    「接取客栈任务」绿字 →（活力值不足对话框按客栈设置「活力不足继续
    领取」分流：开启点「不差那点小钱，快给我任务吧。」继续领取；关闭
-   点「钱少了？那可不行，我一会再来。」结束任务循环）→ 瑶池迎仙大会
-   对话（点「广寒宫我熟悉的很，包在我身上！」）；跟踪期间出现该对话
-   同样处理。每日次数已满时出现玄枢轶闻同款文案，结束任务循环
+   点「钱少了？那可不行，我一会再来。」结束任务循环）→ 任务引导对话
+   （按 DIALOG_OPTION_MAP 逐屏处理，如瑶池迎仙大会「广寒宫我熟悉的
+   很，包在我身上！」、商行「举手之劳，包在我身上。」等；选项因任务
+   类型而异，不可写死单一文案）；跟踪期间出现该对话同样处理。每日
+   次数已满时出现玄枢轶闻同款文案，结束任务循环
 3. 跟踪任务直到完成 → 继续领取下一轮；达到次数上限时结束
 
 跟踪与玄枢轶闻一致：点击任务追踪绿字下划线文案推进，战斗等待战斗线程处理
@@ -143,7 +145,7 @@ NAV_MAX_ATTEMPTS = 3                 # 前往客栈的最多尝试轮数（防�
 ALT6_RETRY_WAIT = 1.5                # 兜底点击后等待画面刷新的时间（秒）
 # 领取任务对话框中的绿色选项（点击掌柜后出现）
 DIALOG_OPTION_LINGQU = "接取客栈任务"
-YAOCHI_DIALOG_OPTION = "广寒宫我熟悉的很，包在我身上！"  # 瑶池对话选项（高性能快速链用）
+YAOCHI_DIALOG_OPTION = "广寒宫我熟悉的很，包在我身上！"  # 瑶池对话选项（DIALOG_OPTION_MAP 引导对话用）
 DIALOG_TIMEOUT = 10                  # 等待对话框出现的超时（秒）
 # ---- 活力值不足对话框（2026-12-04 用户截图实测）----
 # 领取时弹出：「您的活力值在领取本次客栈任务后将不足1800，获得的金钱
@@ -357,6 +359,13 @@ DIALOG_OPTION_MAP = {
     "这般戏弄人的手段":"待我查出是哪只狐狸精",
     "城中猎户阿虎的父亲前日在城外遭修罗袭击，如今伤势危重。孙思邈神医开":"好，我这就去龙窟寻药。",
     "此花至阳，正克修罗阴毒。只是他年过六旬，恢复会比常人更慢，不过好在":"那便好，孙神医真乃神医也！",
+    "花果山近日出现了一个爱问来问去的小妖怪，一旦答不上来它的问题就会被":"没问题，我这就去跟它讲讲道理。",
+    "请听第一题：齐天大圣一个筋斗能翻出去多远？":"十万八千里",
+    "再听第二题：天上一日，地上多久？":"一年",
+    "再听第三题：负责掌管下雨的神仙是谁？":"四海龙王",
+    "再听第四题：阴曹地府的入口叫什么？":"鬼门关",
+    "哪种神鸟被认为是祥瑞的象征，百鸟之王？":"凤凰",
+    "不错嘛，果然你这脑子比猴儿聪明，这里的问题我都问的差不多啦，也该去":"怎么一溜烟的功夫就不见了，跑的还真快……",
     "朕一人肩负仙族兴亡之责，群仙不明朕苦心，竟以为是朕私心作祟。":"客栈任务",
     "那东土大唐来的僧人，却也真是面目俊秀、知文达礼，配得上我王。":"客栈任务",
     "蟠桃园土地": "客栈任务",
@@ -366,6 +375,11 @@ DIALOG_OPTION_MAP = {
     "钟馗": "客栈任务",
 
 }
+# 对话框选项放大补识倍数（2026-12-15 真实帧标定）：2x LANCZOS 把
+# 「一年」读成「二年」(0.942)，2 字选项相似度 0.5 匹配失败落入盲点兜底
+# 点中第一位「也是一日」；2.75x（1595x908，仍在 max/1600 检出范围内）
+# 读回「一年」(0.966)，同批「大鹏/凤凰/朱雀」全对。仅 1x 重读仍漏时触发。
+DIALOG_OPTION_ZOOM = 2.75
 # 需要点击屏幕中间跳过的对话框文案 → 点击次数（出现则连点屏幕中间推进
 # 对话，同 xuanshu.DIALOG_SKIP_TEXTS）；不同文案要推进的屏数不同，次数
 # 按文案单独设置（可选 2/3/4/5/6 次），默认先统一 4 次，实测后逐条校准；
@@ -3370,21 +3384,27 @@ def _handle_dialog_options(win, items, img_np, frame=None):
                     f"（重 OCR 补识）", "SYS")
                 _arm_minigames(opt)
                 return True
-            # 重 OCR 仍漏：对话框区 2x 放大重识别一次（答题选项字小或
+            # 重 OCR 仍漏：对话框区放大重识别一次（答题选项字小或
             # 渲染特殊，区域快引擎原尺寸漏检——2026-11-01 子曰第一题
             # 三选项全漏、绿字块兜底点中第 1 位错误答案、任务卡死须
-            # 人工停止；与巫医/五倍开打选项同款 max/1600 快引擎放大，
-            # rect 映射回窗口坐标）
+            # 人工停止、2026-12-15 智斗问妖「天上一日」三选项 1x 只读出
+            # 「日」；与巫医/五倍开打选项同款 max/1600 快引擎放大，rect
+            # 映射回窗口坐标；倍数 2.75x 标定见 DIALOG_OPTION_ZOOM）
+            z = DIALOG_OPTION_ZOOM
             l, t, r, b = task_tracker.DIALOG_REGION
-            crop = cv2.resize(img_np2[t:b, l:r], ((r - l) * 2, (b - t) * 2),
+            crop = cv2.resize(img_np2[t:b, l:r],
+                              (int(round((r - l) * z)),
+                               int(round((b - t) * z))),
                               interpolation=cv2.INTER_LANCZOS4)
             itemsz, _ = game_map.ocr_zoom(crop)
-            mapped = [(txt, [l + rect[0] // 2, t + rect[1] // 2,
-                             l + rect[2] // 2, t + rect[3] // 2], score)
+            mapped = [(txt, [l + int(round(rect[0] / z)),
+                             t + int(round(rect[1] / z)),
+                             l + int(round(rect[2] / z)),
+                             t + int(round(rect[3] / z))], score)
                       for txt, rect, score in itemsz]
             if _click_green_option_fuzzy(win, mapped, img_np2, opt):
                 log(f"[客栈] 检测到任务对话，已点击绿色选项「{opt}」"
-                    f"（2x 放大补识）", "SYS")
+                    f"（放大补识）", "SYS")
                 _arm_minigames(opt)
                 return True
         # 选项 OCR 不可识别（如单字「哎」）：按问题行下方绿字块点击
@@ -3404,27 +3424,6 @@ def _handle_dialog_options(win, items, img_np, frame=None):
             _click_screen_center(win, times=clicks, prefix="客栈")
             return True
     return False
-
-
-def _click_option_text(win, text, timeout=3.0, interval=0.3):
-    """高性能快速链选项点击：对话框区域 OCR 轮询按文本定位点击。
-
-    不点缓存坐标——对话框选项行序会随机互换（实测「接取客栈任务/
-    了解任务详情」互调后缓存坐标点到相邻选项）；文本定位不受行序
-    影响。单区域 OCR 约 150ms，仍比全帧 OCR + has_task 轮询的识别
-    链快数秒。返回 (是否点击, 描述)。
-    """
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        img = win.capture(force_activate=False)
-        if img is None:
-            time.sleep(interval)
-            continue
-        items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
-        if _click_green_option_once(win, items, img_np, text, prefix="客栈"):
-            return True, f"已点击「{text}」"
-        time.sleep(interval)
-    return False, f"未找到选项「{text}」"
 
 
 def _handle_claim_vitality(win, items, img_np):
@@ -3449,70 +3448,60 @@ def _handle_claim_vitality(win, items, img_np):
     return False, None, False
 
 
-def _claim_vitality_check(win):
-    """截一帧检测并处理活力值不足对话框（高性能快速链用，返回同
-    _handle_claim_vitality）。"""
-    img = win.capture(force_activate=False)
-    if img is None:
-        return False, None, False
-    items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
-    return _handle_claim_vitality(win, items, img_np)
+def _confirm_claim_tracked(win):
+    """校验任务已进入追踪面板（has_task_frame 双区域 OCR）。
+
+    命中返回确认帧 (items, img_np)（ocr_follow 格式，追踪内容区+对话框
+    区，与 follow 轮询同源），供 follow_task 首轮复用免重复截图+OCR；
+    未命中返回 None。面板缺席不早退（领取确认方向 False 会触发继续轮询）。
+    """
+    found, items, img_np = task_tracker.has_task_frame(win, TASK_TITLE)
+    return (items, img_np) if found else None
 
 
 def _wait_claim_tracked(win, timeout=VITALITY_VERIFY_TIMEOUT):
     """点活力继续选项后轮询任务进入追踪面板（选项点击即领取成功，
-    面板渲染较慢——五环实测可到 15s）。"""
+    面板渲染较慢——五环实测可到 15s）。命中返回确认帧 (items, img_np)
+    （供 follow_task 首轮复用），超时返回 None。"""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if _has_task(win):
-            return True
+        first_items = _confirm_claim_tracked(win)
+        if first_items is not None:
+            return first_items
         time.sleep(0.5)
-    return False
+    return None
 
 
 def _claim_task(win, pt):
-    """点击掌柜并领取客栈任务。返回 (是否成功, 描述)。
+    """点击掌柜并领取客栈任务。返回 (是否成功, 描述, 校验帧)。
 
     pt 为模板匹配中心（FindImages 返回匹配中心，实测与 NPC 人物本体一致），
     直接点击即可。
 
     对话链（逐屏推进，直到任务进入追踪面板）：
     掌柜 → 「接取客栈任务」绿字 →（活力值不足对话框按客栈设置分流）→
-    （瑶池迎仙大会对话 → 点「广寒宫我熟悉的很，包在我身上！」）→ 任务
-    出现在追踪面板。每日次数已满时出现玄枢轶闻同款文案，提前结束。
+    DIALOG_OPTION_MAP 任务引导对话（按任务类型不同，如瑶池迎仙大会
+    「广寒宫我熟悉的很，包在我身上！」、商行「举手之劳，包在我身上。」
+    等）→ 任务出现在追踪面板。每日次数已满时出现玄枢轶闻同款文案，
+    提前结束。
+
+    校验帧：任务进追踪的确认帧 (items, img_np)（ocr_follow 双区域格式，
+    追踪内容区+对话框区），供 follow_task 首轮复用免重复截图+OCR；
+    未领取/失败返回 None。
+
+    不点缓存坐标：选项行序会随机互换（实测「接取客栈任务/了解任务
+    详情」互调，缓存坐标点到相邻选项），文本定位不受行序影响。
     """
     human_click(win, pt[0], pt[1])
     log(f"[客栈] 已点击掌柜 @({pt[0]},{pt[1]})", "SYS")
-    # 高性能快速链：对话链固定（掌柜 → 「接取客栈任务」→ 瑶池对话
-    # 「广寒宫我熟悉的很，包在我身上！」），按固定延时 + 单区域 OCR
-    # 文本定位连点（免全帧 OCR 与 has_task 轮询，实测点击掌柜→点接取
-    # 选项 6s+），任务进追踪即成功；未成功回退识别对话链。
-    # 不点缓存坐标：选项行序会随机互换（实测「接取客栈任务/了解任务
-    # 详情」互调，缓存坐标点到相邻选项），文本定位不受行序影响
-    if app_utils.high_perf_on():
-        time.sleep(app_utils.HIGH_PERF_DIALOG_WAIT)
-        ok1, _ = _click_option_text(win, DIALOG_OPTION_LINGQU)
-        if ok1:
-            time.sleep(app_utils.HIGH_PERF_DIALOG_WAIT)
-            # 活力值不足对话框可能紧随「接取客栈任务」出现并替代瑶池/
-            # 任务追踪进入：按客栈设置分流（关闭时直接结束任务循环）
-            ended, vinfo, continued = _claim_vitality_check(win)
-            if ended:
-                return False, vinfo
-            if continued and _wait_claim_tracked(win):
-                return True, "活力值不足已点继续领取，客栈任务已领取"
-            ok2, _ = _click_option_text(win, YAOCHI_DIALOG_OPTION)
-            if ok2:
-                deadline = time.time() + 4
-                while time.time() < deadline:
-                    if _has_task(win):
-                        return True, "已领取客栈任务（高性能）"
-                    time.sleep(0.5)
-        log("[客栈][高性能] 快速链未完成，回退识别对话链", "WARN")
+    # 统一识别对话链（旧「高性能快速链」已移除：其第二步写死瑶池任务
+    # 选项文案，而引导对话随任务类型变化（DIALOG_OPTION_MAP 百余条），
+    # 除瑶池任务外必空耗满 3s 超时再回退——全日志 180 次领取 0 次快速链
+    # 成功，2026-12-15 删除）。
     # 每轮询：截图 1 次 + 限对话框区域 OCR（全帧 ~930ms → 区域 ~100-170ms，
     # 实测点击掌柜→点击「接取客栈任务」间隔 6s+，其中每轮 ~2.9s 全耗在
-    # has_task 前置检查与全帧 OCR）；has_task（追踪区 OCR ~0.9s）限频到
-    # 每 4 轮与点击后——对话框出现前任务不可能已进追踪
+    # has_task 前置检查与全帧 OCR）；任务追踪校验（has_task_frame 双区域
+    # OCR ~1.2s）限频到每 4 轮与点击后——对话框出现前任务不可能已进追踪
     deadline = time.time() + CLAIM_CHAIN_TIMEOUT
     polls = 0
     while time.time() < deadline:
@@ -3522,16 +3511,17 @@ def _claim_task(win, pt):
             continue
         items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
         if _norm_dialog_present(items, DAILY_LIMIT_TEXT):
-            return False, DAILY_LIMIT_INFO
+            return False, DAILY_LIMIT_INFO, None
         # 活力值不足：开关开启点「不差那点小钱…」继续领取（选项点击即
         # 领取成功，任务进入追踪面板，轮询确认后按成功返回）；关闭点
         # 「钱少了？…」结束任务循环
         ended, vinfo, continued = _handle_claim_vitality(win, items, img_np)
         if ended:
-            return False, vinfo
+            return False, vinfo, None
         if continued:
-            if _wait_claim_tracked(win):
-                return True, "活力值不足已点继续领取，客栈任务已领取"
+            first_items = _wait_claim_tracked(win)
+            if first_items is not None:
+                return True, "活力值不足已点继续领取，客栈任务已领取", first_items
             continue  # 下轮重新截帧（本帧 items 已陈旧）
         # 接取选项优先；未出现时处理任务对话（两屏顺序不定，逐屏推进）
         handled = _click_green_option_once(win, items, img_np, DIALOG_OPTION_LINGQU, prefix="客栈")
@@ -3539,21 +3529,27 @@ def _claim_task(win, pt):
             _handle_dialog_options(win, items, img_np, frame=img)
         polls += 1
         if handled or polls % 4 == 0:
-            # 点击后立即校验；未点击时限频校验（防空转）
-            if _has_task(win):
-                return True, "已领取客栈任务"
+            # 点击后立即校验；未点击时限频校验（防空转）；确认帧供 follow 首轮复用
+            first_items = _confirm_claim_tracked(win)
+            if first_items is not None:
+                return True, "已领取客栈任务", first_items
         time.sleep(0.3)
-    if _has_task(win):
-        return True, "已领取客栈任务"
-    return False, f"点击掌柜后未领取到客栈任务（对话链超时 {CLAIM_CHAIN_TIMEOUT}s）"
+    first_items = _confirm_claim_tracked(win)
+    if first_items is not None:
+        return True, "已领取客栈任务", first_items
+    return (False,
+            f"点击掌柜后未领取到客栈任务（对话链超时 {CLAIM_CHAIN_TIMEOUT}s）",
+            None)
 
 
-def _follow_kezhan(win):
+def _follow_kezhan(win, first_items=None):
     """客栈 follow_task 统一参数调用（智戏成空/四象/三才顺序绿字点击 +
-    附加对话处理）。"""
+    附加对话处理）。first_items：领取校验的确认帧 (items, img_np)
+    （ocr_follow 双区域格式），透传 follow_task 首轮复用免重复截图+OCR。"""
     _reset_pochu_fail_state()  # 每轮跟踪重新计数（上一轮失败链不跨轮累积）
     _reset_diaoyu_fail_state()  # 钓鱼失败重试同规则（新一轮跟踪重新计数）
     ok, info = follow_task(win, TASK_TITLE, prefix="客栈",
+                           first_items=first_items,
                            extra_dialog_handler=_handle_follow_extras,
                            green_order=GREEN_CLICK_ORDER,
                            progress_key=_order_progress_key,
@@ -3622,7 +3618,7 @@ def run_cycle(win):
         log("[客栈] 领前复核发现任务仍在追踪中，改为直接跟踪", "WARN")
         return _follow_kezhan(win)
     debug_overlay.set_phase("领取任务")  # 看板阶段
-    ok, info = _claim_task(win, pt)
+    ok, info, first_items = _claim_task(win, pt)
     if not ok:
         if info == DAILY_LIMIT_INFO:
             return "daily_limit", info
@@ -3630,8 +3626,8 @@ def run_cycle(win):
             return "vitality_limit", info
         return "fail", info
 
-    # 领取成功：紧接着跟踪任务，不等轮次间隔
-    return _follow_kezhan(win)
+    # 领取成功：紧接着跟踪任务，不等轮次间隔；复用领取确认帧（首轮免重复 OCR）
+    return _follow_kezhan(win, first_items=first_items)
 
 
 def run_loop(win, cycle_interval=1.0):

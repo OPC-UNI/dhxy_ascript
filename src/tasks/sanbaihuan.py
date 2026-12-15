@@ -1039,7 +1039,62 @@ def _stable_give_target(items, text):
     return ""
 
 
+# 任务块 2x 放大重识别缓存（同一帧的签名调用共用一次 OCR，
+# 按帧对象身份缓存——follow 每轮询新建帧数组，不会复用旧结论）
+_SIG_ZOOM_REF = None
+_SIG_ZOOM_ITEMS = []
+_SIG_ZOOM_LOG_AT = 0.0
+
+
+def _task_block_zoom_items(img_np):
+    """任务块 2x 放大重识别（面板 OCR 漏检兜底），返回全帧坐标 items。
+
+    2026-12-15 实机（千古一题）：追踪正文压在明亮柳树上，区域快引擎
+    只读出标题行「千古一题[江湖历练任务]」，正文三行整段漏检——
+    track_state 报「绿字未渲染」，签名恒空（「千古一题|目标名」取不到
+    目标），follow 外层空签名分支静默等待不点链接，人物原地站定
+    >3 分钟（follow 超时 1800s 才结束）。任务块 2x 放大 + ocr_zoom
+    同帧读全 4 行（置信度 0.98~1.0，见 task_tracker.ocr_task_block_zoom）。
+    同一帧缓存结果：签名等多处调用只付一次 OCR（~0.17s）。
+    不可用/异常返回 []（调用方按原语义退化为「内容不可读」）。
+    """
+    global _SIG_ZOOM_REF, _SIG_ZOOM_ITEMS, _SIG_ZOOM_LOG_AT
+    if img_np is None:
+        return []
+    if img_np is _SIG_ZOOM_REF:
+        return _SIG_ZOOM_ITEMS
+    try:
+        _SIG_ZOOM_ITEMS = task_tracker.ocr_task_block_zoom_cached(img_np)
+    except Exception as e:
+        log(f"{TAG}任务块放大重识别异常: {e}", "WARN")
+        _SIG_ZOOM_ITEMS = []
+    _SIG_ZOOM_REF = img_np
+    if _SIG_ZOOM_ITEMS and time.time() - _SIG_ZOOM_LOG_AT >= 10.0:
+        _SIG_ZOOM_LOG_AT = time.time()
+        log(f"{TAG}追踪面板 OCR 漏检，任务块 2x 重识别恢复读取"
+            f"（{len(_SIG_ZOOM_ITEMS)} 行）", "INFO")
+    return _SIG_ZOOM_ITEMS
+
+
 def _track_sig_key(items, img_np):
+    """300环文本签名（带回退）：正常读取为空时用任务块 2x 重识别。
+
+    2026-12-15 实机（千古一题）：追踪正文压在明亮柳树上被区域快引擎
+    整段漏检（只剩标题行），签名恒空——follow 外层 `if not sig:` 分支
+    不点击、不作变化信号，静默空等到 1800s 超时，人物站定 >3 分钟。
+    2x 重识别（见 _task_block_zoom_items）读全后按正常规则出签名；
+    两轮都读不出仍返回空串（过渡帧语义不变，见 _track_sig_key_items）。
+    """
+    key = _track_sig_key_items(items, img_np)
+    if key:
+        return key
+    zitems = _task_block_zoom_items(img_np)
+    if zitems:
+        return _track_sig_key_items(zitems, img_np)
+    return ""
+
+
+def _track_sig_key_items(items, img_np):
     """300环文本签名：拜访/答题类环取「环名 + 环名前的目标名」。
 
     2026-11-27 实机（见多识广环）：任务推进只改追踪首行行首的 NPC 名

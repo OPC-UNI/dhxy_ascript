@@ -152,10 +152,10 @@ def test_play_records_dots_and_purifies(monkeypatch):
             return [(x, y, 200) for x, y in dots]
         return []
 
-    def fake_purify(win, ds, profile, prefix):
+    def fake_purify(win, ds, profile, prefix, round_no=None):
         state["purified"] = list(ds)
-        return [{"x": x, "y": y, "t1": 1.0, "t2": 2.0, "retry": 0.0,
-                 "cleared": True} for x, y in ds]
+        return ([{"x": x, "y": y, "t1": 1.0, "t2": 2.0, "retry": 0.0,
+                  "cleared": True} for x, y in ds], None)
 
     monkeypatch.setattr(mem, "TOP_OCR_INTERVAL", 0.0)
     monkeypatch.setattr(mem, "BOTTOM_OCR_INTERVAL", 0.0)
@@ -173,6 +173,76 @@ def test_play_records_dots_and_purifies(monkeypatch):
     ok, info = mem.play(win)
     assert ok and "1 批" in info
     assert state["purified"] == dots
+
+
+def test_play_adopts_next_batch_seed(monkeypatch):
+    """上一批收尾返回新一批种子：主循环直接进记忆记录并擦净下一批。"""
+    first_dets = [(420, 380, 200), (500, 450, 200)]
+    seed_dets = [(420, 380, 200), (560, 450, 200)]
+    state = {"frames": 0, "mode": "first", "tops": 0,
+             "mem_frames": 0, "purified": []}
+    memory = "请记下灰尘出现的位置，3秒后灰尘将消失无踪"
+    click = "点击一次让灰尘浮现，再点击一次擦拭灰尘！"
+
+    def fake_ocr(img, region):
+        if region == mem.CHENAI.top_region:
+            state["tops"] += 1
+            if state["tops"] > 40:
+                return None
+            return "第 1 次灰尘 剩余 30 秒" if state["mode"] == "first" \
+                else "第 2 次灰尘 剩余 20 秒"
+        return None
+
+    def fake_gated(img, region, cache, force=False):
+        if region != mem.CHENAI.bottom_region:
+            return None
+        if state["mode"] == "first":
+            return memory if state["frames"] <= 2 else click
+        if state["mode"] == "seed":
+            state["mem_frames"] += 1
+            return memory if state["mem_frames"] <= 2 else click
+        return click
+
+    def fake_find(bgr, region=None):
+        state["frames"] += 1
+        if state["mode"] == "first":
+            return list(first_dets)
+        if state["mode"] == "seed":
+            return list(seed_dets)
+        return []
+
+    def fake_purify(win, ds, profile, prefix, round_no=None):
+        state["purified"].append((list(ds), round_no))
+        recs = [{"x": x, "y": y, "t1": 1.0, "t2": 2.0, "retry": 0.0,
+                 "cleared": True} for x, y in ds]
+        if state["mode"] == "first":
+            state["mode"] = "seed"
+            state["mem_frames"] = 0
+            seed = {"round": 2, "remain": 20, "dets": list(seed_dets),
+                    "seen_at": mem.time.time()}
+            return recs, seed
+        state["mode"] = "done"
+        return recs, None
+
+    monkeypatch.setattr(mem, "TOP_OCR_INTERVAL", 0.0)
+    monkeypatch.setattr(mem, "BOTTOM_OCR_INTERVAL", 0.0)
+    monkeypatch.setattr(mem, "POLL_INTERVAL", 0.0)
+    monkeypatch.setattr(mem, "MEMORY_MIN_SEC", 0.0)
+    monkeypatch.setattr(mem.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mem, "is_ready", lambda bgr, profile=mem.CHENAI: True)
+    monkeypatch.setattr(mem, "_start_center",
+                        lambda bgr, profile: None)
+    monkeypatch.setattr(mem, "_ocr", fake_ocr)
+    monkeypatch.setattr(mem, "_text_gated", fake_gated)
+    monkeypatch.setattr(mem, "find_dots", fake_find)
+    monkeypatch.setattr(mem, "_purify_dots", fake_purify)
+    win = _FakeWin([_pil(_frame())])
+    ok, info = mem.play(win)
+    assert ok and "2 批" in info
+    assert state["purified"] == [
+        ([(420, 380), (500, 450)], 1),
+        ([(420, 380), (560, 450)], 2),
+    ]
 
 
 # ---- 两击成对 / 延迟复检 / 补擦 ----
@@ -193,6 +263,8 @@ def _patch_clicks(monkeypatch):
     monkeypatch.setattr(mem, "rapid_click_burst", fake_burst)
     monkeypatch.setattr(mem, "is_ready",
                         lambda bgr, profile=mem.CHENAI: True)
+    monkeypatch.setattr(mem, "_round_advanced",
+                        lambda img, profile, round_no: None)
     monkeypatch.setattr(mem.time, "sleep", lambda s: None)
     return clicks
 
@@ -202,8 +274,9 @@ def test_purify_dots_pair_clicks_then_verified(monkeypatch):
     clean = _pil(_frame(200))
     win = _FakeWin([clean, clean])  # 点前锚点复核帧 + 终局复检帧
     clicks = _patch_clicks(monkeypatch)
-    recs = mem._purify_dots(win, [(500, 400)], mem.CHENAI, "测试")
+    recs, seed = mem._purify_dots(win, [(500, 400)], mem.CHENAI, "测试")
     assert clicks == [(500, 400), (500, 400)]
+    assert seed is None
     assert recs[0]["cleared"] is True and recs[0]["retry"] == 0.0
 
 
@@ -215,10 +288,11 @@ def test_purify_dots_defers_residue_then_retries(monkeypatch):
     # （仍残留）→ 补擦前二次复检（仍残留）→ 补擦后复检（已擦净）
     win = _FakeWin([clean, residue, residue, residue, clean])
     clicks = _patch_clicks(monkeypatch)
-    recs = mem._purify_dots(win, [(400, 400), (500, 400)],
-                            mem.CHENAI, "测试")
+    recs, seed = mem._purify_dots(win, [(400, 400), (500, 400)],
+                                  mem.CHENAI, "测试")
     assert clicks == [(400, 400), (400, 400), (500, 400), (500, 400),
                       (400, 400)]  # 最后一击为单点补擦
+    assert seed is None
     assert recs[0]["cleared"] is True and recs[0]["retry"] > 0
     assert recs[1]["cleared"] is True
 
@@ -229,5 +303,80 @@ def test_purify_dots_stops_when_panel_closed(monkeypatch):
     clicks = _patch_clicks(monkeypatch)
     monkeypatch.setattr(mem, "is_ready",
                         lambda bgr, profile=mem.CHENAI: False)
-    recs = mem._purify_dots(win, [(500, 400)], mem.CHENAI, "测试")
-    assert recs == [] and clicks == []
+    recs, seed = mem._purify_dots(win, [(500, 400)], mem.CHENAI, "测试")
+    assert recs == [] and seed is None and clicks == []
+
+
+# ---- 换批判定（新一批黑点不得当残留补擦）----
+
+def test_round_advanced_bottom_hint_first(monkeypatch):
+    """底部提示为主判据；底部点击提示在场时忽略顶部轮次抖动。"""
+    texts = {}
+
+    def fake_ocr(img, region):
+        return texts.get(region)
+
+    monkeypatch.setattr(mem, "_ocr", fake_ocr)
+    top, bottom = mem.CHENAI.top_region, mem.CHENAI.bottom_region
+    memory = "请记下灰尘出现的位置，3秒后灰尘将消失无踪"
+    click = "点击一次让灰尘浮现，再点击一次擦拭灰尘！"
+
+    texts[top] = "第 2 次灰尘 剩余 33 秒"
+    texts[bottom] = memory
+    assert mem._round_advanced(None, mem.CHENAI, 1) == (2, 33)
+    # 顶部仍是旧轮次（OCR 滞后/误读）：底部分明是记忆提示 → 换批，轮次未知
+    texts[top] = "第 1 次灰尘 剩余 33 秒"
+    assert mem._round_advanced(None, mem.CHENAI, 1) == (None, 33)
+    # 底部点击提示在场：仍是本批点击阶段，顶部误读不得判换批
+    texts[top] = "第 2 次灰尘 剩余 33 秒"
+    texts[bottom] = click
+    assert mem._round_advanced(None, mem.CHENAI, 1) is None
+    # 底部无文字时退回顶部轮次比较（只认恰好 +1，防 OCR 误读）
+    texts[bottom] = None
+    assert mem._round_advanced(None, mem.CHENAI, 1) == (2, 33)
+    texts[top] = "第 3 次灰尘 剩余 33 秒"
+    assert mem._round_advanced(None, mem.CHENAI, 1) is None
+    texts[top] = "第 1 次灰尘 剩余 36 秒"
+    assert mem._round_advanced(None, mem.CHENAI, 1) is None
+    assert mem._round_advanced(None, mem.CHENAI, None) is None
+
+
+def test_purify_dots_takes_next_round_dots_as_memory_seed(monkeypatch):
+    """复检帧已换批：旧点位的深色点是新一批黑点，不补擦、记擦净并交种子。"""
+    new_dots = [(420, 380, 200), (560, 450, 180)]
+    win = _FakeWin([_pil(_frame(200))])
+    clicks = _patch_clicks(monkeypatch)
+    monkeypatch.setattr(mem, "_round_advanced",
+                        lambda img, profile, round_no: (2, 33))
+    monkeypatch.setattr(mem, "find_dots", lambda bgr, region=None: new_dots)
+    # 复检帧用带点帧更贴近实机（点在旧坐标上）；is_ready 已被 patch
+    recs, seed = mem._purify_dots(win, [(400, 400)], mem.CHENAI, "测试",
+                                  round_no=1)
+    assert clicks == [(400, 400), (400, 400)]  # 只有成对两击，无补擦
+    assert recs[0]["cleared"] is True and recs[0]["retry"] == 0.0
+    assert seed is not None and seed["round"] == 2 and seed["remain"] == 33
+    assert seed["dets"] == new_dots
+
+
+def test_purify_dots_retry_stops_when_next_round_starts(monkeypatch):
+    """补擦复检途中换批：立即停手不补点，返回新一批种子并改正残留判定。"""
+    clean = _pil(_frame(200))
+    residue = _dark_dot_frame(400, 400)
+    new_dots = [(408, 400, 190)]
+    # 帧序：点前锚点 → 终局复检（仍旧批）→ 补擦前复检（已换批）
+    win = _FakeWin([clean, residue, residue])
+    clicks = _patch_clicks(monkeypatch)
+    state = {"checks": 0}
+
+    def fake_adv(img, profile, round_no):
+        state["checks"] += 1
+        # 第 1 次（终局复检）未换批，第 2 次（补擦前二次复检）已换批
+        return None if state["checks"] == 1 else (2, 33)
+
+    monkeypatch.setattr(mem, "_round_advanced", fake_adv)
+    monkeypatch.setattr(mem, "find_dots", lambda bgr, region=None: new_dots)
+    recs, seed = mem._purify_dots(win, [(400, 400)], mem.CHENAI, "测试",
+                                  round_no=1)
+    assert clicks == [(400, 400), (400, 400)]  # 没有发出补擦单击
+    assert recs[0]["cleared"] is True and recs[0]["retry"] == 0.0
+    assert seed is not None and seed["dets"] == new_dots

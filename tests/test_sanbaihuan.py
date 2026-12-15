@@ -1442,6 +1442,50 @@ def test_quiz_ring_signature_target_only():
     assert sig("的千古谜题，前往一试吧！") == ""  # 行首名未读出：不作信号
 
 
+def test_quiz_signature_zoom_fallback_recovers_title_only(monkeypatch):
+    """正文整段漏检（只剩标题）时，任务块 2x 重识别兜底出签名。
+
+    2026-12-15 实机：追踪正文压在明亮柳树上，区域快引擎只读出标题行，
+    签名恒空 → follow 外层「内容不可读」静默等待不点链接，人物站定
+    >3 分钟。2x 重识别读全后签名恢复为「千古一题|五指山土地」。
+    """
+    recovered = [
+        ("·千古一题[江湖历练任务]", [12, 232, 190, 251], 0.98),
+        ("五指山土地正到处找饱学之士", [23, 252, 219, 269], 1.0),
+        ("回答他的千古谜题，前往一试", [22, 268, 221, 287], 0.98),
+        ("吧！。", [20, 285, 65, 304], 0.99),
+    ]
+    monkeypatch.setattr(sb, "_task_block_zoom_items",
+                        lambda _img: recovered)
+    title_only = [("千古一题[江湖历练任务]", (20, 230, 191, 254), 1.0)]
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert sb._track_sig_key(title_only, img) == "千古一题五指山土地"
+
+
+def test_signature_zoom_fallback_empty_keeps_empty(monkeypatch):
+    """2x 重识别也无结果：签名仍为空（过渡帧语义不变）。"""
+    monkeypatch.setattr(sb, "_task_block_zoom_items", lambda _img: [])
+    title_only = [("千古一题[江湖历练任务]", (20, 230, 191, 254), 1.0)]
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert sb._track_sig_key(title_only, img) == ""
+
+
+def test_sig_zoom_items_cached_per_frame(monkeypatch):
+    """同一帧对象的 2x 重识别只执行一次（签名/进度共用，省 OCR）。"""
+    calls = []
+
+    def fake_zoom(_img):
+        calls.append(1)
+        return []
+
+    monkeypatch.setattr(sb.task_tracker, "ocr_task_block_zoom", fake_zoom)
+    sb._SIG_ZOOM_REF = None
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    sb._task_block_zoom_items(img)
+    sb._task_block_zoom_items(img)
+    assert len(calls) == 1
+
+
 def test_lingxin_ring_signature_target_only():
     """灵心巧手签名只取行首目标 NPC 名（2026-12-04 用户实机）。
 
@@ -1555,6 +1599,15 @@ def test_courtyard_craft_key_craftable_give():
     # 非可打造物品（天书残卷）不触发
     assert sb._courtyard_craft_key(_give_track_items(
         "快去找到一个天书残卷三(3", "点雅誉），并将其交给高小姐"))[0] is None
+    # 2026-12-15 用户：猕猴桃、琼浆玉液也可庭院打造（给与目标照常解析）
+    key7, item7, target7 = sb._courtyard_craft_key(_give_track_items(
+        "快去找到一个猕猴桃(4", "点雅誉），并将其交给黑熊精"))
+    assert item7 == "猕猴桃" and target7 == "黑熊精"
+    assert key7 == (sb.norm_text("猕猴桃"), sb.norm_text("黑熊精"))
+    key8, item8, target8 = sb._courtyard_craft_key(_give_track_items(
+        "快去找到一个琼浆玉液(6", "点雅誉），并将其交给彩翼仙子"))
+    assert item8 == "琼浆玉液" and target8 == "彩翼仙子"
+    assert key8 == (sb.norm_text("琼浆玉液"), sb.norm_text("彩翼仙子"))
     # 类别型属性给与（炼妖石）：类别内条目可打造，同样触发（用户
     # 2026-11-30：先查背包，没有就去打造）；键带类别与属性区间
     key5, item5, target5 = sb._courtyard_craft_key(_give_track_items(
@@ -2699,6 +2752,14 @@ def test_choice_craft_key_only_for_craftable_offers():
         [sb.task_info.GiveOffer("属性13的炼妖石", 5)], "梅花仙")
     assert key == ("attr", "炼妖石", 13, 13, "梅花仙")
     assert name == "属性13的炼妖石"
+    # 2026-12-15 用户：猕猴桃、琼浆玉液也可庭院打造（双选一候选同样适用）
+    key, name = sb._choice_craft_key(
+        [sb.task_info.GiveOffer("猕猴桃", 4)], "黑熊精")
+    assert key == ("item", "mihoutao", "黑熊精") and name == "猕猴桃"
+    key, name = sb._choice_craft_key(
+        [sb.task_info.GiveOffer("琼浆玉液", 6)], "彩翼仙子")
+    assert key == ("item", "qiongjiangyuye", "彩翼仙子")
+    assert name == "琼浆玉液"
 
 
 def test_choice_attr_matcher_and_no_catalog_exclusion():

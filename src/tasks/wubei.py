@@ -155,6 +155,22 @@ class ReplaceTaskError(Exception):
     任务级终止——_handle_follow_extras 检测到替换文案时抛出。
     """
 
+
+class _XianxingEngineDone(Exception):
+    """显形镜统一引擎在 follow 回合内给出终局（战斗结束/战斗失败）信号。
+
+    引擎在 _handle_xianxingjing_track 内同步阻塞执行（走到 A/B 用镜后
+    与手动寻路共用 _xj_spot_fight）：成功（战斗结束）或引擎内战斗失败
+    时用它直接结束 follow 回合，由 _follow_to_done 捕获转成 (ok, info)
+    返回——阻塞期间 follow 不再轮询，deadline 不会顺延，不能走正常超时
+    路径。
+    """
+
+    def __init__(self, ok, info):
+        super().__init__(info)
+        self.ok = ok
+        self.info = info
+
 # ---- 领取任务（宝象国，用户实测） ----
 BAOXIANGGUO = "宝象国"                              # 位置识别地名（精确匹配；世界地图标签同名）
 LINGQU_ICON = "wubei_lingqu.png"                   # 五倍领取任务按钮（用户素材 18.png）
@@ -280,15 +296,14 @@ XJ_WUBEN_OPTION = "偶然路过"
 WUBEI_STORY_KNOWN_TEXTS = (XIANXINGJING_DIALOG_TEXT,) \
     + XIANXINGJING_DIALOG_KEYWORDS + (XJ_WUBEN_DIALOG_TEXT,)
 XIANXINGJING_TASK_ICON = "wubei_bailongma_task.png"  # 白龙马任务按钮（用户提供素材）
-# 流程（用户实测）：白龙马对话框出现 → 先找任务按钮模板（用户
-# 2026-12-14：命中对话框文案先找模板，与修罗手动寻路找目标逻辑
-# 一致）——按钮在文字上方可见即直接点击开始对话；被文字遮挡才点屏幕
-# 中间关闭文字（用户 2026-11-11 确认一次点击即关闭；处理器点后文案
-# 仍在才按 3s 冷却再点，兜底与处理器不得各点一次）→ 再识别点击模板。
-# 用户 2026-12-14 确认：用镜后的白龙马对话不会出现「证明实力」，必须
-# 点击任务按钮模板才打开——本任务本质就是手动找模板 + OCR「白龙马」
-# 文案；开打选项（证明实力/消灭它）由 FIGHT_DIALOG_OPTIONS 处理
-XIANXINGJING_TEMPLATE_WINDOW = 6.0  # 关闭对话框后找模板的窗口（秒）
+# 流程（用户 2026-12-15 统一为一套）：手动寻路与自动寻路（follow 快捷
+# 寻路）只在导航方式上不同——自动点到 A/B 并用镜、手动按坐标寻路到 A/B
+# 并用镜——到达用镜后的寻敌流程完全共用 _xj_spot_fight（_manual_template
+# _fight）：白龙马对话框判定（先找任务按钮模板，找不到点屏关闭遮挡文字）
+# → 模板窗 → 特殊地图坐标反查 → 走开重扫 → Alt+A 隐藏界面复查 → OCR
+# 名字「白龙马」兜底 → 开打/等战斗结束。用户 2026-12-14 确认：用镜后的
+# 白龙马对话不会出现「证明实力」，必须点击任务按钮模板才打开；开打
+# 选项（证明实力/消灭它）由 FIGHT_DIALOG_OPTIONS 处理
 XIANXINGJING_LINK_KEYWORD = "镜"  # 追踪链接关键词（识别显形镜任务阶段）。
 XIANXINGJING_USE_TEXT = "显形镜查探"  # 用镜文案精确匹配（「用显形镜查探。」/
                                   # 「显形镜查探。」变体共用子串；单字「镜」
@@ -296,7 +311,6 @@ XIANXINGJING_USE_TEXT = "显形镜查探"  # 用镜文案精确匹配（「用�
 # 用单字「镜」而非「显形镜」：OCR 对「显」稳定误读（实测读成「豆形镜」），
 # 三字全匹配会漏检导致状态机全程不启动；「镜」在五倍其他任务的追踪
 # 文案中不出现（消灭魔尊/奎木狼/营救三藏等），误报风险可忽略
-XIANXINGJING_GRACE = 6.0              # 用镜后等白龙马对话框的宽限（秒）
 XIANXINGJING_ARRIVE_POLLS = 3         # 到达判定：锚点位置持续不变的轮询数（实测
                                       # follow 轮询 ~1.0-1.4s/次，2026-11-11；旧实现
                                       # 注释的 ~1.7s/次已过时）
@@ -319,20 +333,18 @@ XIANXINGJING_LINK_SPLIT_X = 110       # A/B 链接簇分界 x（簇中心 <110 �
 XIANXINGJING_QUOTA_STUCK_TIMEOUT = 6   # A、B 两处均失败后的卡死超时（秒）：
                                       # 等待无法完成任务（用户 2026-10-30：
                                       # 30s 没必要），6s 后抛 ReplaceTaskError
-                                      # 重新领取替换任务——与「命中对话框后
-                                      # 找不到模板 6s 替换」同档语义；对话框
-                                      # 出现会取消计时（见 _handle_xianxingjing）
+                                      # 重新领取替换任务，见 _handle_xianxingjing_track
 # A→B 回退状态机（A 失败后追踪签名不变，follow 不会重点链接——
-# 本状态机按到达/用镜/宽限推进；关键词连续消失或新领取时重置。
+# 本状态机只做导航：到达 → 点追踪文案用镜 → 统一引擎寻敌；本处失败
+# 转另一侧。关键词连续消失或新领取时重置。
 # 注意：不能按签名文本变化复位——OCR 噪声（「前」读成「剪」、「显」
 # 读成「豆」）让签名每轮询抖动，复位会把位置稳定计数清零，
 # 到达判定永远凑不满 3 次）
-_xj_phase = 0           # 0=等到达 1=已用镜等对话框
+_xj_phase = 0           # 0=导航（等到达/去另一侧） 1=本处失败，等对话框关闭后转另一侧
 _xj_stable = 0          # 锚点位置持续不变的轮询数
 _xj_anchor = None       # 到达判定锚点（稳定窗口起始位置，含地图名）
 _xj_last_pos = None     # 上次位置
 _xj_use_count = 0       # 已用镜次数
-_xj_grace_start = 0.0   # 宽限窗口起点
 _xj_warned = False      # 两处均失败仅告警一次
 _xj_quota_exhausted_at = 0.0  # 配额耗尽起点（卡死超时后抛替换，见常量注释）
 _xj_missing = 0         # 关键词连续消失轮询数（≥2 视为阶段结束）
@@ -342,44 +354,14 @@ _xj_move_stuck = 0      # 点寻路链接后位置连续不变轮询数（翻侧
 _xj_walk_side = None    # 上次寻路点击的链接侧 "a"/"b"（None=尚未点过；下次点另一侧）
 _xj_flip_count = 0      # 本次导航的翻侧点击次数（上限 XIANXINGJING_FLIP_MAX）
 _xj_veto_click_at = 0.0 # 地图门否决后重点寻路链接时间（冷却）
-_xj_dialog_clicked_at = 0.0  # 白龙马对话框屏幕中间连点时间（冷却防连点）
-_xj_diag_at = 0.0            # 宽限内「对话框在场但文案不匹配」诊断日志时间
-                             # （每次宽限最多一条，2026-11-10 临时诊断）
-_xj_wrong_dialog_polls = 0   # 用镜后宽限内「标准对话框在场但非白龙马文案」
-                             # 连续轮询数（达确认轮数即判本处失败）
-_xj_spot_failed = False      # 本处已证伪（错误对话框已点屏关闭）：对话框
-                             # 消失后立即转另一侧，不等宽限到期（2026-11-28）
-_xj_wrong_dialog_clicked_at = 0.0  # 错误对话框点屏关闭时间（关闭动画等待用）
-_xj_spot_pos = None          # 用镜时的站定位置（错误对话框点屏前的站定基准，
-                             # 规则 13：行走中点屏会取消寻路）
-_xj_wrong_dialog_pos = None  # 错误对话框帧的上次位置读取（连续两帧位置不变
-                             # = 站定；比对照 WalkGuard 的坐标复核口径）
-_xj_dismissed_at = 0.0       # 对话框关闭时间（此后窗口内找模板点击）
-_xj_tpl_best = (0.0, (0, 0)) # 找模板窗口内的最高匹配分与位置（失败日志诊断）
+_xj_wrong_dialog_clicked_at = 0.0  # 本处失败（非白龙马/未出对话框）时间（对话框
+                                   # 关闭动画等待用，防点击被对话框吞掉）
 XIANXINGJING_XJ_CLICK_GUARD = 2.5  # 白龙马对话框点击前检查「屏幕中间最近一次
                                    # 点击」的间隔：剧情兜底刚点过（文案尚未
                                    # OCR 出的过渡帧命中）时不再补点——对话框
                                    # 一次即关，第二次点击落到世界让人物走动
                                    # （2026-11-11 14:11 实测）
-XIANXINGJING_RESIDUAL_CLICK = 2.0  # 模板未现但对话框仍在场时继续点屏推进的
-                                   # 间隔（秒）：点屏可能落在开场动画上被吞，
-                                   # 对话框仍在场、按钮被文字遮挡无法匹配；
-                                   # 一次点击即关闭（用户 2026-11-11 确认），
-                                   # 关掉后本分支自然不再触发
-XIANXINGJING_WRONG_DIALOG_POLLS = 2  # 用镜后「标准对话框在场但非白龙马文案」
-                                     # 的连续帧确认数：单帧 OCR 截断/过渡帧
-                                     # 可能把真白龙马页误判成剧情页（同手动
-                                     # 寻路腿 2026-11-24 的 2 帧确认）
-# ---- 白龙马任务按钮点击失败 → 替换任务（用户 2026-10-17 决策）：
-# 关闭遮挡文字的点地点击会让人物走动，走远后点任务按钮无效（模板
-# 可见但点击不生效）；或模板始终被遮挡不出现。原「点寻路链接走回
-# 本处重点模板」恢复链已删除——使用显形镜后命中文案（白龙马对话框
-# 出现）但模板未命中/点击未生效，一律按失败处理：置替换标记并抛
-# ReplaceTaskError（run_loop 走领取分支重新领取替换任务）。
-# 对话框已出现（命中文案）后同样不再走 A→B 回退：本处找不到任务
-# 按钮即任务无法继续，直接替换（用户 2026-10-21 决策）。 ----
 XIANXINGJING_BTN_WAIT = 5.0        # 点模板后等对话出现的判定窗（秒）
-XIANXINGJING_BTN_MISS_MAX = 6      # 对话框关闭后连续无模板轮询数（约 6s）→ 失败替换
 XIANXINGJING_BTN_THRESHOLD = 0.8   # 白龙马任务按钮模板匹配阈值（与原默认一致）
 # 白龙马任务按钮误点对话框（用户 2026-10-30）：候选点错会弹出阻塞
 # 对话框，须关闭后才能点下一候选——否则点击落在对话框上、模板点击
@@ -403,15 +385,11 @@ XJ_BLOCK_DIALOGS = (
 )
 XJ_BLOCK_CLOSE_WAIT = 1.5   # 误点对话框选项点击后的关闭等待（秒）：关闭动画期
                             # 不点下一候选（点击会被对话框吞掉）
-_xj_btn_clicked_at = 0.0    # 模板点击时间（判定窗起点）
-_xj_btn_missing = 0         # 对话框关闭后连续无模板轮询数
-_xj_btn_candidates = []     # 当前对话框的模板候选（同屏多处相似图案，逐一尝试）
-_xj_btn_idx = 0             # 当前已点击的候选序号
-_xj_btn_from_dialog = False  # 候选来自「对话框在场先找模板」（用户 2026-12-14）：
-                             # 对话框文字可能遮挡真按钮致只命中假按钮——全部
-                             # 点完仍未触发对话时回模板窗口按当前帧重扫一次
 _xj_need_replace = False    # 按钮失败：请求重新领取替换任务（run_loop 轮次开始消费）
-_xj_block_clicked_at = 0.0  # 误点对话框选项点击时间（关闭等待/防连点）
+_xj_task_completed = False  # 显形镜统一引擎战斗结束 = 任务完成（自动寻路回合）：
+                            # 返程前跳过追踪面板复查（与手动腿同语义，防战斗
+                            # 结束瞬态面板残留误判仍追踪）
+_xj_block_clicked_at = 0.0  # 无本买卖等对话框选项点击时间（防连点）
 # ---- extras 链帧复用（性能审计 A：违反规则 1「每轮询只截一帧」）----
 # follow 每轮询调 extras 链一次，链内各处理器原各自截窗（显形镜模板窗
 # ~170ms、phase0 位置 OCR ~150-200ms，均 2Hz）——同轮询共享一帧。
@@ -459,15 +437,6 @@ def _xj_pos(win, items):
     return _xjf_pos
 
 
-def _xj_same_pos(a, b):
-    """两个位置是否同一地图且坐标差在站定容差内（None/跨图 = 不同）。"""
-    if a is None or b is None:
-        return False
-    return a[0] == b[0] \
-        and abs(a[1] - b[1]) <= XIANXINGJING_STABLE_TOL \
-        and abs(a[2] - b[2]) <= XIANXINGJING_STABLE_TOL
-
-
 def _reset_xianxingjing_state(keep_progress=False):
     """显形镜状态机复位。
 
@@ -479,36 +448,19 @@ def _reset_xianxingjing_state(keep_progress=False):
     不传参）。
     """
     global _xj_phase, _xj_stable, _xj_anchor, _xj_last_pos, _xj_use_count, \
-        _xj_grace_start, _xj_warned, _xj_missing, _xj_need_move, _xj_walk_from, \
+        _xj_warned, _xj_missing, _xj_need_move, _xj_walk_from, \
         _xj_move_stuck, _xj_walk_side, _xj_flip_count, _xj_veto_click_at, \
-        _xj_dialog_clicked_at, _xj_dismissed_at, _xj_tpl_best, \
-        _xj_quota_exhausted_at, _xj_diag_at, _xj_wrong_dialog_polls, \
-        _xj_spot_failed, _xj_wrong_dialog_clicked_at, _xj_spot_pos, \
-        _xj_wrong_dialog_pos
-    global _xj_btn_clicked_at, _xj_btn_missing, _xj_btn_candidates, _xj_btn_idx, \
-        _xj_btn_from_dialog, _xj_need_replace, _xj_block_clicked_at
+        _xj_quota_exhausted_at, _xj_wrong_dialog_clicked_at
+    global _xj_need_replace, _xj_task_completed, _xj_block_clicked_at
     _xj_phase = 0
     _xj_stable = 0
     _xj_anchor = None
     _xj_last_pos = None
-    _xj_grace_start = 0.0
     _xj_missing = 0
     _xj_move_stuck = 0
-    _xj_dialog_clicked_at = 0.0
-    _xj_dismissed_at = 0.0
-    _xj_tpl_best = (0.0, (0, 0))
-    _xj_diag_at = 0.0
-    _xj_wrong_dialog_polls = 0
-    _xj_spot_failed = False
     _xj_wrong_dialog_clicked_at = 0.0
-    _xj_spot_pos = None
-    _xj_wrong_dialog_pos = None
-    _xj_btn_clicked_at = 0.0
-    _xj_btn_missing = 0
-    _xj_btn_candidates = []
-    _xj_btn_idx = 0
-    _xj_btn_from_dialog = False
     _xj_need_replace = False
+    _xj_task_completed = False
     _xj_block_clicked_at = 0.0
     _xj_veto_click_at = 0.0
     if not keep_progress:
@@ -2279,8 +2231,11 @@ _STEP_ASIDE_BATTLE = "走开重扫途中进入战斗"  # 哨兵：调用方等�
                                            # 2026-12-14：出现战斗即任务战斗）
 
 
+_phase_tag = "[五倍][手动]"  # 阶段日志标签（统一显形镜引擎自动寻路调用时临时切 "[五倍]"）
+
+
 def _manual_phase(msg):
-    log(f"[五倍][手动] {msg}", "SYS")
+    log(f"{_phase_tag} {msg}", "SYS")
 
 
 def _manual_close_task_panel(win):
@@ -2996,6 +2951,29 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
     return False, fail_info, None
 
 
+def _xj_spot_fight(win, log_tag="[五倍]", **kwargs):
+    """显形镜到达并用镜后的统一寻敌/开打引擎（手动寻路与自动寻路共用）。
+
+    用户 2026-12-15「统一为一套」：手动寻路与自动寻路只在导航方式不同
+    （任务追踪快捷寻路 vs 坐标化寻路），到达 A/B 并用镜后的流程完全同一
+    套——本函数直接复用 _manual_template_fight：白龙马对话框判定 → 先找
+    模板 → 点屏关闭遮挡文字 → 模板窗 → 特殊地图坐标反查 → 走开重扫 →
+    Alt+A 隐藏界面复查 → OCR 名字「白龙马」→ 开打/等战斗结束。仅日志
+    标签按调用方切换（自动寻路用 "[五倍]"）。
+
+    返回 (ok, info, 命中点)；本处是否已确认白龙马目标由模块标志
+    _manual_xj_spot_confirmed 表达（命中白龙马文案/找到任务按钮/看打开打
+    对话框即已确认，调用方未确认时换另一处、已确认时直接替换任务）。
+    """
+    global _phase_tag
+    prev = _phase_tag
+    _phase_tag = log_tag
+    try:
+        return _manual_template_fight(win, **kwargs)
+    finally:
+        _phase_tag = prev
+
+
 def _manual_use_xianxingjing(win):
     """打开背包-任务储物格 → 右键显形镜 → 关闭背包。"""
     _manual_phase("使用显形镜（背包-任务储物格）")
@@ -3247,8 +3225,9 @@ def _manual_nav_round(win, pre_result=None):
                 if not ok:
                     return False, info
                 time.sleep(MANUAL_XJ_USE_WAIT)
-                ok, info, _hit = _manual_template_fight(
-                    win, expect_bailongma=True, target_names=("白龙马",),
+                ok, info, _hit = _xj_spot_fight(
+                    win, log_tag="[五倍][手动]", expect_bailongma=True,
+                    target_names=("白龙马",),
                     target_map=map_name, target_coord=coord)
                 if ok:
                     # 显形镜战斗结束即任务完成，直接返程（用户 2026-11-24
@@ -3639,16 +3618,15 @@ def _xj_quota_stuck():
 def _handle_xj_wuben(win, items, img_np):
     """「无本的买卖最好做」对话框 → 点「偶然路过」关闭（用户 2026-11-12 规则）。
 
-    该弹窗在使用显形镜前后都可能出现（用户实机确认）：此前只有判定窗
-    内「点任务按钮候选误触」的 XJ_BLOCK_DIALOGS 路径能处理，用镜前
-    （寻路/到达）与用镜后宽限窗口内出现时无人处理——带绿字选项的对话
-    剧情兜底不点屏（有绿字不点），对话框常驻会卡死整个流程。出现即
-    接管（返回 True，本帧其余处理推后到下一轮询），选项点击走共享
+    该弹窗在使用显形镜前后都可能出现（用户实机确认）：用镜前（寻路/
+    到达）由 follow extras 每轮询调用本处理器，用镜后由统一寻敌引擎
+    （_manual_template_fight）的对话框分支处理——带绿字选项的对话剧情
+    兜底不点屏（有绿字不点），对话框常驻会卡死整个流程。出现即接管
+    （返回 True，本帧其余处理推后到下一轮询），选项点击走共享
     _click_green_option_once（精确子串 + 模糊/同行拆行兜底，限定对话框
     区绿字行）；选项未识别到时不盲点，下一轮询重试。
-    _xj_block_clicked_at 兼作防连点冷却，与判定窗路径共用：点击后 1s
-    内不重复点；对话框关闭后判定窗按 XJ_BLOCK_CLOSE_WAIT 等关闭动画
-    再点下一候选（语义一致）。
+    _xj_block_clicked_at 为防连点冷却：点击后 1s 内不重复点（对话框关闭
+    动画期）。
     """
     global _xj_block_clicked_at
     if not _dialog_text_present(items, XJ_WUBEN_DIALOG_TEXT):
@@ -3663,256 +3641,27 @@ def _handle_xj_wuben(win, items, img_np):
     return True
 
 
-def _handle_xianxingjing(win, items, img_np):
-    """显形镜查探：无本买卖对话框优先点「偶然路过」关闭；白龙马对话框
-    出现时先找任务模板（用户 2026-12-14：用镜后命中对话框文案，先找
-    模板，与修罗手动寻路找目标逻辑一致）——模板在对话框文字上方可见
-    即直接点击开始对话，找不到才点屏幕中间关闭遮挡文字；点击被文字
-    吞掉时对话框关闭后判定窗重新点击首个候选。用户 2026-12-14 确认：
-    用镜后的白龙马对话不会出现「证明实力」，必须点击任务按钮模板才
-    打开（本任务即手动找模板 + OCR「白龙马」文案），开打选项（证明
-    实力/消灭它）由 _handle_fight_dialog 处理。对话框持续存在时按
-    3 秒冷却重试。
-
-    无本买卖对话框（用户 2026-11-12 规则，见 _handle_xj_wuben）：用镜
-    前后都可能出现，出现即接管并冻结宽限窗口（phase 1）——对话框处理
-    期间不得按宽限过期误转另一处。
-    模板同屏可能多处相似图案（实测 2026-10-21）：取全部候选逐一
-    点击，以开打对话出现判定生效；候选全部点完仍无对话才失败。
-    候选误点阻塞对话框（用户 2026-10-30，表见 XJ_BLOCK_DIALOGS）：
-    有选项的点对应选项（我是路过/离开/偶然路过）、无选项的点屏幕
-    中间（冰刃/喜忧/红孩儿）关闭后继续点下一候选——关闭前不点候选
-    （点击会被对话框吞掉）。
-
-    失败处理（用户 2026-10-17 决策）：使用显形镜后命中文案但模板
-    未命中（模板被遮挡不出现/点地点击走远后点击无效）不再走回重试，
-    一律抛 ReplaceTaskError 重新领取替换任务。返回是否已处理。
-    """
-    global _xj_dialog_clicked_at, _xj_dismissed_at, _xj_tpl_best
-    global _xj_btn_clicked_at, _xj_btn_missing, _xj_btn_candidates, _xj_btn_idx, \
-        _xj_btn_from_dialog, _xj_block_clicked_at
-    global _xj_warned, _xj_quota_exhausted_at, _xj_grace_start
-    now = time.time()
-    if battle_watch_in_battle():
-        _xj_btn_clicked_at = 0.0  # 战斗中：判定窗冻结，战斗流程接管
-        return False
-    if _handle_xj_wuben(win, items, img_np):
-        if _xj_phase == 1:
-            _xj_grace_start = now  # 对话框处理期间冻结宽限窗口
-        return True
-    if _xj_dialog_present(items):
-        if _xj_fight_dialog_open(items):
-            # 开打对话已出现：交开打处理，不点屏推进。用镜对话本身不含
-            # 「证明实力」（用户 2026-12-14：必须点任务按钮模板才打开），
-            # 这里只拦模板点击后的过渡帧
-            return False
-        # 白龙马对话框：先找任务模板（用户 2026-12-14 规则——用镜后
-        # 命中对话框文案，先找模板，与修罗手动寻路找目标逻辑一致）：
-        # 任务按钮在对话框文字上方可见即直接点击开始对话；找不到才点
-        # 屏幕中间关闭遮挡文字（3s 冷却防连点；点地点击可能让人物
-        # 走动——走远后模板点击无效，由失败替换路径兜底）。对话框
-        # 出现即任务在推进：取消卡死超时计时（实测 2026-10-30 12:42
-        # 对话框晚于配额告警 29s 出现、30s 卡死超时在按钮点击后 1s
-        # 误替换任务）
-        _xj_quota_exhausted_at = 0.0
-        _xj_warned = False
-        if not _xj_btn_clicked_at and not _xj_block_clicked_at:
-            _, bgr = _xj_frame(win, items)
-            if bgr is not None:
-                pts = game_map.match_frame_all(
-                    bgr, XIANXINGJING_TASK_ICON,
-                    threshold=XIANXINGJING_BTN_THRESHOLD)
-                if pts:
-                    # 先点首个候选开始对话；若点击被对话框文字吞掉，
-                    # 下轮询照常点屏关闭文字，对话框消失后判定窗
-                    # （_xj_btn_idx=-1）重新点击首个候选
-                    _xj_btn_candidates = pts
-                    _xj_btn_idx = -1
-                    _xj_btn_from_dialog = True
-                    _, cx, cy = pts[0]
-                    human_click(win, cx, cy)
-                    log(f"[五倍] 显形镜：白龙马对话框在场，先找到任务按钮 "
-                        f"@ ({cx},{cy})"
-                        + (f"（共 {len(pts)} 处候选）" if len(pts) > 1 else ""),
-                        "SYS")
-                    move_away(win)
-                    _xj_btn_clicked_at = now
-                    _xj_dismissed_at = 0.0
-                    _xj_btn_missing = 0
-                    return True
-        if now - _xj_dialog_clicked_at >= 3.0:
-            _xj_dialog_clicked_at = now
-            if now - dc_last_center_click_at() >= XIANXINGJING_XJ_CLICK_GUARD:
-                _click_screen_center(win, times=1, prefix="五倍")
-                log("[五倍] 显形镜：白龙马对话框已出现，已点屏幕中间关闭遮挡文字", "SYS")
-            else:
-                # 剧情兜底刚点过屏（白龙马文案尚未 OCR 出的过渡帧被兜底
-                # 当普通剧情对话点了）：一次点击对话框即关闭，此处补点
-                # 会落到世界画面让人物走动（用户 2026-11-11 确认）
-                log("[五倍] 显形镜：白龙马对话框文字可见但刚点过屏，不重复点击", "SYS")
-            _xj_dismissed_at = now  # 关闭后开始窗口内找模板
-            _xj_tpl_best = (0.0, (0, 0))
-        return True
-    # 判定窗：刚点过模板，等对话打开（开打选项出现即点击生效）
-    if _xj_btn_clicked_at:
-        if _xj_fight_dialog_open(items):
-            # 规则 1：开打对话已打开（证明实力等）——正确点击，按钮流程结束
-            _xj_btn_clicked_at = 0.0  # 对话已打开：按钮流程结束
-            _xj_btn_missing = 0
-            _xj_btn_candidates = []
-            _xj_btn_idx = 0
-            _xj_btn_from_dialog = False
-            _xj_block_clicked_at = 0.0  # 误点对话框状态一并复位
-            return False
-        # 误点阻塞对话框（规则 2/3，用户 2026-10-30）：候选点错弹出
-        # 阻塞对话框——有选项的点选项关闭、无选项的点屏幕中间关闭，
-        # 关闭后才能点下一候选，否则点击落在对话框上、模板点击永不
-        # 生效（全部候选"失败"误替换）。判定窗顺延：处理阻塞对话框
-        # 期间不超时。
-        block = None
-        for text, opt, label in XJ_BLOCK_DIALOGS:
-            if _dialog_text_present(items, text):
-                block = (opt, label)
-                break
-        if block is not None:
-            opt, label = block
-            if now - _xj_block_clicked_at >= 1.0:  # 防连点冷却
-                if opt is None:
-                    # 无选项对话框：点屏幕中间关闭（用户 2026-10-30）
-                    _click_screen_center(win, times=1, prefix="五倍")
-                    _xj_block_clicked_at = now
-                    log(f"[五倍] 显形镜：候选点中「{label}」对话框（无选项），"
-                        f"已点屏幕中间关闭", "WARN")
-                else:
-                    pt, _ = _find_xj_block_option(items, img_np, opt)
-                    if pt is not None:
-                        human_click(win, pt[0], pt[1])
-                        _xj_block_clicked_at = now
-                        log(f"[五倍] 显形镜：候选点中「{label}」对话框，"
-                            f"已点击选项「{opt}」关闭", "WARN")
-            _xj_btn_clicked_at = now  # 判定窗顺延：对话框处理期间不超时
-            return True
-        if _xj_block_clicked_at:
-            # 选项已点：等对话框关闭动画结束再点下一候选
-            # （关闭前点击会被对话框吞掉）
-            if now - _xj_block_clicked_at < XJ_BLOCK_CLOSE_WAIT:
-                _xj_btn_clicked_at = now  # 判定窗顺延
-                return False
-            _xj_block_clicked_at = 0.0  # 关闭确认：该候选已证伪，直接进下一候选
-        elif now - _xj_btn_clicked_at < XIANXINGJING_BTN_WAIT:
-            return False  # 窗内静默等待
-        # 判定窗超时或误点对话框已关闭：还有候选模板则点下一个
-        # （同屏多处相似图案，点错不出现对话），候选全部点完仍无
-        # 对话才失败替换。不消费 btn_clicked_at：确认轮询守卫会吞
-        # extras 异常（既有契约），状态保留则下一轮询重抛，最终在
-        # 正常轮询路径传播
-        if _xj_btn_candidates and _xj_btn_idx + 1 < len(_xj_btn_candidates):
-            _xj_btn_idx += 1
-            _, cx, cy = _xj_btn_candidates[_xj_btn_idx]
-            human_click(win, cx, cy)
-            log(f"[五倍] 显形镜：已点击白龙马任务按钮候选 "
-                f"{_xj_btn_idx + 1}/{len(_xj_btn_candidates)} @ ({cx},{cy})"
-                f"（前一候选未触发对话）", "WARN")
-            move_away(win)
-            _xj_btn_clicked_at = now
-            return True
-        if _xj_btn_from_dialog and _xj_dismissed_at > 0 \
-                and now - _xj_dismissed_at < XIANXINGJING_TEMPLATE_WINDOW:
-            # 对话框在场先找模板时匹配到的可能只有假按钮（真按钮被对话框
-            # 文字遮挡未渲染）：全部点完仍未触发对话且模板窗口未过期——
-            # 清掉判定窗回模板窗口按当前帧重扫（真按钮可能已露出），
-            # 只兜底一次（标志复位，重扫后再失败即替换任务）
-            _xj_btn_from_dialog = False
-            _xj_btn_clicked_at = 0.0
-            _xj_btn_candidates = []
-            _xj_btn_idx = 0
-            _xj_btn_missing = 0
-            log("[五倍] 显形镜：对话框在场先点的任务按钮候选均未触发对话，"
-                "回到找模板窗口重扫", "WARN")
-            return False
-        _fail_xj_replace("点击任务按钮未触发对话")
-    sig_panel = "".join(norm_text(t) for t, r, s in items
-                        if s >= 0.55 and r[0] < task_tracker.PANEL_MAX_X)
-    if XIANXINGJING_LINK_KEYWORD not in sig_panel:
-        # 非显形镜阶段：不计数不判失败（防其他任务误触发）
-        _xj_btn_missing = 0
-        return False
-    # 开打对话已打开（如证明实力）：不找模板不计数，交由开打处理
-    if _xj_fight_dialog_open(items):
-        _xj_btn_missing = 0
-        return False
-    # 对话框已关闭：窗口内找模板点击；窗口过期后仍继续计数
-    # （连续缺失达上限即失败替换）。共享帧上模板匹配（性能审计 A：
-    # 原 find_template 自行截窗 ~170ms/轮询，改同帧 match_frame_np）。
-    # 仅当白龙马对话框出现过并已关闭（_xj_dismissed_at 置位）才计数：
-    # 用镜后对话框从未出现是 A→B 回退路径（跟踪处理器负责走下一处），
-    # 不存在任务按钮，判失败会与回退打架（实测 2026-10-12 15:39:19
-    # 用镜未出对话框却误触第 2 次走回）
-    if _xj_dismissed_at <= 0:
-        return False
-    pts = None
-    if now - _xj_dismissed_at < XIANXINGJING_TEMPLATE_WINDOW:
-        _, bgr = _xj_frame(win, items)
-        if bgr is not None:
-            # 先取全局最高分：未达阈值时顺带得到诊断分（失败日志用），
-            # 达标再取全部候选（命中罕见，两次匹配代价可忽略）
-            score, where = game_map.best_match_np(bgr, XIANXINGJING_TASK_ICON)
-            if score > _xj_tpl_best[0]:
-                _xj_tpl_best = (score, where)
-            if score >= XIANXINGJING_BTN_THRESHOLD:
-                pts = game_map.match_frame_all(
-                    bgr, XIANXINGJING_TASK_ICON,
-                    threshold=XIANXINGJING_BTN_THRESHOLD)
-    if not pts and dialog_frame_score(img_np) >= DIALOG_FRAME_THRESHOLD \
-            and now - _xj_dialog_clicked_at >= XIANXINGJING_RESIDUAL_CLICK:
-        # 模板未现但标准对话框仍在场：白龙马文本页没点完（两次点屏中
-        # 有一次被开场动画吞掉，剩余页文案不含关键词、上游不再点），
-        # 按钮被文字遮住无法匹配——继续点屏幕中间推进，露出的按钮
-        # 下一轮询再匹配（2026-11-11 14:11 用户实机：白龙马已出但模板
-        # 未识别，手动点击后才进入；当日 5/26 次模板未命中）
-        _xj_dialog_clicked_at = now
-        _click_screen_center(win, times=1, prefix="五倍")
-        log("[五倍] 显形镜：模板未现且对话框仍在场，继续点屏幕中间推进", "WARN")
-        return True  # 本帧已处理：防同帧剧情兜底再点一次（双点会把有效
-                     # 点击点到世界画面）
-    if pts:
-        _xj_btn_candidates = pts
-        _xj_btn_idx = 0
-        _, cx, cy = pts[0]
-        human_click(win, cx, cy)
-        log(f"[五倍] 显形镜：已点击白龙马任务按钮 @ ({cx},{cy})，开始对话"
-            + (f"（共 {len(pts)} 处候选）" if len(pts) > 1 else ""), "SYS")
-        move_away(win)
-        _xj_dismissed_at = 0.0  # 已点击：关闭找模板窗口
-        _xj_btn_clicked_at = now  # 开始判定窗
-        _xj_btn_missing = 0
-        return True
-    _xj_btn_missing += 1
-    if _xj_btn_missing >= XIANXINGJING_BTN_MISS_MAX:
-        # 不消费计数：确认轮询守卫吞 extras 异常时下一轮询重抛，
-        # 最终在正常轮询路径传播（替换成功后状态复位清零）
-        log(f"[五倍] 显形镜：白龙马任务按钮未出现（模板最高分 "
-            f"{_xj_tpl_best[0]:.2f} @{_xj_tpl_best[1]}，阈值 "
-            f"{XIANXINGJING_BTN_THRESHOLD}）", "WARN")
-        _fail_xj_replace("白龙马任务按钮未出现")
-    return False
-
-
 def _handle_xianxingjing_track(win, items, img_np):
-    """显形镜查探 A→B 回退（用户实测 A 处用镜失败后追踪签名不变）：
-    到达（位置连续稳定）→ 点链接用镜 → 宽限窗口等白龙马对话框 →
-    未出现则点链接去下一处（B）再用镜；两处均失败告警一次。
-    对话框出现时由 _handle_xianxingjing（调用链上游）处理。
-    返回是否已处理（点击了链接）。
+    """显形镜查探导航 + A→B 回退（自动寻路路径）。
+
+    只负责导航：到达（位置连续稳定 + 地图门）→ 点追踪文案用镜 → 同步
+    调用统一引擎 _xj_spot_fight（与手动寻路共用同一套：白龙马对话框判定
+    → 先找模板 → 走开重扫 → Alt+A 复查 → OCR「白龙马」名字 → 开打/等
+    战斗结束）。本处未完成且未确认白龙马目标（剧情对话框/未出对话框）→
+    等对话框关闭后点追踪寻路链接去另一处（A↔B）；A/B 配额耗尽按卡死
+    超时替换。白龙马目标已确认但未完成时直接替换任务（与手动同语义）。
+    战斗结束/引擎内战斗失败经 _XianxingEngineDone 直接结束 follow 回合
+    （见 _follow_to_done）。
+    返回是否已处理（点击了链接/用镜/本处有进度）。
     """
     global _xj_phase, _xj_stable, _xj_anchor, _xj_last_pos, _xj_use_count, \
-        _xj_grace_start, _xj_warned, _xj_missing, _xj_need_move, _xj_walk_from, \
+        _xj_warned, _xj_missing, _xj_need_move, _xj_walk_from, \
         _xj_move_stuck, _xj_walk_side, _xj_flip_count, _xj_veto_click_at, \
-        _xj_quota_exhausted_at, _xj_need_replace, _xj_diag_at, \
-        _xj_wrong_dialog_polls, _xj_spot_failed, _xj_wrong_dialog_clicked_at, \
-        _xj_spot_pos, _xj_wrong_dialog_pos
+        _xj_quota_exhausted_at, _xj_need_replace, \
+        _xj_wrong_dialog_clicked_at, _manual_xj_spot_confirmed, \
+        _battle_failed_reason
     if battle_watch_in_battle():
-        return False  # 战斗中：面板隐藏不可点链接（防宽限过期后战斗期空点）
+        return False  # 战斗中：面板隐藏不可点链接（防战斗期空点）
     sig = "".join(norm_text(t) for t, r, s in items
                   if s >= 0.55 and r[0] < task_tracker.PANEL_MAX_X)
     if XIANXINGJING_LINK_KEYWORD not in sig:
@@ -3926,97 +3675,17 @@ def _handle_xianxingjing_track(win, items, img_np):
         return False
     _xj_missing = 0
     now = time.time()
-    # phase 1：已用镜，等白龙马对话框（出现时上游处理器负责，本机
-    # 冻结宽限窗口；模板未匹配时对话框持续存在，不能误点链接）。
-    # 开打对话（点模板后出现）同样冻结——点模板已生效时不能按
-    # 宽限过期误走去 B。对话框已出现又关闭（_xj_dismissed_at 置位、
-    # 等待模板/替换路径）与模板判定窗（_xj_btn_clicked_at，候选
-    # 模板逐一尝试）同样冻结：命中文案后找不到任务按钮即任务无法
-    # 继续，不再走 A→B 回退（用户 2026-10-21 决策）。
-    # 位置无关，常规路径跳过位置读取（区域 OCR ~150ms/轮询）；仅错误
-    # 对话框点屏关闭前读位置做站定复核（见下方快速路径）
     if _xj_phase == 1:
-        if _xj_dialog_present(items) \
-                or _xj_fight_dialog_open(items) \
-                or _xj_dismissed_at > 0 \
-                or _xj_btn_clicked_at > 0:
-            _xj_grace_start = now
+        # 本处统一引擎已判未完成（非白龙马/未触发对话框）：等对话框关闭
+        # 动画结束后点追踪寻路链接去另一处（A↔B）——动画未结束时点击会
+        # 被对话框吞掉。配额已满（A、B 各用过一次仍失败）不再走位，直接
+        # 进入卡死替换计时（2026-11-10 22:38 实测回 A 白走 20s 还拖后替换）。
+        if dialog_frame_score(img_np) >= DIALOG_FRAME_THRESHOLD \
+                and now - _xj_wrong_dialog_clicked_at < XJ_BLOCK_CLOSE_WAIT:
             return False
-        # 用镜后标准对话框在场但非白龙马文案 = 本处是剧情幌子点（无怪；
-        # 2026-11-28 用户实机：A 处出「十三年前，八月十五…」剧情页，
-        # 59 出对话框、05 才点 B 链接）。连续 2 帧确认（防单帧 OCR 截断
-        # 把真白龙马页误判成剧情页）后点屏关闭对话框，判本处失败、
-        # 对话框消失后立即转另一侧——不再交给剧情兜底（动态背景让站定
-        # 判定持续「寻路中」，白等 3-4s），也不空等宽限到期。
-        region_items = [it for it in items
-                        if it[2] >= 0.55
-                        and it[1][0] >= task_tracker.DIALOG_REGION[0]
-                        and it[1][1] >= task_tracker.DIALOG_REGION[1]]
-        if region_items \
-                and dialog_frame_score(img_np) >= DIALOG_FRAME_THRESHOLD \
-                and not green_option_row_present(img_np, region_items):
-            _xj_wrong_dialog_polls += 1
-            # 点屏前确认人物站定（规则 13：行走中点屏会取消寻路）：
-            # 位置与用镜站定点或上一帧读取一致即站定（坐标直接信号；
-            # 像素差分在动态背景会持续误判「寻路中」白等 3-4s）
-            pos_now = _xj_pos(win, items)
-            standing = _xj_same_pos(pos_now, _xj_spot_pos) \
-                or _xj_same_pos(pos_now, _xj_wrong_dialog_pos)
-            _xj_wrong_dialog_pos = pos_now
-            # 关闭点击按共享防连点冷却重试（点击被淡入/动画吞掉时每
-            # 2.5s 补一次；已点过则只重试不再刷日志）
-            if _xj_wrong_dialog_polls >= XIANXINGJING_WRONG_DIALOG_POLLS \
-                    and standing \
-                    and now - dc_last_center_click_at() \
-                    >= XIANXINGJING_XJ_CLICK_GUARD:
-                _click_screen_center(win, times=1, prefix="五倍")
-                _xj_wrong_dialog_clicked_at = now
-                if not _xj_spot_failed:
-                    _xj_spot_failed = True
-                    log(f"[五倍] 显形镜：本处对话框未命中白龙马文案"
-                        f"（{region_items[0][0][:20]}），已点屏关闭，"
-                        f"对话框消失后立即转另一侧", "WARN")
-            # 本帧接管：防剧情兜底同帧另点一次。宽限过期/关闭点击
-            # 久未生效（人物在走或点击被吞）时交回原宽限路径点链接
-            if now - _xj_grace_start < XIANXINGJING_GRACE \
-                    or (_xj_spot_failed
-                        and now - _xj_wrong_dialog_clicked_at
-                        < XIANXINGJING_GRACE):
-                return True
-        else:
-            _xj_wrong_dialog_polls = 0
-        # 诊断（2026-11-10 临时）：宽限内出现标准对话框但白龙马文案不
-        # 匹配——记录对话区 OCR 行与当前位置，供定性（OCR 漏读 vs 走位
-        # 不对）。每个宽限窗口最多一条（复用 GRACE 做限频）。快速路径
-        # 已在上面接管剧情页；走到这里的只剩带绿字选项页等未接管场景
-        if region_items and now - _xj_diag_at >= XIANXINGJING_GRACE \
-                and dialog_frame_score(img_np) >= DIALOG_FRAME_THRESHOLD:
-            _xj_diag_at = now
-            pos_diag = _xj_pos(win, items)
-            dump = " | ".join(t for t, r, s in items
-                              if s >= 0.55
-                              and r[0] >= task_tracker.PANEL_MAX_X)
-            log(f"[五倍] 显形镜：宽限内对话框在场但未匹配白龙马文案"
-                f"（当前位置 {pos_diag}，对话区 OCR: {dump or '(无)'}）",
-                "WARN")
-        if _xj_spot_failed:
-            # 本处已证伪：错误对话框关闭动画期内先等消失再点寻路链接
-            # （动画未结束时点击会被对话框吞掉），最多等关闭窗口
-            if dialog_frame_score(img_np) >= DIALOG_FRAME_THRESHOLD \
-                    and now - _xj_wrong_dialog_clicked_at < XJ_BLOCK_CLOSE_WAIT:
-                return False
-        elif now - _xj_grace_start < XIANXINGJING_GRACE:
-            return False
-        # 配额已满（A、B 各用过一次仍失败）：再走位已无意义——到达后
-        # phase 0 也只会进入替换路径，白走 ~20s 还拖后替换（2026-11-10
-        # 22:38 实测）→ 直接进入卡死替换计时，不点寻路链接
         if _xj_use_count >= XIANXINGJING_USE_MAX:
             _xj_quota_stuck()
             return False
-        # 宽限已过未出对话框：本处失败 → 点寻路链接去另一处（A/B 同
-        # 文案不同坐标；偶现只识别到第二个链接时由 _xj_walk_point 按
-        # 间距补点）。点链接时读一次位置作移动验证起点（仅此一次，
-        # 共享帧免截窗）
         pos = _xj_pos(win, items)
         if _xj_walk_side is not None:
             # 已点过寻路链接：点与上次相反的一侧
@@ -4030,9 +3699,8 @@ def _handle_xianxingjing_track(win, items, img_np):
             side = "b" if _xj_use_count <= 1 else "a"
         if _click_xianxingjing_walk(win, items, img_np, side=side):
             _xj_walk_side = side
-            log(f"[五倍] 显形镜："
-                f"{'本处为剧情对话框（非白龙马）' if _xj_spot_failed else '本处未触发对话框'}，"
-                f"已点寻路链接前往{'A' if side == 'a' else 'B'} 侧", "WARN")
+            log(f"[五倍] 显形镜：本处未完成，已点寻路链接前往"
+                f"{'A' if side == 'a' else 'B'} 侧", "WARN")
             _xj_phase = 0
             _xj_stable = 0
             _xj_anchor = None
@@ -4095,15 +3763,6 @@ def _handle_xianxingjing_track(win, items, img_np):
     if _xj_stable < XIANXINGJING_ARRIVE_POLLS:
         return False  # 还在寻路
     if _xj_use_count >= XIANXINGJING_USE_MAX:
-        # 白龙马对话框已出现即任务在推进（含晚到对话框/手动用镜）：
-        # 找按钮窗口、模板判定窗、开打对话期间冻结替换计时。否则对话框
-        # 关闭后的下一轮询会因 use_count 已满重新告警并重启 6s 卡死计时，
-        # 按钮/开打流程一旦超过 6s 就在推进中误替换任务（2026-11-10
-        # 22:19 实测：对话框出现后下一轮询立即重抛「A、B 均未触发」，
-        # 该轮开打 1s 内完成才未触发替换）
-        if _xj_fight_dialog_open(items) or _xj_dismissed_at > 0 \
-                or _xj_btn_clicked_at > 0:
-            return False
         _xj_quota_stuck()
         return False
     # 用镜地图门（2026-11-11）：站定不等于到达目的地——寻路点击被
@@ -4131,15 +3790,42 @@ def _handle_xianxingjing_track(win, items, img_np):
     if _click_xianxingjing_use(win, items, img_np):
         _xj_use_count += 1
         _xj_flip_count = 0  # 每次用镜独立翻侧预算
-        _xj_phase = 1
-        _xj_grace_start = now
         _xj_stable = 0
         _xj_anchor = None
-        _xj_wrong_dialog_polls = 0  # 本处用镜后的错误对话框判定从头计
-        _xj_spot_failed = False
         _xj_wrong_dialog_clicked_at = 0.0
-        _xj_spot_pos = _xj_last_pos     # 站定基准（点屏关闭错误对话框前复核）
-        _xj_wrong_dialog_pos = None
+        _xj_phase = 1
+        _manual_xj_spot_confirmed = False
+        # 目标位置取到达站位（自动寻路落点）：用于特殊地图坐标反查与
+        # 走开重扫（按目标旁 6 格轻推）
+        target_map, target_coord = pos[0], (pos[1], pos[2])
+        # 统一寻敌引擎同步执行（与手动寻路共用一套）：暂停 follow 单轮
+        # 耗时看门狗，防模板/走开/Alt+A/名字 OCR/战斗等长流程误报卡顿。
+        follow.pause_round_timer()
+        try:
+            ok, info, _hit = _xj_spot_fight(
+                win, log_tag="[五倍]", expect_bailongma=True,
+                target_names=("白龙马",),
+                target_map=target_map, target_coord=target_coord,
+                wait=MANUAL_TEMPLATE_WAIT + MANUAL_XJ_USE_WAIT)
+        finally:
+            follow.resume_round_timer()
+        if ok:
+            # 战斗结束 = 显形镜任务完成（与手动寻路同语义）：直接结束
+            # follow 回合（阻塞期间 follow deadline 未顺延，不能走超时）
+            raise _XianxingEngineDone(True, info)
+        if _manual_xj_spot_confirmed:
+            # 本处已确认白龙马目标但未完成：白龙马只在这一处出现，不再
+            # 换另一处重复用镜（与手动 _manual_nav_round 同语义）→ 替换
+            _fail_xj_replace(f"已确认白龙马目标但未完成：{info}")
+        if _fight_via_kanda:
+            # 引擎内进入过战斗但未成功（战败落轮回司/等战斗结束失败）：
+            # 结束 follow 交主循环按战斗失败恢复
+            if "轮回司" in (info or ""):
+                _battle_failed_reason = "dead"
+            raise _XianxingEngineDone(False, info)
+        # 非白龙马/未触发对话框：本处证伪，后续轮询点另一侧链接
+        _xj_wrong_dialog_clicked_at = time.time()
+        log(f"[五倍] 显形镜：本处未完成（{info}），转另一侧", "WARN")
         return True
     log("[五倍] 显形镜：追踪面板未找到显形镜文案，下轮询重试", "WARN")
     return False
@@ -4212,9 +3898,9 @@ def _handle_fight_dialog(win, items, img_np):
 
 
 def _handle_follow_extras(win, items, img_np):
-    """跟随期间的附加对话处理：无本买卖对话框（点「偶然路过」）与
-    白龙马对话框（点任务按钮）优先，其次显形镜 A→B 回退（用镜/换点），
-    再次对话开打选项（证明实力/消灭它），最后黄袍怪多杀重点链接。
+    """跟随期间的附加对话处理：无本买卖对话框（点「偶然路过」）优先，
+    其次显形镜导航（到达用镜 → 统一寻敌引擎，自动/手动共用一套）、
+    对话开打选项（证明实力/消灭它），最后黄袍怪多杀重点链接。
 
     追踪文案出现「使用任务栏的锁妖网捕捉」时抛 ReplaceTaskError
     （follow_task 约定：回调抛异常向上传播，供调用方做任务级终止）——
@@ -4225,7 +3911,7 @@ def _handle_follow_extras(win, items, img_np):
         raise ReplaceTaskError(SUOYAOWANG_TRACK_TEXT)
     if not _kuimulang_on and _track_has_kuimulang(items):
         raise ReplaceTaskError(f"奎木狼任务（{KUIMULANG_TRACK_TEXT}）")
-    if _handle_xianxingjing(win, items, img_np):
+    if _handle_xj_wuben(win, items, img_np):
         return True
     if _handle_xianxingjing_track(win, items, img_np):
         return True
@@ -4370,22 +4056,31 @@ def _follow_to_done(win, first_items=None):
 
     battle_end_handler=_on_battle_end：战斗失败判定（用户 2026-11-14）。
     _fight_via_kanda 在跟踪起点复位，只反映本轮对话开打进入的战斗。
+    显形镜统一引擎在 extras 内同步跑完（战斗结束/战斗失败）后抛
+    _XianxingEngineDone 直接结束本回合（阻塞期间 follow deadline 未顺延）。
     """
-    global _fight_via_kanda, _battle_failed_reason
+    global _fight_via_kanda, _battle_failed_reason, _xj_task_completed
     _fight_via_kanda = False
     _battle_failed_reason = None
-    return claim_flow.follow_to_done(
-        win, first_items, title=TASK_TITLE, prefix="五倍",
-        extra_dialog_handler=_handle_follow_extras,
-        fallback_keywords=TASK_FALLBACK_TEXTS,
-        skip_texts={}, story_known_texts=WUBEI_STORY_KNOWN_TEXTS,
-        pre_click_handler=_handle_pre_click,
-        post_track_handler=_maybe_tab_bars_pass,
-        task_gone_polls=_hpg_gone_polls, battle_extras_tpl_gate=True,
-        battle_end_handler=_on_battle_end,
-        # 行走期跳过周期面板 OCR（黄袍怪多杀的战斗结束沿由 extras
-        # 状态机维护，行走期签名不变；5s 安全帧 + 站定强制刷新）
-        walk_track_skip=True)
+    _xj_task_completed = False
+    try:
+        return claim_flow.follow_to_done(
+            win, first_items, title=TASK_TITLE, prefix="五倍",
+            extra_dialog_handler=_handle_follow_extras,
+            fallback_keywords=TASK_FALLBACK_TEXTS,
+            skip_texts={}, story_known_texts=WUBEI_STORY_KNOWN_TEXTS,
+            pre_click_handler=_handle_pre_click,
+            post_track_handler=_maybe_tab_bars_pass,
+            task_gone_polls=_hpg_gone_polls, battle_extras_tpl_gate=True,
+            battle_end_handler=_on_battle_end,
+            # 行走期跳过周期面板 OCR（黄袍怪多杀的战斗结束沿由 extras
+            # 状态机维护，行走期签名不变；5s 安全帧 + 站定强制刷新）
+            walk_track_skip=True)
+    except _XianxingEngineDone as e:
+        log(f"[五倍] 显形镜：{e.info}", "SYS" if e.ok else "WARN")
+        if e.ok:
+            _xj_task_completed = True
+        return e.ok, e.info
 
 
 def _maybe_tab_bars_pass(win):
@@ -5172,10 +4867,12 @@ def run_loop(win, cycle_interval=1.0):
             #    标题条模板未命中且无遮挡面板时跳过区域 OCR（面板缺席
             #    场景实测 ~0.22s → ~0.12s；命中照常 OCR）——仅确认消失
             #    方向可用，领取校验类 has_task 不得开启
-            if manual_round:
+            if manual_round or _xj_task_completed:
                 # 手动寻路回合的任务状态已由任务栏读取确认（多杀在回合
                 # 内自行复核）——任务追踪可能是残留渲染（强制手动寻路
-                # 时任务一直在追踪），不再复查，直接进入返程判断
+                # 时任务一直在追踪），不再复查，直接进入返程判断；
+                # 显形镜统一引擎战斗结束即任务完成（自动寻路回合同语义，
+                # 用户 2026-11-24），防战斗结束瞬态面板残留误判仍追踪
                 still_tracked = False
             elif _hpg_task_seen:
                 recheck_deadline = time.time() + 4.0

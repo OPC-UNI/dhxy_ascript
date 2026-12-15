@@ -1366,11 +1366,18 @@ def test_follow_battle_end_no_reclick_while_walking(monkeypatch):
     assert len(clicks) == 1, f"移动中不应补点：{clicks}"
 
 
-def test_follow_battle_reclick_off_by_default(monkeypatch):
-    """默认关（其他任务零影响）：战斗结束站定且签名不变也不补点。"""
+def test_follow_battle_reclick_default_uses_unified_stall_watchdog(
+        monkeypatch):
+    """默认走统一站定看门狗（≥STALL_RECHECK_SECONDS），不再是永不补点。
+
+    battle_resume_reclick 仍是战后的快速通道（宽限 8s + 站定 3s）；
+    2026-12-15 统一后未开启它的任务由函数级看门狗兜底：战后站定
+    15s 且签名不变同样补点任务链接，不再空等到跟踪超时。
+    """
     win = _StaticWin()
     clock, clicks, _state = _patch_follow_reclick_env(
         monkeypatch, [True] * 4)
     ok, info = engine.follow_task(win, "五环", timeout=20, prefix="五环")
-    assert ok is False
-    assert len(clicks) == 1, f"默认不应补点：{clicks}"
+    assert ok is True, info
+    assert len(clicks) == 2, f"统一看门狗应补点一次：{clicks}"
+    assert clicks[1] >= engine.STALL_RECHECK_SECONDS - 1e-9

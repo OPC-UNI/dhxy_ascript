@@ -379,6 +379,31 @@ def ocr_task_block_zoom(img_np, fallback=None):
             for txt, rect, score in items]
 
 
+_ZOOM_CACHE_REF = None      # 上次 2x 重识别的帧对象（身份比较）
+_ZOOM_CACHE_ITEMS = []
+
+
+def ocr_task_block_zoom_cached(img_np):
+    """任务块 2x 重识别的同帧缓存（跨模块/跨回调共用一次 OCR）。
+
+    2026-12-15 统一：follow 引擎的正文不可读兜底与 wuhuan/sanbaihuan 的
+    任务级签名键兜底可能对同一帧先后调用；按帧对象身份缓存后只付一次
+    ~0.17s 的 2x OCR。follow 每轮询新建帧数组，不会误用旧结论（缓存
+    持有上一帧引用，地址复用也不会造成假命中）。异常按无结果处理。
+    """
+    global _ZOOM_CACHE_REF, _ZOOM_CACHE_ITEMS
+    if img_np is None:
+        return []
+    if img_np is _ZOOM_CACHE_REF:
+        return _ZOOM_CACHE_ITEMS
+    try:
+        _ZOOM_CACHE_ITEMS = ocr_task_block_zoom(img_np)
+    except Exception:
+        _ZOOM_CACHE_ITEMS = []
+    _ZOOM_CACHE_REF = img_np
+    return _ZOOM_CACHE_ITEMS
+
+
 class TrackGate:
     """追踪面板差分门（follow 轮询与各任务领取校验循环共用）。
 
@@ -916,6 +941,22 @@ def has_task(win, title, fallback_texts=(), fast_absent=False):
         region = TRACK_REGION
     items, _ = game_map.ocr_region(img, region)
     return has_task_in(items, img_np, title, fallback_texts)
+
+
+def has_task_frame(win, title, fallback_texts=()):
+    """截一帧并双区域 OCR 判定任务是否在追踪面板；返回 (在追踪, items, img_np)。
+
+    items/img_np 来自 ocr_follow（追踪内容区 + 对话框区域，与 follow 轮询
+    同源格式）：命中时可作为 follow_task 的 first_items 首轮复用，免去
+    follow 首轮重复截图 + 双区域 OCR。未截到帧返回 (False, None, None)。
+    面板缺席不做 fast_absent 早退——领取确认方向「False 触发重试」，保持
+    与 has_task 默认一致的保守判定（见 has_task 说明）。
+    """
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False, None, None
+    items, img_np = ocr_follow(img)
+    return has_task_in(items, img_np, title, fallback_texts), items, img_np
 
 
 def task_absent_in_frame(img, title, fallback_texts=()):

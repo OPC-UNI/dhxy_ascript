@@ -27,7 +27,7 @@ from .claim import (CLAIM_LOCATIONS, CLAIM_POINTS, CLAIM_SHANHE_ICON,
                     _dismiss_claim_dialog, _find_panel_anchor,
                     _open_claim_panel, _refresh_skip_reason, _task_in_tracker,
                     claim_panel_task, navigate_to_claim_by_map_label)
-from .common import TASK_MODE, TASK_TITLE, _seal_frame
+from .common import TASK_MODE, TASK_TITLE, _seal_frame, _seal_sig
 from .dialogs import DIALOG_OPTION_MAP, DIALOG_SKIP_TEXTS
 from .race import (_detect_race_with_retries, _load_cached_race,
                    _save_cached_race, detect_race)
@@ -114,6 +114,30 @@ def _handle_dialog_options(win, items, img_np):
     return dialogs._click_known_dialog_option(win, items, img_np)
 
 
+def _stall_veto_handler(win, items, img_np, img=None):
+    """统一站定看门狗豁免：名望子任务状态机自管寻路/等待的阶段。
+
+    follow 默认开启的寻路停滞看门狗在人物站定 15s 时补点追踪链接。
+    下列子状态机在等待到达/结果/引导期间 extras 处理器返回 False
+    （本帧不动作），人物站定属正常等待，且状态机自带重点链接/重试
+    逻辑；不豁免会让通用补点与状态机打架（重复点追踪链接、把人物
+    引离搜索点/引导路线）。其余名望任务（普通交还、蛟魔暗雷等）
+    照常启用看门狗（蛟魔 phase 0 跨图寻路断点正是需要补点的场景）。
+    """
+    sig = _seal_sig(items or [])
+    if wuzhuang.SEAL_TASK_KEYWORD in sig or wuzhuang._seal_phase == 1:
+        return True
+    if lingligao._pick_trigger(sig):
+        return True
+    if tiangong._tgqy_trigger(sig):
+        return True
+    if shadu._shadu_trigger(sig):
+        return True
+    if _mowang_minigame._trigger(sig):
+        return True
+    return False
+
+
 def _follow_task(win, timeout=FOLLOW_TIMEOUT):
     """跟踪「山河名望」任务直到完成（复用 workflows.follow 引擎）。
 
@@ -138,6 +162,7 @@ def _follow_task(win, timeout=FOLLOW_TIMEOUT):
     return follow_task(win, TASK_TITLE, prefix="名望", timeout=timeout,
                        extra_dialog_handler=_handle_dialog_options,
                        green_picker=_mingwang_green_picker,
+                       stall_veto_handler=_stall_veto_handler,
                        skip_texts=DIALOG_SKIP_TEXTS,
                        story_known_texts=DIALOG_OPTION_MAP)
 

@@ -76,7 +76,8 @@ ITEMS = {
     # ---- 普通背包 ----
     "mihoutao": ItemDef(
         "mihoutao", "猕猴桃", "item_mihoutao.png", BAG,
-        "用户 2026-11-26 提供（46x38）"),
+        "用户 2026-11-26 提供（46x38；2026-12-15 用户：可庭院打造）",
+        craftable=True),
     "yimengfu": ItemDef(
         "yimengfu", "忆梦符", "item_yimengfu.png", BAG,
         "300环给与-炼妖石（忆梦符：属性13 定值 / 9-12 区间 / 具名任务"
@@ -713,21 +714,40 @@ def find_by_category_range(category, low, high):
 # 自动打造开关时以 key 作为开关键、在 sanbaihuan._is_courtyard_craftable
 # 处叠加开关判定即可）。灵宝类装备都在聚灵台打造，未登记物品按
 # CRAFT_NAME_PREFIX 前缀兜底（无图标模板，只能直接打造、无法背包预检）。
+# 2026-12-15 用户规则：琼浆玉液、猕猴桃也可庭院打造。猕猴桃已登记图标
+# 模板（ITEMS.mihoutao craftable=True）；琼浆玉液暂无图标模板，单列
+# _CRAFT_EXTRA_ENTRIES（不入 ITEMS——ITEMS 会被给与/背包图标排除路径
+# 遍历并默认有模板）：背包预检按无模板跳过直接去打造（游戏侧「已经打造
+# 过需要的任务品了」兜底），给与时仍按未登记物品全格悬停读名兜底。
+# 后续补到琼浆玉液图标模板时移入 ITEMS 即可。
 CRAFT_NAME_PREFIX = "灵宝"
+_CRAFT_EXTRA_ENTRIES = (
+    ItemDef("qiongjiangyuye", "琼浆玉液", "", BAG,
+            "用户 2026-12-15：可庭院打造（暂无图标模板）",
+            craftable=True),
+)
 
 
 def craftable_items():
-    """枚举可在庭院聚灵台打造的已登记物品（ItemDef 列表，登记顺序）。"""
-    return [entry for entry in ITEMS.values() if entry.craftable]
+    """枚举可在庭院聚灵台打造的物品（ItemDef 列表，登记顺序）。
+
+    含无图标模板的具名可打造条目（_CRAFT_EXTRA_ENTRIES，icon 为空）：
+    调用方做图标检索前须判断 icon 是否登记（背包预检跳过）。
+    """
+    return ([entry for entry in ITEMS.values() if entry.craftable]
+            + list(_CRAFT_EXTRA_ENTRIES))
 
 
 def find_craftable(text):
-    """在文本中查找已登记的可打造物品（名称/别名），无则 None。
+    """在文本中查找可打造物品（名称/别名），无则 None。
 
     只匹配 craftable 条目，避免同名不同款的非可打造物品抢命中。
     「属性13的忆梦符」等带属性前缀的文案按子串匹配仍能命中「忆梦符」。
+    含无图标模板的具名可打造条目（_CRAFT_EXTRA_ENTRIES，如琼浆玉液）。
     """
-    return _match_entries([e for e in ITEMS.values() if e.craftable], text)
+    return _match_entries(
+        [e for e in ITEMS.values() if e.craftable]
+        + list(_CRAFT_EXTRA_ENTRIES), text)
 
 
 def is_craftable(name):

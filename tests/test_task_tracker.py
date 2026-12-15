@@ -969,3 +969,26 @@ def test_has_task_panel_present_uses_dynamic_region(monkeypatch):
     assert task_tracker.has_task(win, "除魔任务",
                                  fast_absent=True) is True
     assert ocr_calls == [(0, 227, 300, 557)]
+
+
+# ---- has_task_frame（领取确认帧复用，2026-12-15） ----
+
+def test_has_task_frame_returns_ocr_follow_frame(monkeypatch):
+    """命中时返回 ocr_follow 同源帧 (items, img_np) 供 follow 首轮复用；
+    截图失败返回 (False, None, None) 且不触发 OCR。"""
+    items = [_item("除魔任务[除魔任务]")]
+    img_np = object()
+    calls = []
+    monkeypatch.setattr(
+        task_tracker, "ocr_follow",
+        lambda img: (calls.append(img), (items, img_np))[1])
+    monkeypatch.setattr(task_tracker, "has_task_in",
+                        lambda it, np_, title, fallback=(): it is items)
+    img = Image.new("RGB", (100, 100))
+    assert task_tracker.has_task_frame(_PanelWin(img), "除魔任务") == \
+        (True, items, img_np)
+    assert calls == [img]
+    calls.clear()
+    assert task_tracker.has_task_frame(_PanelWin(None), "除魔任务") == \
+        (False, None, None)
+    assert calls == []

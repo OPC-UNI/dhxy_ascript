@@ -219,13 +219,17 @@ def test_craftable_items_enumerated():
     """庭院可打造物品枚举：与 craftable 标记一致，供后续按物品开关控制。
 
     用户 2026-11-28：给与环接到可打造物品先查背包、缺物才打造；可打造
-    物品必须有稳定的 key（后续自动打造开关按 key 存取）。
+    物品必须有稳定的 key（后续自动打造开关按 key 存取）。2026-12-15
+    用户规则：猕猴桃、琼浆玉液也可庭院打造（琼浆玉液暂无图标模板，
+    不入 ITEMS，单列无图标可打造条目）。
     """
     keys = [e.key for e in items.craftable_items()]
-    assert keys == ["yimengfu", "lingbaotianweiyin", "lingbaozhutianyin",
-                    "pixiezhu", "lieyansha", "canghaizhu", "lantianyu",
-                    "lingxijiao", "xiaohanding", "yunluozhang", "wudipao"]
-    assert all(e.icon for e in items.craftable_items())
+    assert keys == ["mihoutao", "yimengfu", "lingbaotianweiyin",
+                    "lingbaozhutianyin", "pixiezhu", "lieyansha",
+                    "canghaizhu", "lantianyu", "lingxijiao", "xiaohanding",
+                    "yunluozhang", "wudipao", "qiongjiangyuye"]
+    assert all(e.icon for e in items.craftable_items()
+               if e.key != "qiongjiangyuye")
     # 名称/别名命中可打造条目；非可打造物品与灵宝前缀分别处理
     assert items.find_craftable("找到一个灵宝天威印").key == "lingbaotianweiyin"
     assert items.find_craftable("属性13的忆梦符").key == "yimengfu"
@@ -233,11 +237,18 @@ def test_craftable_items_enumerated():
     assert items.find_craftable("属性13的云罗帐").key == "yunluozhang"
     assert items.find_craftable("属性13的武帝袍").key == "wudipao"
     assert items.find_craftable("属性13的辟邪珠").key == "pixiezhu"
+    # 2026-12-15 用户：猕猴桃、琼浆玉液可庭院打造
+    assert items.find_craftable("找到一个猕猴桃").key == "mihoutao"
+    qt = items.find_craftable("找到一个琼浆玉液(6点雅誉)")
+    assert qt.key == "qiongjiangyuye" and qt.name == "琼浆玉液"
+    assert qt.icon == "" and "qiongjiangyuye" not in items.ITEMS
     assert items.find_craftable("天外飞石") is None
     assert items.is_craftable("灵宝天威印")
     assert items.is_craftable("灵宝某某印")        # 未登记灵宝物品按前缀兜底
     assert items.is_craftable("属性13的云罗帐")
     assert items.is_craftable("属性13的沧海珠")
+    assert items.is_craftable("猕猴桃")
+    assert items.is_craftable("琼浆玉液")
     assert not items.is_craftable("炼妖石")        # 类别名不是具体物品
     assert not items.is_craftable("天外飞石")
 

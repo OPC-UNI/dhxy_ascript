@@ -362,7 +362,8 @@ def follow_to_done(win, first_items=None, *, title, prefix,
                    pre_click_handler=_UNSET, post_track_handler=_UNSET,
                    task_gone_polls=_UNSET, battle_extras_tpl_gate=True,
                    recovery=None, recovery_window=30.0,
-                   battle_end_handler=_UNSET, walk_track_skip=False):
+                   battle_end_handler=_UNSET, walk_track_skip=False,
+                   stall_veto_handler=_UNSET):
     """寻路 + 对话开打 + 战斗：跟踪任务直到本轮完成。
 
     可选 recovery(win) -> (ok, info)：仅在首次跟踪（first_items 非空）、
@@ -374,6 +375,8 @@ def follow_to_done(win, first_items=None, *, title, prefix,
     （修罗/五倍开启；战斗帧本就不 OCR，任务文案只在战斗结束/到达时
     变化，5s 安全帧 + 站定强制刷新兜底）。默认关，种族比武等调用方
     零影响。
+    stall_veto_handler：透传 follow_task 的统一站定看门狗豁免回调
+    （任务状态机正常等待阶段不补点追踪链接；默认不传）。
     """
     def _kwargs(include_first):
         kwargs = dict(prefix=prefix,
@@ -395,6 +398,8 @@ def follow_to_done(win, first_items=None, *, title, prefix,
             kwargs["task_gone_polls"] = task_gone_polls
         if battle_end_handler is not _UNSET:
             kwargs["battle_end_handler"] = battle_end_handler
+        if stall_veto_handler is not _UNSET:
+            kwargs["stall_veto_handler"] = stall_veto_handler
         return kwargs
 
     t0 = time.time()

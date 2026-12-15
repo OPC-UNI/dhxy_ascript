@@ -182,6 +182,20 @@ def test_bag_has_item_searches_registered_craftable(monkeypatch):
     assert calls == ["open", "close", "open", "close"]
 
 
+def test_bag_has_item_skips_iconless_craftable(monkeypatch):
+    """无图标模板的可打造条目（琼浆玉液）：背包预检跳过、不去开包。
+
+    2026-12-15 用户规则：琼浆玉液可庭院打造但暂无图标模板。预检返回
+    None 让调用方按需要打造继续（游戏侧已打造过提示兜底）。
+    """
+    opened = []
+    monkeypatch.setattr(cc.bag, "open_bag",
+                        lambda win: opened.append(1) or (True, "ok"))
+    found, info = cc.bag_has_item(_Win(), "琼浆玉液")
+    assert found is None and "未登记可打造图标模板" in info
+    assert opened == []
+
+
 def test_bag_has_item_multientry_verify_uses_bag_tooltip_band(monkeypatch):
     """同名多图标悬停复核必须用背包提示框参数（2026-12-10 实机）。
 

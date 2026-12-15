@@ -127,6 +127,40 @@ def test_progress_key_zoom_fallback_recovers_keyword(monkeypatch):
     assert wuhuan._wuhuan_progress_key(_DEGRADED, img) == "替身"
 
 
+def test_progress_key_ignores_neighbor_row_bright_bleed():
+    """邻行 OCR 框重叠的亮绿串色不得把暗绿「替身」行算进进度键。
+
+    2026-12-15 五环盗号贼环节实机：链接行亮绿框底 271 与下一行
+    「24载的替身[1/5]」框顶 262 重叠 9px，旧 bright_green_ratio>0
+    把邻行亮绿算进暗绿条目 → 键在「盗号贼」↔「替身|盗号贼」翻转，
+    每次翻转都被当任务推进点击旧链接重进战斗（连败 25 分钟）。
+    """
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[249:271, 20:175:4] = (0, 255, 0)    # 亮绿链接行「去找龙宫盗号贼」
+    # 替身行自身文字是暗绿（G≈130，< 亮绿阈值 150），只有顶部与链接行
+    # 重叠处沾到亮绿像素
+    img[272:288, 24:130:4] = (0, 130, 0)
+    items = _make([
+        ("五环[五环]", 14, 233, 100, 253),
+        ("去找龙宫盗号贼", 20, 249, 175, 271),
+        ("24载的替身[1/5]", 19, 262, 139, 293),
+    ])
+    assert wuhuan._wuhuan_progress_key_items(items, img) == "盗号贼"
+
+
+def test_progress_key_real_bright_rows_both_counted():
+    """两行都真亮绿（如过渡帧）时仍按集合输出（修复不误删真实双键）。"""
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    img[249:271, 20:175:4] = (0, 255, 0)    # 链接行亮绿
+    img[275:290, 24:130:4] = (0, 255, 0)    # 替身行中间文字带亮绿
+    items = _make([
+        ("五环[五环]", 14, 233, 100, 253),
+        ("去找龙宫盗号贼", 20, 249, 175, 271),
+        ("24载的替身[1/5]", 19, 262, 139, 293),
+    ])
+    assert wuhuan._wuhuan_progress_key_items(items, img) == "替身|盗号贼"
+
+
 def test_zoom_items_cached_per_frame(monkeypatch):
     """同一帧对象的 2x 重识别只执行一次（签名+进度键共用，省 OCR）。"""
     calls = []
@@ -756,10 +790,74 @@ def test_follow_wuhuan_uses_shared_confirm(monkeypatch):
     # 战斗结束补点恢复开启（用户 2026-11-14：战败/遭遇战打断寻路后
     # 签名不变，也须补点任务链接重新寻路重新进入战斗）
     assert seen["battle_resume_reclick"] is True
-    # 寻路停滞看门狗全轮次启用（2026-11-19 点击落到任务变化浮字上、
+    # 连续两次战斗失败 → 洛阳城巫医（用户 2026-12-15 规则）
+    assert seen["battle_fail_handler"] is wuhuan._handle_combat_fail
+    # 寻路停滞看门狗全轮次启用（2026-11-19 点击落到任务变化浮点字上、
     # 人物原地 93s 不动的实测教训）
     assert seen["stall_recheck"] is True
     assert seen["stall_recheck_target"] is None
+
+
+def test_combat_fail_wuyi_navigates_and_clicks_npc(monkeypatch):
+    """连续战败处理：坐标寻路到洛阳城 (325,104)、点击巫医 NPC、
+    等战斗线程点「全部医治和修复」（用户 2026-12-15 规则）。"""
+    from src.device import battle as battle_mod
+    from src.device import map_nav
+
+    class _Clock:
+        t = 1000.0
+
+        def time(self):
+            return self.t
+
+        def sleep(self, s):
+            self.t += s
+
+    clock = _Clock()
+    monkeypatch.setattr(wuhuan, "time", clock)
+    monkeypatch.setattr(wuhuan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(wuhuan, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(wuhuan, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(wuhuan.game_map, "read_map_position",
+                        lambda w, img=None: ("长安", 1, 1))
+    monkeypatch.setattr(wuhuan, "_wuyi_wait_arrive", lambda w: True)
+    monkeypatch.setattr(wuhuan.game_map, "close_maps",
+                        lambda w, quiet=False: None)
+    monkeypatch.setattr(wuhuan, "_find_wuyi_npc",
+                        lambda w: ((600, 300), "名牌模板 测试"))
+    nav = []
+    monkeypatch.setattr(
+        map_nav, "start_navigation",
+        lambda w, name, x, y, log_fn=None, trusted=False:
+        nav.append((name, x, y, trusted)) or (True, "ok", (1, 1)))
+    clicks = []
+
+    def _click(w, x, y, **k):
+        clicks.append((x, y))
+        battle_mod.last_wuyi_option_at = clock.t
+
+    monkeypatch.setattr(wuhuan, "human_click", _click)
+    monkeypatch.setattr(wuhuan, "move_away", lambda w: None)
+    monkeypatch.setattr(battle_mod, "last_wuyi_option_at", 0.0)
+    monkeypatch.setattr(battle_mod, "wuyi_expected_at", 0.0)
+    ok, info = wuhuan._wuyi_heal(object())
+    assert ok is True, info
+    assert nav == [("洛阳城", 325, 104, True)]
+    assert clicks == [(600, 300)]
+    assert battle_mod.wuyi_expected_at == clock.t - 1.0  # 点击 NPC 后通知战斗线程
+
+
+def test_combat_fail_handler_failure_does_not_raise(monkeypatch):
+    """巫医链路失败（找不到 NPC）只返回失败并记日志，不打断五环跟踪。"""
+    logs = []
+    monkeypatch.setattr(wuhuan, "log",
+                        lambda msg, level="INFO": logs.append((msg, level)))
+    monkeypatch.setattr(wuhuan, "_wuyi_heal",
+                        lambda w: (False, "到达后 3s 内未识别到巫医 NPC"))
+    ok = wuhuan._handle_combat_fail(object())
+    assert ok is False
+    assert any("未识别到巫医" in m for m, _lv in logs)
+    assert any(lv == "WARN" for _m, lv in logs)
 
 
 def test_enter_cloth_shop_coord_nav(monkeypatch):

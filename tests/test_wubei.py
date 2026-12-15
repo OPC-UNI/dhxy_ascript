@@ -240,41 +240,6 @@ def test_huangpaoguai_seen_then_gone_times_out_with_warn(monkeypatch):
 
 # ---- 显形镜：配额耗尽后「进度流程进行中」冻结替换计时（2026-11-10） ----
 
-def test_xj_quota_frozen_while_dialog_progress(monkeypatch):
-    """白龙马对话框已出现/按钮流程进行中时，配额分支不得重新告警并
-    重启 6s 替换计时。
-
-    回归 2026-11-10 22:19：对话框出现后处理器复位了告警/计时，但
-    跟踪处理器 phase 0 只认 use_count，下一轮询立即重抛「A、B 均未
-    触发」并重新武装 6s 计时——按钮/开打流程超过 6s 会在任务推进中
-    误替换。
-    """
-    logs = []
-    monkeypatch.setattr(wubei, "battle_watch_in_battle", lambda: False)
-    monkeypatch.setattr(wubei, "_xj_pos", lambda win, items: ("宝象国", 90, 85))
-    monkeypatch.setattr(wubei, "log",
-                        lambda msg, level="INFO": logs.append(msg))
-    # 状态机：已到达、用镜 2 次、白龙马对话框刚关闭（找任务按钮窗口内）
-    monkeypatch.setattr(wubei, "_xj_phase", 0)
-    monkeypatch.setattr(wubei, "_xj_stable", 3)
-    monkeypatch.setattr(wubei, "_xj_anchor", ("宝象国", 90, 85))
-    monkeypatch.setattr(wubei, "_xj_last_pos", ("宝象国", 90, 85))
-    monkeypatch.setattr(wubei, "_xj_use_count", 2)
-    monkeypatch.setattr(wubei, "_xj_need_move", False)
-    monkeypatch.setattr(wubei, "_xj_move_stuck", 0)
-    monkeypatch.setattr(wubei, "_xj_warned", False)
-    monkeypatch.setattr(wubei, "_xj_quota_exhausted_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_dismissed_at", 1000.0)  # >0：按钮流程进行中
-    monkeypatch.setattr(wubei, "_xj_btn_clicked_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_missing", 0)
-    items = [("前往火云戈壁处使用显形镜查探", (40, 260, 200, 280), 0.99)]
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    assert wubei._handle_xianxingjing_track(object(), items, img) is False
-    assert wubei._xj_warned is False
-    assert wubei._xj_quota_exhausted_at == 0.0
-    assert not any("A、B 两处" in m for m in logs)
-
-
 def test_xj_dialog_present_short_keyword():
     """长句 OCR 截断时短关键词兜底命中白龙马对话框（2026-11-10 两轮漏判）。"""
     truncated = [("一阵光芒闪过，白龙马出现", (400, 300, 900, 340), 0.9)]
@@ -292,20 +257,17 @@ def test_xj_quota_full_skips_walk_back(monkeypatch):
     monkeypatch.setattr(wubei, "_xj_pos", lambda win, items: ("平顶山", 212, 131))
     monkeypatch.setattr(wubei, "log",
                         lambda msg, level="INFO": logs.append(msg))
+    monkeypatch.setattr(wubei, "dialog_frame_score", lambda img: 0.0)
     monkeypatch.setattr(wubei, "_click_xianxingjing_walk",
                         lambda win, items, img_np, side="b":
                         walks.append(side) or True)
     monkeypatch.setattr(wubei, "_xj_phase", 1)
     monkeypatch.setattr(wubei, "_xj_use_count", 2)
-    monkeypatch.setattr(wubei, "_xj_grace_start",
-                        wubei.time.time() - wubei.XIANXINGJING_GRACE - 0.1)
     monkeypatch.setattr(wubei, "_xj_walk_side", "b")
     monkeypatch.setattr(wubei, "_xj_warned", False)
     monkeypatch.setattr(wubei, "_xj_quota_exhausted_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_dismissed_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_btn_clicked_at", 0.0)
     monkeypatch.setattr(wubei, "_xj_missing", 0)
-    monkeypatch.setattr(wubei, "_xj_diag_at", wubei.time.time())
+    monkeypatch.setattr(wubei, "_xj_wrong_dialog_clicked_at", 0.0)
     items = [("前往平顶山处使用显形镜查探", (40, 260, 200, 280), 0.99)]
     img = np.zeros((831, 1378, 3), dtype=np.uint8)
     assert wubei._handle_xianxingjing_track(object(), items, img) is False
@@ -396,6 +358,151 @@ def test_xj_map_gate_vetoes_use_and_reclicks_link(monkeypatch):
     assert wubei._xj_need_move is True  # 重点链接后须先见移动才允许用镜
 
 
+def _patch_xj_follow_arrival_env(monkeypatch, engine_result):
+    """装配显形镜自动寻路到达→统一引擎调用环境。
+
+    engine_result = (ok, info, hit, confirmed_fight_flags=(confirmed, fight))。
+    返回 (used, calls)：用镜点击记录、统一引擎调用 kwargs 记录。
+    """
+    monkeypatch.setattr(wubei, "battle_watch_in_battle", lambda: False)
+    monkeypatch.setattr(wubei, "_xj_pos", lambda win, items: ("平顶山", 187, 27))
+    monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
+    used, calls = [], []
+
+    def fake_use(win, items, img_np):
+        used.append(1)
+        return True
+
+    def fake_engine(win, **kwargs):
+        calls.append(kwargs)
+        ok, info, hit, confirmed, fight = engine_result
+        wubei._manual_xj_spot_confirmed = confirmed
+        wubei._fight_via_kanda = fight
+        return ok, info, hit
+
+    monkeypatch.setattr(wubei, "_click_xianxingjing_use", fake_use)
+    monkeypatch.setattr(wubei, "_xj_spot_fight", fake_engine)
+    monkeypatch.setattr(wubei, "_xj_phase", 0)
+    monkeypatch.setattr(wubei, "_xj_stable", wubei.XIANXINGJING_ARRIVE_POLLS - 1)
+    monkeypatch.setattr(wubei, "_xj_anchor", ("平顶山", 187, 27))
+    monkeypatch.setattr(wubei, "_xj_last_pos", ("平顶山", 187, 27))
+    monkeypatch.setattr(wubei, "_xj_use_count", 0)
+    monkeypatch.setattr(wubei, "_xj_need_move", False)
+    monkeypatch.setattr(wubei, "_xj_move_stuck", 0)
+    monkeypatch.setattr(wubei, "_xj_walk_side", None)
+    monkeypatch.setattr(wubei, "_xj_missing", 0)
+    monkeypatch.setattr(wubei, "_xj_veto_click_at", 0.0)
+    monkeypatch.setattr(wubei, "_xj_flip_count", 0)
+    monkeypatch.setattr(wubei, "_xj_quota_exhausted_at", 0.0)
+    monkeypatch.setattr(wubei, "_xj_warned", False)
+    monkeypatch.setattr(wubei, "_xj_wrong_dialog_clicked_at", 0.0)
+    monkeypatch.setattr(wubei, "_manual_xj_spot_confirmed", False)
+    monkeypatch.setattr(wubei, "_fight_via_kanda", False)
+    return used, calls
+
+
+_XJ_ARRIVAL_ITEMS = [("前往平顶山、平顶山处使用", (40, 260, 200, 280), 0.99),
+                     ("显形镜查探。", (40, 276, 140, 292), 0.99)]
+
+
+def test_xj_follow_arrival_calls_unified_engine(monkeypatch):
+    """自动寻路到达 A/B 用镜后，同步调用与手动寻路共用的统一引擎
+    （_xj_spot_fight：先找模板→走开重扫→Alt+A→OCR 白龙马→开打），
+    参数与手动腿一致（白龙马文案判定 + 目标名「白龙马」+ 落点坐标）。"""
+    used, calls = _patch_xj_follow_arrival_env(
+        monkeypatch, (True, "战斗已结束（手动寻路回合）", (500, 300),
+                      True, True))
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    with pytest.raises(wubei._XianxingEngineDone) as ei:
+        wubei._handle_xianxingjing_track(object(), _XJ_ARRIVAL_ITEMS, img)
+    assert ei.value.ok is True and "战斗已结束" in ei.value.info
+    assert used == [1] and wubei._xj_use_count == 1
+    kw = calls[0]
+    assert kw["log_tag"] == "[五倍]"
+    assert kw["expect_bailongma"] is True
+    assert kw["target_names"] == ("白龙马",)
+    assert kw["target_map"] == "平顶山"
+    assert kw["target_coord"] == (187, 27)
+    assert kw["wait"] == (wubei.MANUAL_TEMPLATE_WAIT
+                          + wubei.MANUAL_XJ_USE_WAIT)
+
+
+def test_xj_follow_confirmed_failure_replaces_task(monkeypatch):
+    """本处已确认白龙马目标但统一引擎未完成（模板/名字/开打失败）：
+    与手动同语义不再换另一处用镜，直接替换任务。"""
+    _patch_xj_follow_arrival_env(
+        monkeypatch, (False, "到达后未出现白龙马任务模板/开打对话", None,
+                      True, False))
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    with pytest.raises(wubei.ReplaceTaskError) as ei:
+        wubei._handle_xianxingjing_track(object(), _XJ_ARRIVAL_ITEMS, img)
+    assert "已确认白龙马目标" in str(ei.value)
+    assert wubei._xj_need_replace is True
+
+
+def test_xj_follow_unconfirmed_failure_walks_other_side(monkeypatch):
+    """统一引擎判定本处无怪（非白龙马/未触发对话框）未确认目标：
+    等对话框关闭动画后点追踪寻路链接去另一侧（A 失败 → B）。"""
+    _patch_xj_follow_arrival_env(
+        monkeypatch, (False, "用镜后对话框未命中白龙马文案（本处无怪）",
+                      None, False, False))
+    score = [0.99]
+    walks = []
+    monkeypatch.setattr(wubei, "dialog_frame_score",
+                        lambda img: score[0])
+    monkeypatch.setattr(wubei, "_click_xianxingjing_walk",
+                        lambda win, items, img_np, side="b":
+                        walks.append(side) or True)
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert wubei._handle_xianxingjing_track(
+        object(), _XJ_ARRIVAL_ITEMS, img) is True
+    assert wubei._xj_phase == 1
+    assert walks == []
+    # 对话框仍在关闭动画期：不点链接
+    assert wubei._handle_xianxingjing_track(
+        object(), _XJ_ARRIVAL_ITEMS, img) is False
+    assert walks == []
+    # 对话框消失：立即点另一侧链接（B）
+    score[0] = 0.0
+    assert wubei._handle_xianxingjing_track(
+        object(), _XJ_ARRIVAL_ITEMS, img) is True
+    assert walks == ["b"]
+    assert wubei._xj_phase == 0
+    assert wubei._xj_walk_side == "b"
+    assert wubei._xj_need_move is True
+
+
+def test_xj_follow_engine_battle_failure_marks_battle_failed(monkeypatch):
+    """统一引擎内转过战斗但失败（战败落轮回司）：标记战斗失败并结束
+    follow 回合，交主循环走战斗失败恢复。"""
+    _patch_xj_follow_arrival_env(
+        monkeypatch, (False, "战斗后落在轮回司（轮回司[10,10]），判定失败",
+                      None, False, True))
+    img = np.zeros((831, 1378, 3), dtype=np.uint8)
+    with pytest.raises(wubei._XianxingEngineDone) as ei:
+        wubei._handle_xianxingjing_track(object(), _XJ_ARRIVAL_ITEMS, img)
+    assert ei.value.ok is False
+    assert wubei._battle_failed_reason == "dead"
+
+
+def test_follow_to_done_catches_xianxing_engine_done(monkeypatch):
+    """统一引擎的终局信号由 _follow_to_done 捕获转成回合返回值
+    （阻塞执行期间 follow deadline 未顺延，不能走超时路径）；成功时
+    置任务完成标记供返程前跳过追踪面板复查（同手动寻路回合）。"""
+    results = iter([wubei._XianxingEngineDone(True, "战斗已结束"),
+                    wubei._XianxingEngineDone(False, "战败")])
+
+    def fake_follow(*a, **k):
+        raise next(results)
+
+    monkeypatch.setattr(wubei.claim_flow, "follow_to_done", fake_follow)
+    monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
+    assert wubei._follow_to_done(_FakeWin()) == (True, "战斗已结束")
+    assert wubei._xj_task_completed is True
+    assert wubei._follow_to_done(_FakeWin()) == (False, "战败")
+    assert wubei._xj_task_completed is False
+
+
 def test_xj_keyword_miss_reset_keeps_quota(monkeypatch):
     """follow 轮次重启时关键词瞬时消失：安全复位保留 A/B 配额与侧别，
     不再退回「第 1/2 处」重复用 A 侧（2026-11-11 13:21:26）。"""
@@ -416,127 +523,6 @@ def test_xj_keyword_miss_reset_keeps_quota(monkeypatch):
     assert wubei._xj_quota_exhausted_at == 123.0
     assert wubei._xj_phase == 0             # 瞬时状态照常复位
     assert wubei._xj_missing == 0
-
-
-def _patch_xj_wrong_dialog_env(monkeypatch, dialog_score, clicks, walks,
-                               green_row=False, last_click_ago=100.0):
-    """相1 错误对话框环境：追踪面板带「镜」行 + 对话区剧情页。"""
-    monkeypatch.setattr(wubei, "battle_watch_in_battle", lambda: False)
-    monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
-    monkeypatch.setattr(wubei, "_xj_pos", lambda win, items: ("火云洞", 31, 18))
-    monkeypatch.setattr(wubei, "dialog_frame_score",
-                        lambda img: dialog_score[0])
-    monkeypatch.setattr(wubei, "green_option_row_present",
-                        lambda img, region_items: green_row)
-    monkeypatch.setattr(wubei, "_click_screen_center",
-                        lambda win, times=1, prefix="":
-                        clicks.append((times, prefix)))
-    monkeypatch.setattr(wubei, "dc_last_center_click_at",
-                        lambda: wubei.time.time() - last_click_ago)
-    monkeypatch.setattr(wubei, "_click_xianxingjing_walk",
-                        lambda win, items, img_np, side="b":
-                        walks.append(side) or True)
-    monkeypatch.setattr(wubei, "_xj_phase", 1)
-    monkeypatch.setattr(wubei, "_xj_use_count", 1)
-    monkeypatch.setattr(wubei, "_xj_grace_start", wubei.time.time())
-    monkeypatch.setattr(wubei, "_xj_walk_side", None)
-    monkeypatch.setattr(wubei, "_xj_dismissed_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_btn_clicked_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_missing", 0)
-    monkeypatch.setattr(wubei, "_xj_warned", False)
-    monkeypatch.setattr(wubei, "_xj_quota_exhausted_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_diag_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_wrong_dialog_polls", 0)
-    monkeypatch.setattr(wubei, "_xj_spot_failed", False)
-    monkeypatch.setattr(wubei, "_xj_wrong_dialog_clicked_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_spot_pos", ("火云洞", 31, 18))
-    monkeypatch.setattr(wubei, "_xj_wrong_dialog_pos", None)
-
-
-_XJ_TRACK_ITEMS = [("宝象迷情降魔任务", (10, 240, 180, 258), 0.99),
-                   ("前往火云洞、火云洞处使用", (40, 260, 200, 280), 0.99),
-                   ("显形镜查探。", (40, 276, 140, 292), 0.99)]
-_XJ_LORE_DIALOG = [("十三年前，八月十五，宝象国三公主百花羞玩月中间，遭妖风所摄",
-                    (410, 300, 960, 340), 0.99)]
-
-
-def test_xj_wrong_dialog_dismissed_then_leave_immediately(monkeypatch):
-    """用镜后非白龙马标准对话框 = 本处剧情幌子点（2026-11-28 用户实机）：
-    连续 2 帧确认后点屏关闭，对话框消失即转另一侧，不等宽限到期
-    （旧路径交给剧情兜底，动态背景让站定判定持续「寻路中」白等数秒）。"""
-    clicks, walks = [], []
-    score = [0.99]
-    _patch_xj_wrong_dialog_env(monkeypatch, score, clicks, walks)
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    # 第 1 帧：确认中，不点（防单帧 OCR 截断把真白龙马页误判成剧情页）
-    assert wubei._handle_xianxingjing_track(
-        object(), _XJ_TRACK_ITEMS + _XJ_LORE_DIALOG, img) is True
-    assert clicks == []
-    # 第 2 帧：确认命中 → 点屏关闭一次，判本处失败
-    assert wubei._handle_xianxingjing_track(
-        object(), _XJ_TRACK_ITEMS + _XJ_LORE_DIALOG, img) is True
-    assert clicks == [(1, "五倍")]
-    assert wubei._xj_spot_failed is True
-    # 对话框消失（宽限远未到期）：立即点另一侧链接（A 处失败 → B）
-    score[0] = 0.0
-    assert wubei._handle_xianxingjing_track(
-        object(), _XJ_TRACK_ITEMS, img) is True
-    assert walks == ["b"]
-    assert wubei._xj_phase == 0
-    assert wubei._xj_walk_side == "b"
-
-
-def test_xj_wrong_dialog_with_green_options_not_dismissed(monkeypatch):
-    """带绿字选项的对话不得当剧情页点屏关闭（选项会丢）；仍走宽限路径。"""
-    clicks, walks = [], []
-    _patch_xj_wrong_dialog_env(monkeypatch, [0.99], clicks, walks,
-                               green_row=True)
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    items = _XJ_TRACK_ITEMS + _XJ_LORE_DIALOG
-    assert wubei._handle_xianxingjing_track(object(), items, img) is False
-    assert wubei._handle_xianxingjing_track(object(), items, img) is False
-    assert clicks == []
-    assert wubei._xj_spot_failed is False
-    assert walks == []
-
-
-def test_xj_wrong_dialog_click_guard_then_retry(monkeypatch):
-    """关闭点击受共享防连点冷却约束：刚点过屏的帧不补点，冷却后再点。"""
-    clicks, walks = [], []
-    _patch_xj_wrong_dialog_env(monkeypatch, [0.99], clicks, walks,
-                               last_click_ago=0.3)
-    items = _XJ_TRACK_ITEMS + _XJ_LORE_DIALOG
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    for _ in range(3):
-        assert wubei._handle_xianxingjing_track(object(), items, img) is True
-    assert clicks == []          # 冷却中：不补点
-    assert wubei._xj_spot_failed is False
-    # 冷却结束：补点一次
-    monkeypatch.setattr(wubei, "dc_last_center_click_at", lambda: 0.0)
-    assert wubei._handle_xianxingjing_track(object(), items, img) is True
-    assert clicks == [(1, "五倍")]
-    assert wubei._xj_spot_failed is True
-
-
-def test_xj_wrong_dialog_moving_no_screen_click(monkeypatch):
-    """人物仍在移动时不得点屏关闭（规则 13：行走中点屏会取消寻路）：
-    坐标连续变化不点，稳定后才点。"""
-    clicks, walks = [], []
-    positions = iter([("火云洞", 31, 24), ("火云洞", 31, 28),
-                      ("火云洞", 31, 28)])
-    _patch_xj_wrong_dialog_env(monkeypatch, [0.99], clicks, walks)
-    monkeypatch.setattr(wubei, "_xj_pos",
-                        lambda win, items: next(positions))
-    items = _XJ_TRACK_ITEMS + _XJ_LORE_DIALOG
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    for _ in range(2):
-        assert wubei._handle_xianxingjing_track(object(), items, img) is True
-    assert clicks == []          # 坐标在变：按移动处理，不点屏
-    assert wubei._xj_spot_failed is False
-    # 坐标两帧一致：确认站定后点屏关闭
-    assert wubei._handle_xianxingjing_track(object(), items, img) is True
-    assert clicks == [(1, "五倍")]
-    assert wubei._xj_spot_failed is True
 
 
 def test_xj_flip_retry_capped(monkeypatch):
@@ -588,169 +574,6 @@ def test_xj_walk_click_never_clicks_use_line(monkeypatch):
     assert clicks == [(120, 266)]  # 点的是前往行中心，不是用镜行
 
 
-# ---- 显形镜任务按钮：模板未现但对话框仍在场 → 继续点屏推进（2026-11-11） ----
-
-def _patch_xj_btn_env(monkeypatch, score, pts):
-    """装配 _handle_xianxingjing 找模板窗口环境。"""
-    clicks, logs = [], []
-    monkeypatch.setattr(wubei, "battle_watch_in_battle", lambda: False)
-    monkeypatch.setattr(wubei, "_xj_dialog_present", lambda items: False)
-    monkeypatch.setattr(wubei, "_xj_fight_dialog_open", lambda items: False)
-    monkeypatch.setattr(wubei, "_xj_frame",
-                        lambda win, items: (None, np.zeros((10, 10, 3),
-                                                           dtype=np.uint8)))
-    monkeypatch.setattr(wubei.game_map, "best_match_np",
-                        lambda bgr, icon: (score, (0, 0)))
-    monkeypatch.setattr(wubei.game_map, "match_frame_all",
-                        lambda bgr, icon, threshold=0.8: pts)
-    monkeypatch.setattr(wubei, "dialog_frame_score", lambda img_np: 0.99)
-    monkeypatch.setattr(wubei, "_click_screen_center",
-                        lambda win, times=1, prefix="": clicks.append("center"))
-    monkeypatch.setattr(wubei, "human_click",
-                        lambda win, x, y, **k: clicks.append((x, y)))
-    monkeypatch.setattr(wubei, "move_away", lambda win: None)
-    monkeypatch.setattr(wubei, "log",
-                        lambda msg, level="INFO": logs.append(msg))
-    monkeypatch.setattr(wubei, "_xj_btn_clicked_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_btn_missing", 0)
-    monkeypatch.setattr(wubei, "_xj_dismissed_at", wubei.time.time() - 1.0)
-    monkeypatch.setattr(wubei, "_xj_dialog_clicked_at",
-                        wubei.time.time() - wubei.XIANXINGJING_RESIDUAL_CLICK
-                        - 0.1)
-    monkeypatch.setattr(wubei, "_xj_tpl_best", (0.0, (0, 0)))
-    return clicks, logs
-
-
-def test_xj_template_missing_dialog_present_reclicks(monkeypatch):
-    """模板未现但标准对话框仍在场：继续点屏推进（白龙马文本页两次点屏
-    有一次被开场动画吞掉时，按钮被剩余文字遮挡，2026-11-11 14:11 实测）。"""
-    clicks, logs = _patch_xj_btn_env(monkeypatch, score=0.62, pts=[])
-    items = [("前往火云洞、火云洞处使用", (40, 258, 200, 274), 0.99),
-             ("显形镜查探。", (40, 276, 140, 292), 0.99)]
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    # 返回 True（本帧已处理）：同帧剧情兜底不再点一次，防双点打到世界
-    assert wubei._handle_xianxingjing(object(), items, img) is True
-    assert clicks == ["center"]
-    assert any("继续点屏幕中间推进" in m for m in logs)
-    assert wubei._xj_tpl_best[0] == 0.62  # 失败诊断用最高分
-
-
-def _patch_xj_dialog_env(monkeypatch, last_center_click_ago, tpl_pts=None):
-    clicks, logs = [], []
-    monkeypatch.setattr(wubei, "battle_watch_in_battle", lambda: False)
-    monkeypatch.setattr(wubei, "_xj_dialog_present", lambda items: True)
-    monkeypatch.setattr(wubei, "_xj_fight_dialog_open", lambda items: False)
-    monkeypatch.setattr(wubei, "_xj_frame",
-                        lambda win, items: (None, np.zeros((10, 10, 3),
-                                                           dtype=np.uint8)))
-    monkeypatch.setattr(wubei.game_map, "match_frame_all",
-                        lambda *a, **k: list(tpl_pts or []))
-    monkeypatch.setattr(wubei, "_click_screen_center",
-                        lambda win, times=1, prefix="": clicks.append("center"))
-    monkeypatch.setattr(wubei, "human_click",
-                        lambda win, x, y, **k: clicks.append((x, y)))
-    monkeypatch.setattr(wubei, "move_away", lambda win: None)
-    monkeypatch.setattr(wubei, "log",
-                        lambda msg, level="INFO": logs.append(msg))
-    monkeypatch.setattr(wubei, "dc_last_center_click_at",
-                        lambda: wubei.time.time() - last_center_click_ago)
-    monkeypatch.setattr(wubei, "_xj_dialog_clicked_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_dismissed_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_tpl_best", (0.9, (1, 1)))
-    monkeypatch.setattr(wubei, "_xj_quota_exhausted_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_warned", False)
-    monkeypatch.setattr(wubei, "_xj_btn_clicked_at", 0.0)
-    monkeypatch.setattr(wubei, "_xj_btn_missing", 0)
-    monkeypatch.setattr(wubei, "_xj_btn_candidates", [])
-    monkeypatch.setattr(wubei, "_xj_btn_idx", 0)
-    monkeypatch.setattr(wubei, "_xj_btn_from_dialog", False)
-    monkeypatch.setattr(wubei, "_xj_block_clicked_at", 0.0)
-    return clicks, logs
-
-
-def test_xj_dialog_click_skipped_when_story_gate_just_clicked(monkeypatch):
-    """剧情兜底刚点过屏幕中间（白龙马文案尚未 OCR 出的过渡帧）：显形镜
-    处理器不得补点——对话框一次即关，第二次点击落到世界让人物走动
-    （2026-11-11 14:11 用户确认，当日 5/26 次模板未命中）。"""
-    clicks, logs = _patch_xj_dialog_env(monkeypatch, last_center_click_ago=0.3)
-    items = [("一阵光芒闪过，白龙马出现在眼前", (400, 300, 900, 340), 0.9)]
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    assert wubei._handle_xianxingjing(object(), items, img) is True
-    assert clicks == []
-    assert any("不重复点击" in m for m in logs)
-    assert wubei._xj_dismissed_at > 0  # 模板窗口照常开启
-
-
-def test_xj_dialog_present_template_first_clicks_button(monkeypatch):
-    """用户 2026-12-14：白龙马对话框在场先找模板——任务按钮可见即
-    直接点击开始对话，不先点屏幕中间；判定窗保留首个候选供重试。"""
-    clicks, logs = _patch_xj_dialog_env(
-        monkeypatch, last_center_click_ago=0.3,
-        tpl_pts=[(0.95, 966, 359), (0.90, 700, 300)])
-    items = [("一阵光芒闪过，白龙马出现在眼前", (400, 300, 900, 340), 0.9)]
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    assert wubei._handle_xianxingjing(object(), items, img) is True
-    assert clicks == [(966, 359)]          # 点任务按钮，不点屏幕中间
-    assert wubei._xj_btn_clicked_at > 0
-    assert wubei._xj_btn_idx == -1         # 对话框关闭后重试首个候选
-    assert wubei._xj_btn_candidates[0] == (0.95, 966, 359)
-    assert wubei._xj_dismissed_at == 0.0
-    assert any("先找到任务按钮" in m for m in logs)
-
-
-def test_xj_judgment_window_reclicks_first_candidate(monkeypatch):
-    """对话框在场时的模板点击被文字吞掉：对话框关闭后判定窗超时，
-    重新点击首个候选（_xj_btn_idx=-1）。"""
-    clicks, logs = _patch_xj_dialog_env(monkeypatch, last_center_click_ago=9.0)
-    monkeypatch.setattr(wubei, "_xj_dialog_present", lambda items: False)
-    monkeypatch.setattr(wubei, "_xj_btn_clicked_at",
-                        wubei.time.time() - wubei.XIANXINGJING_BTN_WAIT - 1.0)
-    monkeypatch.setattr(wubei, "_xj_btn_candidates", [(0.95, 966, 359)])
-    monkeypatch.setattr(wubei, "_xj_btn_idx", -1)
-    items = [("显形镜查探。", (40, 276, 140, 292), 0.99)]
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    assert wubei._handle_xianxingjing(object(), items, img) is True
-    assert clicks == [(966, 359)]
-    assert wubei._xj_btn_idx == 0
-
-
-def test_xj_dialog_first_candidates_failed_rescan_template(monkeypatch):
-    """对话框在场先找模板的候选可能只有假按钮（真按钮被文字遮挡）：
-    全部点完仍未触发对话且模板窗口未过期 → 清判定窗回找模板窗口重扫，
-    不直接替换任务。"""
-    clicks, logs = _patch_xj_dialog_env(monkeypatch, last_center_click_ago=9.0)
-    monkeypatch.setattr(wubei, "_xj_dialog_present", lambda items: False)
-    monkeypatch.setattr(wubei, "_xj_btn_clicked_at",
-                        wubei.time.time() - wubei.XIANXINGJING_BTN_WAIT - 1.0)
-    monkeypatch.setattr(wubei, "_xj_btn_candidates", [(0.82, 500, 300)])
-    monkeypatch.setattr(wubei, "_xj_btn_idx", 0)
-    monkeypatch.setattr(wubei, "_xj_btn_from_dialog", True)
-    monkeypatch.setattr(wubei, "_xj_dismissed_at", wubei.time.time() - 1.0)
-    replaced = []
-    monkeypatch.setattr(wubei, "_fail_xj_replace",
-                        lambda reason: replaced.append(reason))
-    items = [("显形镜查探。", (40, 276, 140, 292), 0.99)]
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    assert wubei._handle_xianxingjing(object(), items, img) is False
-    assert replaced == []                       # 未直接替换任务
-    assert wubei._xj_btn_from_dialog is False   # 兜底只一次
-    assert wubei._xj_btn_candidates == []
-    assert any("重扫" in m for m in logs)
-
-
-def test_xj_template_hit_clicks_button_not_reclick(monkeypatch):
-    """模板达标时点击按钮、不点屏推进（回归：先取最高分再取候选）。"""
-    clicks, _logs = _patch_xj_btn_env(monkeypatch, score=0.92,
-                                      pts=[(0.92, 100, 200)])
-    items = [("前往火云洞、火云洞处使用", (40, 258, 200, 274), 0.99),
-             ("显形镜查探。", (40, 276, 140, 292), 0.99)]
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    assert wubei._handle_xianxingjing(object(), items, img) is True
-    assert clicks == [(100, 200)]
-    assert wubei._xj_btn_clicked_at > 0
-    assert wubei._xj_dismissed_at == 0.0
-
-
 # ---- 显形镜：无本买卖对话框（用镜前后均点「偶然路过」关闭，2026-11-12） ----
 
 def _patch_xj_wuben_env(monkeypatch):
@@ -777,31 +600,17 @@ def _wuben_items():
 
 
 def test_xj_wuben_dialog_clicks_option(monkeypatch):
-    """用镜前（phase 0）出现无本买卖对话框：点「偶然路过」关闭并接管
-    本帧；冷却内不连点（对话框关闭动画期）。"""
+    """无本买卖对话框出现：点「偶然路过」关闭并接管本帧；冷却内不连点
+    （对话框关闭动画期）。"""
     clicks, logs = _patch_xj_wuben_env(monkeypatch)
-    monkeypatch.setattr(wubei, "_xj_phase", 0)
     img = np.zeros((831, 1378, 3), dtype=np.uint8)
     img[300:330, 430:560] = (0, 255, 0)  # 选项绿字
-    assert wubei._handle_xianxingjing(object(), _wuben_items(), img) is True
+    assert wubei._handle_xj_wuben(object(), _wuben_items(), img) is True
     assert len(clicks) == 1
     assert wubei._xj_block_clicked_at > 0
     assert any("偶然路过" in m for m in logs)
-    assert wubei._handle_xianxingjing(object(), _wuben_items(), img) is True
+    assert wubei._handle_xj_wuben(object(), _wuben_items(), img) is True
     assert len(clicks) == 1  # 防连点
-
-
-def test_xj_wuben_after_use_freezes_grace(monkeypatch):
-    """用镜后（phase 1 宽限窗口）出现：同样接管并冻结宽限计时——
-    对话框处理期间不得按宽限过期误转另一处。"""
-    clicks, _logs = _patch_xj_wuben_env(monkeypatch)
-    monkeypatch.setattr(wubei, "_xj_phase", 1)
-    monkeypatch.setattr(wubei, "_xj_grace_start", 0.0)
-    img = np.zeros((831, 1378, 3), dtype=np.uint8)
-    img[300:330, 430:560] = (0, 255, 0)
-    assert wubei._handle_xianxingjing(object(), _wuben_items(), img) is True
-    assert len(clicks) == 1
-    assert wubei._xj_grace_start > 0
 
 
 def test_xj_wuben_option_unread_no_blind_click(monkeypatch):

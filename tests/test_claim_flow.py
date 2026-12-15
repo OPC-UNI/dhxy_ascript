@@ -247,7 +247,7 @@ def test_follow_to_done_passes_config(monkeypatch):
         extra_dialog_handler="handler", fallback_keywords=("兜底",),
         skip_texts={}, story_known_texts=("剧情",),
         pre_click_handler="pre", post_track_handler="post",
-        task_gone_polls="polls")
+        task_gone_polls="polls", stall_veto_handler="veto")
     assert out == (True, "done")
     title, kwargs = calls[0]
     assert title == "任务"
@@ -257,6 +257,7 @@ def test_follow_to_done_passes_config(monkeypatch):
     assert kwargs["pre_click_handler"] == "pre"
     assert kwargs["task_gone_polls"] == "polls"
     assert kwargs["first_items"] is not None
+    assert kwargs["stall_veto_handler"] == "veto"
 
 
 def test_follow_to_done_passes_walk_track_skip(monkeypatch):
@@ -284,7 +285,7 @@ def test_follow_to_done_omits_unset_options(monkeypatch):
         extra_dialog_handler="handler", fallback_keywords=(),
         post_track_handler="post")
     for key in ("skip_texts", "story_known_texts", "pre_click_handler",
-                "task_gone_polls"):
+                "task_gone_polls", "stall_veto_handler"):
         assert key not in calls[0]
 
 

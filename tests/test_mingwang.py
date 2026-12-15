@@ -483,6 +483,18 @@ def test_follow_task_uses_mingwang_dialog_map(monkeypatch):
     # 面板缺席判定统一在 workflows.follow._confirm_task_gone（2026-11-12 全局规则），
     # 名望不再传 per-task 参数
     assert "task_gone_require_panel" not in calls
+    # 统一站定看门狗豁免：子任务状态机等待阶段不被通用补点干扰
+    assert calls["stall_veto_handler"] is mingwang._stall_veto_handler
+
+
+def test_stall_veto_handler_for_state_machines():
+    """名望子状态机任务文案豁免站定看门狗；普通交还任务不豁免。"""
+    monkeypatch_reset = _mw_wuzhuang._reset_seal_state
+    monkeypatch_reset()
+    seal_items = [("五庄封印[山河名望]", [20, 230, 200, 254], 0.99)]
+    assert _mw_task._stall_veto_handler(None, seal_items, None) is True
+    plain_items = [("将宝藏送给黑熊精[山河名望]", [20, 230, 200, 254], 0.99)]
+    assert _mw_task._stall_veto_handler(None, plain_items, None) is False
 
 
 def test_dialog_skip_texts_matches_live_mingyue_dialog():

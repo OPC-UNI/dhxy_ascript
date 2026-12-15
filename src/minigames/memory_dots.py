@@ -41,6 +41,16 @@
   对点击前的锚点复核帧顺带回查上一对的残留），整批点完 ≥1s 统一复检，
   确认残留才单点补擦（最多 2 次，防两下中有一下被吞）。估算 ~1.2s/点
   → ~0.6s/点（原实现点后 0.35s 等待 + 二次截帧是主要开销）。
+- 换批时机（2026-12-15 实机教训）：游戏在最后一点擦净后立即切下一批
+  （新一批 5 个黑点在旧批点击结束后 0.3~1.3s 内出现，底部提示回到
+  「请记下…」，顶部「第 N 次灰尘」递增；点击阶段不会自动换批）。点
+  位固定取 5×3 网格，新批 5 点与旧批点位重合概率 >50%。旧实现在收尾
+  复检/补擦时只看点位邻域深色斑块，把新一批黑点误判为残留并连点补擦
+  （~3s），耗光 3s 记忆窗口且整批漏记，游戏停在点击阶段到倒计时耗尽
+  （17:43 实测 43.8s 只完成 1 批）。收尾复检/补擦现在先判定是否换批
+  （底部记忆提示优先，底部无文字才看顶部轮次），换批则把未复检点记
+  已擦净、以当帧检出作为新一批记忆种子直接接管记忆记录（不再补擦、
+  不走 1s 静默门）。
 
 import 期零副作用；面板内交互全部阻塞在 play() 内，任务侧只做「面板
 在场即调用」（见 tasks/sanbaihuan.py `_wait_handler`）。
@@ -321,6 +331,41 @@ def _text_gated(img, region, cache, force=False):
     return cache["text"]
 
 
+def _round_advanced(img, profile, round_no):
+    """批次收尾帧是否已进入下一批记忆阶段。
+
+    返回 (新轮次或 None, 剩余秒数)；未换批返回 None。判据以底部提示为
+    主：「请记下…」= 新一批记忆阶段（置信度 0.99），「请找到…浮现…擦
+    拭」= 本批点击阶段未结束（此时即使顶部 OCR 抖动也判未换批）；底部
+    无文字才看顶部轮次是否与当前批不同。新轮次仅在能确认与当前批不同
+    时给出，否则 None（轮次交给主循环顶部 OCR 更新）。
+
+    换批意味着本批黑点已全部擦净（游戏擦完最后一点立即切下一批，点击
+    阶段不会自动换批），调用方据此把未复检点记已擦净并接管新一批黑点
+    （2026-12-15 教训：新批黑点被误判残留连点补擦，整批漏记卡到超时）。
+    """
+    stage = stage_hint(_ocr(img, profile.bottom_region), profile)
+    if stage == "click":
+        return None
+    rnd, sec = parse_top(_ocr(img, profile.top_region))
+    new_round = rnd if (round_no is not None and rnd is not None
+                        and rnd != round_no) else None
+    if stage == "memory":
+        return new_round, sec
+    # 底部无文字时退回顶部轮次：只认恰好 +1（防 OCR 误读成别的数字）
+    if new_round is not None and new_round == round_no + 1:
+        return new_round, sec
+    return None
+
+
+def _seed_from_frame(bgr, profile, adv):
+    """换批首帧 → 下一批记忆种子（轮次/剩余/黑点检出/首见时间）。"""
+    rnd, sec = adv
+    return {"round": rnd, "remain": sec,
+            "dets": find_dots(bgr, profile.region),
+            "seen_at": time.time()}
+
+
 def _match(bgr, icon, band):
     """条带模板匹配 → (分数, 中心坐标)；异常/缺模板按 0 分。"""
     try:
@@ -419,44 +464,58 @@ def _click_dot(win, x, y, times, prefix, profile):
     return ok
 
 
-def _retry_dot(win, rec, profile, prefix):
+def _retry_dot(win, rec, profile, prefix, round_no=None):
     """已确认残留（灰尘停在浮现态）单点补擦，最多 RETRY_MAX 次。
 
     残留 = 两击中有一击被吞，此时再点一下即擦净。补擦前 RETRY_CONFIRM
     后二次复检（同沙海迷踪教训）：消散动画残影误判残留时，再点一下
-    反而把已擦净的灰尘重新点出来。每次补擦后 PURIFY_WAIT 复检；面板
-    关闭/截帧失败立即停手。
+    反而把已擦净的灰尘重新点出来。每次复检都先判定是否已换批（见
+    _round_advanced）：换批说明本批已擦净，场上深色点是新一批黑点，
+    立即停手并返回新一批记忆种子。每次补擦后 PURIFY_WAIT 复检；面板
+    关闭/截帧失败立即停手。返回 (rec, seed)。
     """
     x, y = rec["x"], rec["y"]
     tries = 0
     while tries < RETRY_MAX:
         time.sleep(RETRY_CONFIRM)
-        bgr = _capture_bgr(win)
-        if bgr is None:
-            return rec
+        img = win.capture(force_activate=False)
+        if img is None:
+            return rec, None
+        bgr = _bgr_frame(img)
+        if not is_ready(bgr, profile):
+            return rec, None
+        adv = _round_advanced(img, profile, round_no)
+        if adv is not None:
+            rec["cleared"] = True
+            return rec, _seed_from_frame(bgr, profile, adv)
         if not _dot_present(bgr, x, y):
             rec["cleared"] = True
-            return rec
-        if not is_ready(bgr, profile):
-            return rec
+            return rec, None
         time.sleep(RETRY_WAIT)
         if not _click_dot(win, x, y, 1, prefix, profile):
-            return rec
+            return rec, None
         rec["retry"] = time.time()
         tries += 1
         log(f"[{prefix}] {profile.phase_name}：@({x},{y}) 补擦一次"
             f"（第 {tries}/{RETRY_MAX} 次）", "SYS")
         time.sleep(PURIFY_WAIT)
-        bgr = _capture_bgr(win)
-        if bgr is None:
-            return rec
+        img = win.capture(force_activate=False)
+        if img is None:
+            return rec, None
+        bgr = _bgr_frame(img)
+        if not is_ready(bgr, profile):
+            return rec, None
+        adv = _round_advanced(img, profile, round_no)
+        if adv is not None:
+            rec["cleared"] = True
+            return rec, _seed_from_frame(bgr, profile, adv)
         rec["cleared"] = not _dot_present(bgr, x, y)
-        if rec["cleared"] or not is_ready(bgr, profile):
-            return rec
-    return rec
+        if rec["cleared"]:
+            return rec, None
+    return rec, None
 
 
-def _purify_dots(win, dots, profile, prefix):
+def _purify_dots(win, dots, profile, prefix, round_no=None):
     """逐点净化本轮黑点：每点同一坐标两击，整批点完统一复检/补擦。
 
     提速设计（2026-11-30 用户反馈「点得太慢」，原实现 ~1.2s/点）：
@@ -469,9 +528,15 @@ def _purify_dots(win, dots, profile, prefix):
       （一对 ~0.52s）。
     点击前面板锚点必须用新鲜帧判定；未命中/截帧失败立即停手，绝不在
     面板可能已关闭时继续点击（防坐标落到世界导致人物走动）。
+
+    收尾复检先判定是否已换批（见 _round_advanced）：最后一点擦净后游
+    戏立即切下一批记忆阶段，复检帧上的深色点多半是新一批黑点；换批则
+    本批全部记已擦净，并把当帧黑点检出作为新一批记忆种子返回（见
+    play 的种子接管），绝不补擦。返回 (recs, seed)。
     """
     recs = []
     unverified = []          # 已两击、尚未确认擦净的点（下一帧/终局复检）
+    next_seed = None
     for idx, (x, y) in enumerate(dots, 1):
         time.sleep(DOT_GAP)
         bgr = _capture_bgr(win)
@@ -503,13 +568,31 @@ def _purify_dots(win, dots, profile, prefix):
     # ---- 终局复检 + 补擦（整批点完 ≥1s，动画残影已排除）----
     if unverified:
         time.sleep(PURIFY_WAIT)
-        bgr = _capture_bgr(win)
+        img = win.capture(force_activate=False)
+        bgr = None if img is None else _bgr_frame(img)
         if bgr is not None and is_ready(bgr, profile):
-            for rec in unverified:
-                rec["cleared"] = not _dot_present(bgr, rec["x"], rec["y"])
-            for rec in unverified:
-                if rec["cleared"] is False:
-                    _retry_dot(win, rec, profile, prefix)
+            adv = _round_advanced(img, profile, round_no)
+            if adv is not None:
+                # 已换批：本批全部擦净，复检帧上的深色点是新一批记忆点
+                for rec in unverified:
+                    rec["cleared"] = True
+                next_seed = _seed_from_frame(bgr, profile, adv)
+            else:
+                for rec in unverified:
+                    rec["cleared"] = not _dot_present(bgr, rec["x"],
+                                                      rec["y"])
+                for rec in unverified:
+                    if rec["cleared"] is not False:
+                        continue
+                    rec, seed = _retry_dot(win, rec, profile, prefix,
+                                           round_no)
+                    if seed is not None:
+                        next_seed = seed
+                        break
+                if next_seed is not None:
+                    # 补擦途中换批：本批已擦净，残留判定全部改正
+                    for rec in unverified:
+                        rec["cleared"] = True
         # 帧不可用/面板已关闭：保持未复检，不再点击
     for rec in recs:
         state = "已擦净" if rec["cleared"] else \
@@ -517,7 +600,7 @@ def _purify_dots(win, dots, profile, prefix):
         retry = f"，补擦 {_ts(rec['retry'])}" if rec["retry"] else ""
         log(f"[{prefix}] {profile.phase_name}：@({rec['x']},{rec['y']}) "
             f"两击 {_ts(rec['t1'])}~{_ts(rec['t2'])}{retry}，{state}", "SYS")
-    return recs
+    return recs, next_seed
 
 
 def play(win, first_img=None, prefix="300环", profile=CHENAI):
@@ -669,6 +752,7 @@ def play(win, first_img=None, prefix="300环", profile=CHENAI):
             if switched:
                 cur["dots"] = pick_dots(entries)
                 cur["remain"] = remain
+                cur["round"] = round_no
                 if not cur["dots"]:
                     log(f"[{prefix}] {profile.phase_name}：记忆阶段切换时"
                         f"未记录到黑点坐标，等待下一批", "WARN")
@@ -678,8 +762,9 @@ def play(win, first_img=None, prefix="300环", profile=CHENAI):
                     why = "底部提示切换" if stage_click else "黑点消失兜底"
                     log(f"[{prefix}] {profile.phase_name}：阶段切换（{why}），"
                         f"进入点击擦拭，坐标 {cur['dots']}", "SYS")
-                    cur["clicks"] = _purify_dots(
-                        win, cur["dots"], profile, prefix)
+                    cur["clicks"], seed = _purify_dots(
+                        win, cur["dots"], profile, prefix,
+                        round_no=cur.get("round"))
                     results.append(cur)
                     ok_n = sum(1 for c in cur["clicks"]
                                if c.get("cleared"))
@@ -687,13 +772,46 @@ def play(win, first_img=None, prefix="300环", profile=CHENAI):
                         f"批擦拭完成，确认擦净 {ok_n}/"
                         f"{len(cur['clicks'])} 个位置，等待下一批黑点",
                         "SYS")
-                    phase = "wait"
                     cur = None
                     entries = []
                     dots_gone = 0
-                    round_done_at = time.time()
-                    # 保留 stage（通常仍为 click）：新批次等待期间靠它
-                    # 拦住残留浮现误检，下一批记忆提示 OCR 会覆盖
+                    if seed is not None:
+                        # 收尾帧已进入下一批记忆阶段（新一批黑点已在场）：
+                        # 直接接管记忆记录，绕过 NEW_ROUND_QUIET/GRACE
+                        # 静默门（静默门只用于判不准是否换批的等待路径）
+                        sr = seed.get("round")
+                        if sr is not None and round_no is not None \
+                                and sr != round_no:
+                            log(f"[{prefix}] {profile.phase_name}：进入第 "
+                                f"{sr} 次（上一批第 {round_no} 次）", "SYS")
+                        if sr is not None:
+                            round_no = sr
+                        if seed.get("remain") is not None:
+                            remain = seed["remain"]
+                        zero_polls = 0
+                        dets = seed.get("dets") or []
+                        if dets:
+                            track_dots(entries, dets, seed["seen_at"])
+                            cur = {"round": round_no, "remain": remain,
+                                   "dots": pick_dots(entries),
+                                   "seen_at": seed["seen_at"],
+                                   "clicks": []}
+                            phase = "memory"
+                            memory_started = seed["seen_at"]
+                            log(f"[{prefix}] {profile.phase_name}：记忆阶段"
+                                f"检测到黑点 {len(dets)} 个（第 {round_no} "
+                                f"次，剩余 {remain}s），坐标 {cur['dots']}，"
+                                f"观察中", "SYS")
+                        else:
+                            # 已确认换批但本帧黑点未渲染：跳过静默门，
+                            # 下一帧见黑点即开始记录
+                            phase = "wait"
+                            round_done_at = 0.0
+                    else:
+                        phase = "wait"
+                        round_done_at = time.time()
+                    # 保留 stage（无种子路径通常仍为 click）：新批次等待
+                    # 期间靠它拦住残留浮现误检，下一批记忆提示 OCR 会覆盖
                     img = None  # 点击后画面已变：下轮重新截帧
                     continue
 

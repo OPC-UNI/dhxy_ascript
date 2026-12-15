@@ -129,21 +129,32 @@ CONFIRM_POLL_INTERVAL = 0.2         # 变化确认轮询间隔（秒）；OCR �
 # resume_round_timer 暂停计时，不计入单轮耗时（2026-12-06 用户规则）。
 SLOW_ROUND_SECONDS = 5.0            # 单轮耗时告警阈值（秒）
 SLOW_ROUND_LOG_INTERVAL = 10.0      # 告警限频（秒）
-# 寻路停滞看门狗（2026-11-13 玄枢轶闻实测，仅点徐卿卿这一腿开启）：
-# 点「再去找徐卿卿接受他的考验」链接后寻路偶发起步即卡住（人物原地
-# 不动、无对话框、任务签名不变），follow 只能空等到 300s 超时——
-# 11-08/11-13 同一腿各一次，11-13 超时重试后 23s 即到达，属偶发卡点。
-# 位置文字区逐轮像素比对（复用 STORY_MOVE_DIFF_THRESHOLD，~0.1ms/次），
-# 静止 ≥6s 才做对话框模板检查（~9ms/次，只在疑似停滞时付）：对话框在
-# 场按「站定正常」重新计时；无对话框且静止 ≥15s 时补点一次任务链接。
-STALL_RECHECK_TARGET = "徐卿卿"     # 默认仅该腿开启（用户 2026-11-13：只发现这一腿卡）；
-                                    # 可传 str 或 str 集合按签名子串命中多腿（玄枢 2026-12-07：
-                                    # 强盗腿剧情对话点屏打断寻路、人物站定空等 300s）；
-                                    # 五环传 stall_recheck_target=None 全轮次启用（2026-11-19
-                                    # 点击落到任务变化浮字上、人物原地 93s 不动实测）
+# 寻路停滞看门狗（2026-11-13 玄枢轶闻实测首版；2026-12-15 统一为
+# follow_task 函数级默认开启，覆盖外层/内层全部等待分支、所有任务）：
+# 人物原地不动、无对话框、任务签名不变或不可读时，旧实现只能空等到
+# 跟踪超时（300环/五环 1800s，实测站定 >3 分钟无日志：外层空签名分支
+# 没有看门狗）。位置文字区逐轮像素比对（复用 STORY_MOVE_DIFF_THRESHOLD，
+# ~0.1ms/次），静止 ≥6s 才做对话框模板检查（~9ms/次，只在疑似停滞时付）：
+# 对话框在场按「站定正常」重新计时；无对话框且静止 ≥15s 时补点一次任务
+# 链接（track_task 自带增强/下划线定位兜底），补点 STALL_RECHECK_MAX 次
+# 仍站定则提前结束本轮跟踪交回任务主循环恢复（不再静默等超时）。
+STALL_RECHECK_TARGET = "徐卿卿"     # 旧版按腿白名单默认值（2026-11-13 只发现徐卿卿腿卡）；
+                                    # follow_task 默认已改 None=全轮次（2026-12-15 统一），
+                                    # 仅保留兼容：str/集合按签名子串命中（勿在新代码使用）
 STALL_RECHECK_SECONDS = 15.0        # 允许补点的连续静止时长（秒）
 STALL_DIALOG_CHECK_SECONDS = 6.0    # 静止超过该时长才查对话框模板（省热路径开销）
-STALL_RECHECK_MAX = 3               # 每轮跟踪最多补点次数（防紧循环）
+STALL_RECHECK_MAX = 3               # 每轮跟踪最多补点次数（耗尽仍站定→提前结束本轮）
+# 静止像素判定的坐标复核（2026-12-15 实机，与 WalkGuard 同款兜底）：
+# 位置文字区是半透明标签条，背景动画（水面/雾气/粒子）会让像素差分
+# 持续超阈值，人物站着不动时 PositionStillness 恒返回 0——寻路停滞
+# 看门狗/战后补点永不触发（玄枢无对话框站定 2~2.5 分钟、五环龙宫
+# 站定 10 分钟无动作）。像素连续判移动 ≥STALL_VERIFY_AFTER 后用地图
+# 坐标 OCR 复核：两次读数一致 = 背景动画误判，按站定计时；读数变化
+# = 真在走路，降频复核（省 OCR）。
+STALL_VERIFY_AFTER = 15.0           # 像素判移动持续该秒数后开始坐标复核
+STALL_VERIFY_INTERVAL = 1.2         # 连续两次坐标读数最小间隔（秒，坐标刷新周期）
+STALL_VERIFY_BACKOFF = 5.0          # 已确认移动/已确认站定后的复核间隔（秒）
+BATTLE_RECLICK_VERIFY_AFTER = 3.0   # 战后补点站定复核窗口（秒，宽限 8s 内出结论）
 # 战斗结束后的寻路恢复补点（battle_resume_reclick，五环 2026-11-14 用户
 # 规则）：点任务链接发起的自动寻路会被战斗打断——正常情况战斗胜利后
 # 子目标推进、链接行变化，follow 点新链接重新寻路；异常情况（战败
@@ -157,6 +168,12 @@ STALL_RECHECK_MAX = 3               # 每轮跟踪最多补点次数（防紧循
 BATTLE_RECLICK_GRACE = 8.0          # 战斗结束后等待任务变化的宽限（秒）
 BATTLE_RECLICK_STILL = 3.0          # 补点前要求人物连续站定的时长（秒）
 BATTLE_RECLICK_MAX = 3              # 每次战斗结束后最多补点次数
+# 连续战斗失败（战斗结束 + 对话收尾后任务仍未推进；不依赖战败台词——
+# 用户 2026-12-15：五环失败任务追踪与战斗前一致，需重点任务链接再战）：
+# 连续达到该次数时调用 battle_fail_handler（五环 → 洛阳城 325,104 巫医
+# 医治召唤兽，多次战败召唤兽忠诚度不够会导致连败）；任何任务推进
+# 确认清零计数。
+BATTLE_FAIL_STREAK_LIMIT = 2
 # 任务消失确认（过滤 OCR 偶发漏读/战斗遮挡导致的误判完成——五环实测
 # 误判「任务消失」导致完成次数虚增、任务提前结束）：任务从追踪面板
 # 消失后连续若干轮询未见、且期间无战斗遮挡面板，才判定任务完成。
@@ -241,6 +258,130 @@ def _frames_equal(a, b):
     if a is None or b is None or a.size != b.size:
         return False
     return bool((np.asarray(a) == np.asarray(b)).all())
+
+
+def _merge_task_block_items(items, zitems, region):
+    """用 2x 重识别行替换原 OCR 中任务块区域内的行（保留对话区等其余行）。
+
+    region 为 task_tracker.task_block_region 结果 (l,t,r,b)；None 时
+    原样返回 items（无法安全过滤时不替换，签名仍由 zoom 行直接计算）。
+    替换后按纵坐标排序，与 ocr_follow 的 items 契约一致。
+    """
+    if not region:
+        return items
+    l, t, r, b = region
+    kept = [it for it in items
+            if not (it[1][2] > l and it[1][0] < r
+                    and it[1][3] > t and it[1][1] < b)]
+    merged = kept + list(zitems)
+    merged.sort(key=lambda it: it[1][1])
+    return merged
+
+
+class _StillProbe:
+    """位置静止计时：像素为主，长时像素「移动」时坐标 OCR 复核。
+
+    寻路停滞看门狗 / 战后补点共用。PositionStillness 以地图位置文字区
+    像素差分判静止；该区域是半透明标签条，背景动画（水面/雾气/粒子）
+    会让像素差分持续超阈值，人物实际站定时也恒返回 0——看门狗永不
+    触发（2026-12-15 实机：玄枢/五环在水面背景地图无对话框原地站定
+    2~10 分钟无动作）。与 WalkGuard 同款兜底：像素连续判移动
+    ≥verify_after 后用地图坐标 OCR 复核，连续两次读到相同坐标 =
+    背景动画误判，按站定计时（起点回溯到本轮移动计时起点）。
+    坐标变化 = 人物真的在走，降频复核（约每 5s 一次局部 OCR）。
+
+    调用方传 win 且受控时钟可用时按 now 计时；无 win 时只信像素。
+    """
+
+    def __init__(self, verify_after=STALL_VERIFY_AFTER):
+        self._verify_after = verify_after
+        self._still = PositionStillness()
+        self._moving_since = None      # 本轮像素移动计时起点
+        self._standing_since = None    # 坐标复核确认的站定起点
+        self._walked = False           # 本轮移动是否已被坐标读数证实（真走路）
+        self._verify_pos = None        # 上一次坐标读数（两次一致确认站定）
+        self._last_verify_at = 0.0     # 上一次坐标读数时刻
+        self._confirmed_pos = None     # 已确认站定的坐标（复核真移动用）
+        self._next_verify_at = 0.0
+
+    @staticmethod
+    def _read_pos(win, img):
+        try:
+            return game_map.read_map_position(win, img=img)
+        except Exception:  # noqa: BLE001 复核失败按读不到处理，不影响轮询
+            return None
+
+    def reset(self):
+        self._still.reset()
+        self._moving_since = None
+        self._standing_since = None
+        self._walked = False
+        self._verify_pos = None
+        self._last_verify_at = 0.0
+        self._confirmed_pos = None
+        self._next_verify_at = 0.0
+
+    def seconds(self, img, win=None, now=None):
+        """返回连续静止秒数（像素静止优先；长时像素移动时坐标复核）。"""
+        now = time.time() if now is None else now
+        still = self._still.seconds(img)
+        if still > 0:
+            self._moving_since = None
+            self._standing_since = None
+            self._walked = False
+            self._verify_pos = None
+            self._confirmed_pos = None
+            self._next_verify_at = 0.0
+            return still
+        if self._standing_since is not None:
+            # 已确认站定（动画持续误判）：定期复核坐标，真移动立即作废
+            if now >= self._next_verify_at:
+                pos = self._read_pos(win, img) \
+                    if win is not None else None
+                self._next_verify_at = now + STALL_VERIFY_BACKOFF
+                if pos is not None and pos != self._confirmed_pos:
+                    self._standing_since = None
+                    self._confirmed_pos = None
+                    self._walked = True
+                    self._verify_pos = pos
+                    self._last_verify_at = now
+                    self._moving_since = now
+                    return 0.0
+                if pos is not None:
+                    self._confirmed_pos = pos
+            return now - self._standing_since
+        if self._moving_since is None:
+            self._moving_since = now
+            self._walked = False
+            self._verify_pos = None
+            self._next_verify_at = now + self._verify_after
+        if win is None or now < self._next_verify_at:
+            return 0.0
+        pos = self._read_pos(win, img)
+        if pos is None:
+            self._next_verify_at = now + STALL_VERIFY_INTERVAL
+            return 0.0
+        if self._verify_pos is not None and pos == self._verify_pos:
+            # 两次读数一致：人物实际站定（此前若已证实走动，只从上次
+            # 读数起算站定；否则是背景动画误判，回溯到移动计时起点）
+            self._standing_since = self._last_verify_at \
+                if self._walked else self._moving_since
+            self._confirmed_pos = pos
+            self._verify_pos = None
+            self._last_verify_at = now
+            self._next_verify_at = now + STALL_VERIFY_BACKOFF
+            return now - self._standing_since
+        if self._verify_pos is not None:
+            # 坐标变化：证实是真在走路，站定计时从现在重新起算并降频复核
+            self._walked = True
+            self._moving_since = now
+            self._next_verify_at = now + STALL_VERIFY_BACKOFF
+        else:
+            # 首次读数：短间隔复读一次确认
+            self._next_verify_at = now + STALL_VERIFY_INTERVAL
+        self._verify_pos = pos
+        self._last_verify_at = now
+        return 0.0
 
 
 
@@ -803,13 +944,16 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 dialog_tpl_gate=True, dialog_extra_gate=None,
                 battle_extras_tpl_gate=False,
                 story_dialog_dismiss=True, story_known_texts=None,
-                stall_recheck=False, stall_recheck_target=STALL_RECHECK_TARGET,
+                stall_recheck=True, stall_recheck_target=None,
+                stall_veto_handler=None,
                 battle_resume_reclick=False,
                 dialog_option_map=None, dialog_option_index_map=None,
                 known_green_options=None, wait_handler=None,
                 option_click_handler=None, battle_end_handler=None,
                 first_option_fallback=False, panel_absent_gone=True,
-                walk_track_skip=False):
+                walk_track_skip=False,
+                battle_fail_handler=None,
+                battle_fail_limit=BATTLE_FAIL_STREAK_LIMIT):
     """循环跟踪任务直到完成（prefix 供其他任务复用，如五环）。
 
     每轮：点击任务当前第一个绿色文案 → 等待任务信息变化（内容更新）
@@ -929,19 +1073,22 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     DEFAULT_DIALOG_OPTION_MAP）。复用本引擎的任务（名望）传自己的选项表
     ——否则本任务的带选项对话不在已知表内、选项未渲染时会被误判为
     无选项剧情对话点屏关闭（2026-11-10）。
-    stall_recheck：寻路停滞看门狗（默认关，其他任务零影响）。点追踪
-    链接后寻路偶发起步即卡住（人物原地不动、无对话框、签名不变），
-    follow 只能空等到 300s 超时（2026-11-08/11-13 玄枢轶闻同一腿实测）。
-    开启后位置文字区逐轮像素比对：非战斗、静止 ≥STALL_RECHECK_SECONDS
-    且无对话框时补点一次任务追踪链接（每轮至多 STALL_RECHECK_MAX 次，
-    补点后重新计时）。仅当本轮签名命中 stall_recheck_target 时生效
-    （默认 STALL_RECHECK_TARGET「徐卿卿」——用户 2026-11-13：只发现
-    「再去找徐卿卿接受他的考验」这一腿会卡）；传 str 按签名子串命中，
-    传 str 集合命中任一子串（玄枢 2026-12-07 曾加「强盗」腿：剧情对话
-    兜底点屏打断寻路、人物站定空等 300s）；传 None 表示本任务全部
-    轮次启用（五环 2026-11-19 实测：点击落到任务变化浮字上、人物原地
-    93s 不动，靠该看门狗兜底恢复；玄枢 2026-12-10 石精/小妖精腿再次
-    复现同类卡死——按腿白名单逐个加不可持续，改全轮次启用）。
+    stall_recheck：寻路停滞看门狗（2026-12-15 起默认开启，全任务统一）。
+    人物原地不动、无对话框、任务签名不变/不可读时，follow 旧逻辑只能
+    空等到跟踪超时（300环/五环 1800s，实测站定 >3 分钟无任何日志——
+    外层空签名/签名未变等待分支没有看门狗）。现在函数级看门狗覆盖
+    外层与内层全部等待分支：位置文字区逐轮像素比对（长时「移动」由
+    _StillProbe 坐标 OCR 复核，防背景动画误判），非战斗、本帧无对话
+    动作、无标准对话框且静止 ≥STALL_RECHECK_SECONDS 时补点一次任务
+    追踪链接（每轮至多 STALL_RECHECK_MAX 次，补点后重新计时）；补点
+    次数耗尽仍站定则提前结束本轮跟踪交回任务主循环恢复，不再静默
+    空等到超时。stall_recheck_target 仅保留兼容：None=全轮次（默认），
+    str/集合按签名子串命中（旧白名单用法，新代码勿再使用——按腿白名单
+    不可持续，见 2026-12-10 玄枢石精/小妖精腿教训）。传 False 可整项
+    关闭（已知合法长站定任务）。stall_veto_handler：可选回调
+    (win, items, img_np, img) → bool，返回 True 表示「本帧站定属任务
+    状态机正常等待」——重置站定计时且不补点（如名望子任务状态机在
+    等到达/结果期间 extras 返回 False 但不该被通用补点干预）。
     battle_resume_reclick：战斗结束后的寻路恢复补点（默认关，五环
     2026-11-14 用户规则）。点任务链接发起的自动寻路被战斗打断后，正常
     情况胜利推进使签名变化、follow 点新链接；异常情况（战败/遭遇战打断
@@ -957,6 +1104,12 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     轮战斗失败并接管，follow 立即返回 (False, "战斗结束判定为战斗失败")
     交回调用方处理（如取消任务后重新领取/归队）；返回 False 继续正常
     跟踪。回调异常只记日志、不中断跟踪。
+    battle_fail_handler：连续战斗失败处理回调 (win) → 任意（默认 None
+    关闭）。一轮战斗结束 + 对话收尾后任务仍未推进（battle_resume_reclick
+    判据）即计一次「战斗失败」（不依赖战败台词）；连续
+    battle_fail_limit 次时同步调用，供调用方执行任务专属恢复（如五环
+    连续两次战败 → 洛阳城巫医医治召唤兽）。回调返回后 follow 继续按
+    原路径补点任务链接恢复战斗；异常只记日志。任何任务推进确认清零计数。
     返回 (是否完成, 描述)。
     """
     deadline = time.time() + timeout
@@ -989,6 +1142,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                        # 都没执行；此时领取大概率失败，应报错回主循环重试）
     last_clicked_sig = None
     progressed = False
+    battle_fail_streak = 0      # 连续战斗失败（战斗结束任务未推进）次数
+    battle_fail_pending = False # 刚结束一场战斗，等待任务推进判定胜负
     last_items = None
     empty_sig_streak = 0  # 连续空签名次数（外循环退避节奏用）
     round_timer = _RoundTimer(prefix)  # 单轮耗时看门狗（见 SLOW_ROUND_SECONDS）
@@ -996,11 +1151,73 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     # 暂停计时；follow 结束后残留引用无副作用（计时已停，pause 为空操作）
     _ROUND_TIMER_LOCAL.timer = round_timer
 
-    def _sig_of(items, img_np, task):
+    # ---- 任务块 2x 重识别兜底（2026-12-15 统一，所有任务共用）----
+    # 追踪正文压在明亮/纹理背景上时区域快引擎可能只读出标题、正文整段
+    # 漏检（300环千古一题 2026-12-15 实机；五环 2026-12-10 实机）：默认
+    # 签名退化为标题，任务私有 signature_key 返回 ""（空签名分支不点击
+    # 也不作变化信号），人物原地站定。这里统一兜底：任务正文读不出或
+    # 签名为空时，同一帧用 task_tracker.ocr_task_block_zoom 重读一次
+    # （按帧对象缓存，~0.17s），成功则以重识别行替换原任务块行——签名、
+    # 进度键、pre_click 解析与点击定位共用完整正文。任务模块不再需要
+    # 各自实现 zoom 回退。
+    zoom_log_at = {"t": 0.0}
+
+    def _zoom_items(img_np):
+        """同帧任务块 2x 重识别（懒执行、按帧对象身份缓存）。"""
+        if img_np is None:
+            return []
+        items_z = task_tracker.ocr_task_block_zoom_cached(img_np)
+        if items_z and time.time() - zoom_log_at["t"] >= 10.0:
+            zoom_log_at["t"] = time.time()
+            log(f"[{prefix}] 追踪面板 OCR 漏检，任务块 2x 重识别恢复读取"
+                f"（{len(items_z)} 行）", "INFO")
+        return items_z
+
+    def _raw_sig(items, img_np, task):
         """当前帧的任务文本签名（signature_key 优先，默认标题+首行）。"""
         if signature_key is not None:
             return signature_key(items, img_np)
         return task_tracker.task_signature(task)
+
+    def _read_task(items, img_np, task):
+        """任务识别 + 正文不可读兜底，返回 (task, items, sig)。
+
+        正文行缺失（task["lines"] 空）或签名为空时，同一帧任务块 2x
+        重识别兜底：成功则以重识别行替换任务块 OCR 行（其余行保留）；
+        失败保持原结果（过渡帧语义不变）。
+        """
+        sig = _raw_sig(items, img_np, task)
+        if sig and task["lines"]:
+            return task, items, sig
+        zitems = _zoom_items(img_np)
+        if not zitems:
+            return task, items, sig
+        ztask = task_tracker.find_task(
+            task_tracker.group_tasks(
+                zitems, task_tracker.panel_row_xmax(img_np)),
+            title)
+        if ztask is None:
+            return task, items, sig
+        zsig = _raw_sig(zitems, img_np, ztask)
+        if not zsig and not (ztask["lines"] and not task["lines"]):
+            return task, items, sig
+        region = task_tracker.task_block_region(np.asarray(img_np))
+        merged = _merge_task_block_items(items, zitems, region)
+        return ztask, merged, (zsig or sig)
+
+    def _key_of(items, img_np):
+        """进度键（progress_key 首次读取为空时用 2x 重识别行重试）。"""
+        if progress_key is None:
+            return None
+        key = progress_key(items, img_np)
+        if key:
+            return key
+        zitems = _zoom_items(img_np)
+        if zitems:
+            zkey = progress_key(zitems, img_np)
+            if zkey:
+                return zkey
+        return key
 
     def _gone_polls():
         """任务消失确认轮数（可调用对象实时求值，见 task_gone_polls 说明）。"""
@@ -1041,6 +1258,69 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             known_green_options=known_options,
             option_click_handler=option_click_handler,
             first_option_fallback=first_option_fallback)
+
+    # ---- 寻路停滞看门狗（函数级统一状态，覆盖外层/内层全部等待分支）----
+    # 2026-12-15 统一：原先每轮点击后在内层循环新建、且仅 stall_recheck
+    # 开启时生效；外层空签名/签名未变更等待分支没有看门狗，面板 OCR
+    # 不可读或链接未点出时人物原地站定直到 follow 超时（300环/五环
+    # 1800s）。现提升到函数级、默认全任务开启、内外循环共用同一状态与
+    # 补点额度（每次成功点击任务链接重置额度）。
+    stall_watch = _StillProbe() if stall_recheck else None
+    stall_reclicks = 0
+
+    def _stall_reset():
+        if stall_watch is not None:
+            stall_watch.reset()
+
+    def _stall_guard(img, dlg_handled, sig="", items=None, img_np=None):
+        """寻路停滞看门狗：站定且无对话动作时补点任务追踪链接。
+
+        返回 None=未触发或已补点；返回 str=补点次数耗尽仍站定，调用方
+        应结束本轮跟踪交回任务主循环恢复（不再静默空等到跟踪超时）。
+        """
+        nonlocal stall_reclicks
+        if stall_watch is None or img is None:
+            return None
+        if not _stall_target_hit(stall_recheck_target, sig or ""):
+            return None
+        if stall_veto_handler is not None:
+            try:
+                if stall_veto_handler(win, items or [], img_np, img):
+                    stall_watch.reset()  # 任务状态机正常等待：不计站定
+                    return None
+            except Exception as e:
+                log(f"[{prefix}] stall_veto_handler 异常: {e}", "WARN")
+        if dlg_handled:
+            stall_watch.reset()  # 本帧有对话动作：静止计时重新开始
+            return None
+        still = stall_watch.seconds(img, win)
+        if still < STALL_DIALOG_CHECK_SECONDS:
+            return None
+        if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+            stall_watch.reset()  # 对话框在场：站定属正常
+            return None
+        if still < STALL_RECHECK_SECONDS:
+            return None
+        if stall_reclicks >= STALL_RECHECK_MAX:
+            stall_watch.reset()
+            return (f"寻路停滞 {still:.0f}s（已补点任务链接 "
+                    f"{stall_reclicks} 次仍未恢复）")
+        ok_s, info_s = task_tracker.track_task(
+            win, title, green_order=green_order,
+            green_picker=green_picker,
+            fallback_keywords=fallback_keywords,
+            require_coord=require_coord)
+        stall_reclicks += 1
+        stall_watch.reset()
+        if ok_s:
+            app_utils.mark_track_walk()
+            log(f"[{prefix}] 寻路停滞 {still:.0f}s"
+                f"（无对话框/战斗），已补点任务链接恢复寻路", "WARN")
+        else:
+            log(f"[{prefix}] 寻路停滞 {still:.0f}s，"
+                f"补点任务链接失败: {info_s}", "WARN")
+        return None
+
     while time.time() < deadline:
         # 上一轮以 continue 结束：补一次单轮耗时判定（点击成功路径在进入
         # 等待循环前已 finish，这里幂等空转）
@@ -1052,11 +1332,13 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         # 组号 pass 进行中（战斗线程在切队员 Tab）：屏幕不是队长，
         # 跳过本轮识别防误点队员账号
         if tab_group.pass_active:
+            _stall_reset()
             time.sleep(FOLLOW_POLL_INTERVAL)
             continue
         # 组号护栏：pass 切回失败残留时确保回到队长 Tab 再点寻路
         # （点任务追踪/对话框绝不能落在队员 Tab 上）
         if tab_group.active() and not tab_group.ensure_leader_tab(win):
+            _stall_reset()
             time.sleep(FOLLOW_POLL_INTERVAL)
             continue
         # 战斗中：任务追踪不可用（可能误判任务消失），等待战斗结束。
@@ -1064,6 +1346,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         # 战斗线程确认状态优先（廉价读）：单帧模板判定在战斗动画间隙
         # 会漏匹配，漏掉的帧会走进任务消失确认空烧 6s（2026-11-11 实测）
         if battle_watch_in_battle() or is_in_battle(win):
+            _stall_reset()
             if battle_since is None:
                 battle_since = time.time()
             time.sleep(FOLLOW_POLL_INTERVAL)
@@ -1072,6 +1355,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             deadline += time.time() - battle_since
             battle_since = None
             battle_just_ended = True  # 本帧为战斗结束后首个非战斗轮
+            battle_fail_pending = True  # 战斗结束：等任务推进确认胜负
         round_timer.lap("战斗判定")  # 含 is_in_battle 的截屏+模板判定
         # 复用最近一次 OCR 结果（内层轮询确认推进时或领取校验命中时），
         # 省一次截图+OCR；该帧同样透传给 track_task 与进度键基线，
@@ -1123,6 +1407,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     handled = wait_handler(win, items, img_np, img)
                 if not handled:
                     _dialogs(items, img_np, img)
+                _stall_reset()  # 面板缺席：静止属正常，不补点
                 round_timer.lap("对话处理")
                 time.sleep(FOLLOW_POLL_INTERVAL)
                 continue
@@ -1135,6 +1420,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 if _task_gone_dialog_guard(win, extra_dialog_handler,
                     tpl_gate=dialog_tpl_gate,
                     extra_gate=dialog_extra_gate):
+                    _stall_reset()
                     continue  # 弹窗仍在：先处理，下一轮再确认任务消失
                 if not task_seen:
                     # 诊断：转储追踪面板 OCR 行——宽松匹配（领取校验
@@ -1151,25 +1437,34 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                         pass
                     return False, f"任务从未出现在追踪面板（跟踪 {rounds} 次点击，领取可能失败）"
                 return True, f"任务已从任务追踪中消失（本轮跟踪 {rounds} 次点击）"
+            _stall_reset()
             continue  # 瞬时漏读：任务仍在，继续跟踪
         task_seen = True
-        sig = _sig_of(items, img_np, task)
+        task, items, sig = _read_task(items, img_np, task)
         round_timer.lap("任务识别")
         if not sig:
             # 标题在但链接行未检出（signature_key 返回空串，如五环链接行
-            # 被区域 OCR 漏读/拆碎的过渡帧）：不点击也不作变化信号；对话
-            # 处理照常（等待期间可能弹出任务对话，不处理会卡到超时）。
-            # 内置对话链也须跑，不能只跑 extras：无选项剧情对话只有
-            # 内置链（剧情点屏兜底）会推进（同内层轮询空签名分支）。
+            # 被区域 OCR 漏读/拆碎的过渡帧；zoom 重识别也仍未读出）：
+            # 不点击也不作变化信号；对话处理照常（等待期间可能弹出任务
+            # 对话，不处理会卡到超时）。内置对话链也须跑，不能只跑 extras：
+            # 无选项剧情对话只有内置链（剧情点屏兜底）会推进（同内层
+            # 轮询空签名分支）。看门狗同链补跑：签名不可读时分不清
+            # 「任务已推进/寻路已断」，人物站定且无对话时按同一规则补点。
             # 连续空签名逐步退避至 1.5s：外循环每轮全区域 OCR（约 1.2s），
             # 不退避会以 2Hz 空烧 CPU
             empty_sig_streak += 1
             handled = False
             if extra_dialog_handler is not None:
                 handled = extra_dialog_handler(win, items, img_np)
+            if not handled and wait_handler is not None:
+                handled = wait_handler(win, items, img_np, img)
             if not handled:
-                _dialogs(items, img_np, img)
+                handled = _dialogs(items, img_np, img)
             round_timer.lap("对话处理")
+            give_up = _stall_guard(img, handled, "", items, img_np)
+            if give_up:
+                round_timer.finish()
+                return False, give_up
             time.sleep(min(1.5, FOLLOW_POLL_INTERVAL * empty_sig_streak))
             continue
         empty_sig_streak = 0
@@ -1180,9 +1475,16 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # progressed=True 时（进度键已变化）允许继续点击下一个绿字。
             # 阻塞期仍须处理任务对话（如五环提交装备）：对话框出现时
             # 任务签名不变，不处理会一直卡到跟踪超时
+            handled = False
             if extra_dialog_handler is not None:
-                extra_dialog_handler(win, items, img_np)
+                handled = extra_dialog_handler(win, items, img_np)
+            if not handled and wait_handler is not None:
+                handled = wait_handler(win, items, img_np, img)
             round_timer.lap("对话处理")
+            give_up = _stall_guard(img, handled, sig, items, img_np)
+            if give_up:
+                round_timer.finish()
+                return False, give_up
             time.sleep(FOLLOW_POLL_INTERVAL)
             continue
         # 点击前检查（可选回调，可抛异常终止跟踪）：在点任务绿字之前
@@ -1193,7 +1495,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             pre_click_handler(win, items, img_np)
         # 进度键基线：直接用当前帧（点击前捕获；点击后目标可能立刻完成
         # 变色，首个轮询才建基线会漏检该变化导致卡住）
-        pre_key = progress_key(items, img_np) if progress_key is not None else None
+        pre_key = _key_of(items, img_np)
         round_timer.lap("点击前判定")
         ok, info = task_tracker.track_task(win, title, green_order=green_order,
                                            green_picker=green_picker,
@@ -1228,6 +1530,11 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         last_clicked_sig = sig
         rounds += 1
         progressed = False
+        # 新点击发起寻路：站定计时重建（旧行为每轮新建 _StillProbe）、
+        # 补点额度清零
+        if stall_recheck:
+            stall_watch = _StillProbe()
+        stall_reclicks = 0
         debug_overlay.set_phase("寻路中")  # 看板阶段（点击任务绿字后自动寻路）
         log(f"[{prefix}] 第 {rounds} 轮跟踪完成，等待任务信息变化", "SYS")
         round_timer.finish()  # 点击前的判定段结束：超阈值记耗时告警
@@ -1260,63 +1567,21 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         last_battle_extras_at = 0.0 # 战斗中 extras 上次对话框 OCR 时间（限频）
         was_battle = False      # 本轮询前处于战斗（战斗结束转换帧直接做任务消失确认）；
                                 # 战斗帧与战斗线程确认状态都会置位，动画间隙不消费
-        # 寻路停滞看门狗状态（每轮跟踪重置）：仅 stall_recheck 且本轮签名
-        # 命中 stall_recheck_target（默认徐卿卿腿；str/集合按子串，传 None
-        # 的任务全轮次）时创建，其他轮次零开销
-        stall_on = stall_recheck and _stall_target_hit(stall_recheck_target, sig)
-        stall_watch = PositionStillness() if stall_on else None
-        stall_reclicks = 0
+        # 寻路停滞看门狗状态已提升到函数级（见 _stall_guard；跨轮/跨
+        # 内外循环共用，点击成功后重置计时与补点额度）
         # 战斗结束补点恢复状态（battle_resume_reclick，见常量说明）：
         # battle_reclick_at 为战斗线程确认结束时刻（None=不在战后窗口），
         # battle_reclicks 为本次战斗结束以来的补点次数；站定计时用
-        # PositionStillness（位置文字区像素比对，零 OCR）
+        # _StillProbe（位置文字区像素比对 + 背景动画时坐标 OCR 复核）
         battle_reclick_at = None
         battle_reclicks = 0
-        reclick_watch = PositionStillness() if battle_resume_reclick else None
+        reclick_watch = _StillProbe(
+            verify_after=BATTLE_RECLICK_VERIFY_AFTER) \
+            if battle_resume_reclick else None
         # 行走判定（位置文字区像素差分，零 OCR ~0.1ms/次）：行走中整帧
         # 全等比必不命中（世界像素持续变化），据此跳过每轮整帧比较
         # （2026-12-03 py-spy 实测 tobytes/np.asarray 为热路径成本之一）
         walk_watch = MoveWatch()
-
-        def _stall_guard(img, dlg_handled):
-            """寻路停滞看门狗（见 STALL_RECHECK_*）：站定且无对话时补点链接。
-
-            两条等待路径共用：签名可读的正常轮询、签名不可读（空签名）
-            的过渡帧。空签名帧旧实现直接 continue，看门狗永不运行——
-            面板文字恒读不出且人物站定时只能空等到超时（2026-12-04
-            千古一题实机：两行绿字被检测框合并误读）。extras/wait 已
-            处理的帧在调用点之前 continue，不会走到这里。
-            """
-            nonlocal stall_reclicks
-            if stall_watch is None:
-                return
-            if dlg_handled:
-                stall_watch.reset()  # 本帧有对话动作：静止计时重新开始
-                return
-            still = stall_watch.seconds(img)
-            if still < STALL_DIALOG_CHECK_SECONDS:
-                return
-            if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
-                stall_watch.reset()  # 对话框在场：站定属正常
-                return
-            if still < STALL_RECHECK_SECONDS \
-                    or stall_reclicks >= STALL_RECHECK_MAX:
-                return
-            ok_s, info_s = task_tracker.track_task(
-                win, title, green_order=green_order,
-                green_picker=green_picker,
-                fallback_keywords=fallback_keywords,
-                require_coord=require_coord)
-            stall_reclicks += 1
-            stall_watch.reset()
-            if ok_s:
-                app_utils.mark_track_walk()
-                log(f"[{prefix}] 寻路停滞 {still:.0f}s"
-                    f"（无对话框/战斗），已补点任务链接恢复寻路",
-                    "WARN")
-            else:
-                log(f"[{prefix}] 寻路停滞 {still:.0f}s，"
-                    f"补点任务链接失败: {info_s}", "WARN")
 
         while time.time() < deadline:
             # 会话级中止（顶号）：检测线程只置标志（战斗帧/守卫内 OCR
@@ -1405,6 +1670,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 # 「任务卡死」超时预算，见 battle_since 说明）
                 deadline += time.time() - battle_since
                 battle_since = None
+                battle_fail_pending = True  # 战斗结束：等任务推进确认胜负
                 if reclick_watch is not None:
                     # 战斗线程确认结束：战后补点宽限期起点；战斗帧位置
                     # 不可比，站定计时从本帧重建
@@ -1428,6 +1694,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 if task2 is None:
                     if _absent_tolerated(img):
                         # 剧情过渡：面板缺席不判完成，处理对话后回正常轮询
+                        _stall_reset()
                         _dialogs(items, img_np, img)
                         changed_once = False
                         continue
@@ -1437,19 +1704,21 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                         if _task_gone_dialog_guard(win, extra_dialog_handler,
                             tpl_gate=dialog_tpl_gate,
                             extra_gate=dialog_extra_gate):
+                            _stall_reset()
                             changed_once = False
                             continue
                         if not task_seen:
                             return False, f"任务从未出现在追踪面板（跟踪 {rounds} 次点击，领取可能失败）"
                         return True, f"任务已从任务追踪中消失（本轮跟踪 {rounds} 次点击）"
+                    _stall_reset()
                     changed_once = False  # 面板瞬时不可读：回退正常轮询
                     continue
-                sig2 = _sig_of(items, img_np, task2)
+                task2, items, sig2 = _read_task(items, img_np, task2)
                 if not sig2:
                     changed_once = False  # 链接行未检出：不作变化信号，回正常轮询
                     continue
                 text_changed = not _signatures_similar(sig2, sig, ratio=signature_ratio)
-                key = progress_key(items, img_np) if progress_key is not None else None
+                key = _key_of(items, img_np)
                 # baseline_key 为 None（阶段外基线）时不得参与比较：None 是
                 # 「不归我管」信号而非可比较值，与阶段内值（"0"/"1"）比较
                 # 会把阶段刚出现误判为任务推进（实测「None」→「0」误确认，
@@ -1473,6 +1742,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                             continue
                         log(f"[{prefix}] 变化确认: 任务签名「{sig}」→「{sig2}」", "INFO")
                         progressed = True
+                        battle_fail_streak = 0
+                        battle_fail_pending = False
                         last_items = (items, img_np)
                         break
                     changed_once = False
@@ -1485,6 +1756,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                         continue
                     log(f"[{prefix}] 变化确认: 进度键「{baseline_key}」→「{key}」", "INFO")
                     progressed = True
+                    battle_fail_streak = 0
+                    battle_fail_pending = False
                     last_items = (items, img_np)
                     break
                 changed_once = False  # 变化未持续（OCR 抖动），回退正常轮询
@@ -1601,8 +1874,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 if _absent_tolerated(img):
                     # 剧情过渡：面板缺席不是完成证据——照常走对话框处理链
                     # （剧情点屏推进/已知选项/首选项兜底），等面板回归
-                    if stall_watch is not None:
-                        stall_watch.reset()  # 面板缺席：静止属正常，不补点
+                    _stall_reset()  # 面板缺席：静止属正常，不补点
                     _dialogs(items, img_np, img)
                     changed_once = False
                     continue
@@ -1612,15 +1884,17 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     if _task_gone_dialog_guard(win, extra_dialog_handler,
                         tpl_gate=dialog_tpl_gate,
                         extra_gate=dialog_extra_gate):
+                        _stall_reset()
                         changed_once = False
                         continue
                     if not task_seen:
                         return False, f"任务从未出现在追踪面板（跟踪 {rounds} 次点击，领取可能失败）"
                     return True, f"任务已从任务追踪中消失（本轮跟踪 {rounds} 次点击）"
+                _stall_reset()  # 面板瞬时漏读：暂停站定计时
                 changed_once = False  # 瞬时漏读：任务仍在，继续等待
                 continue
             task_seen = True
-            sig2 = _sig_of(items, img_np, task2)
+            task2, items, sig2 = _read_task(items, img_np, task2)
             if not sig2:
                 changed_once = False  # 链接行未检出：不作变化信号（过渡帧）
                 # 对话处理不随签名一起停摆：面板 OCR 持续不可读时
@@ -1632,7 +1906,10 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 # 看门狗同链补跑：签名不可读时分不清「任务已推进/寻路
                 # 已断」，人物站定且无对话时按同一规则补点链接。
                 dlg_handled = _dialogs(items, img_np, img)
-                _stall_guard(img, dlg_handled)
+                give_up = _stall_guard(img, dlg_handled, sig, items, img_np)
+                if give_up:
+                    round_timer.finish()
+                    return False, give_up
                 continue
             text_changed = not _signatures_similar(sig2, sig, ratio=signature_ratio)
             key = None
@@ -1640,7 +1917,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             if progress_key is not None:
                 # 进度键：点击后首轮建立基线，之后与基线比较（文字不变
                 # 仅颜色变化的任务推进，如封印完成绿字变红）
-                key = progress_key(items, img_np)
+                key = _key_of(items, img_np)
                 if first_poll:
                     baseline_key = key
                     first_poll = False
@@ -1656,6 +1933,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 # 避免任务无变化时重复点击任务绿字）
                 if changed_once:
                     progressed = True
+                    battle_fail_streak = 0
+                    battle_fail_pending = False
                     last_items = (items, img_np)
                     break
                 changed_once = True
@@ -1680,20 +1959,45 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             if reclick_watch is not None:
                 if dlg_handled:
                     reclick_watch.reset()
-                else:
-                    still_r = reclick_watch.seconds(img)
-                    if battle_reclick_at is not None \
-                            and battle_reclicks < BATTLE_RECLICK_MAX \
+                elif battle_reclick_at is not None:
+                    still_r = reclick_watch.seconds(img, win)
+                    if battle_reclicks < BATTLE_RECLICK_MAX \
                             and time.time() - battle_reclick_at \
                             >= BATTLE_RECLICK_GRACE \
                             and still_r >= BATTLE_RECLICK_STILL:
+                        # 战斗结束 + 对话收尾后任务仍未推进 = 本场战斗未胜
+                        # （五环：失败任务追踪与战斗前一致；不依赖战败台词）
+                        fail_handled = False
+                        if battle_reclicks == 0 and battle_fail_pending:
+                            battle_fail_pending = False
+                            battle_fail_streak += 1
+                            log(f"[{prefix}] 战斗结束任务未推进"
+                                f"（连续第 {battle_fail_streak} 次战斗失败）",
+                                "SYS")
+                            if battle_fail_handler is not None \
+                                    and battle_fail_streak >= battle_fail_limit:
+                                log(f"[{prefix}] 连续 {battle_fail_streak} 次"
+                                    f"战斗失败，执行战败处理", "WARN")
+                                try:
+                                    _t0 = time.time()
+                                    battle_fail_handler(win)
+                                    deadline += time.time() - _t0
+                                except Exception as e:
+                                    log(f"[{prefix}] 战败处理异常: {e}", "WARN")
+                                fail_handled = True
+                                battle_fail_streak = 0
+                                stall_reclicks = 0
+                                battle_reclick_at = time.time()
+                                reclick_watch.reset()
                         battle_reclick_at = time.time()
                         battle_reclicks += 1
                         ok_r, info_r = task_tracker.track_task(
                             win, title, green_order=green_order,
                             green_picker=green_picker,
                             fallback_keywords=fallback_keywords,
-                            pre_items=(items, img_np),
+                            # 战败处理（巫医）跑完后旧帧已过期（换图/对话框），
+                            # 重新截帧 OCR 再点任务链接
+                            pre_items=None if fail_handled else (items, img_np),
                             require_coord=require_coord)
                         reclick_watch.reset()
                         if ok_r:
@@ -1716,7 +2020,10 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # 计时；无对话框且静止 ≥STALL_RECHECK_SECONDS 补点一次任务
             # 追踪链接恢复寻路（2026-11-13 徐卿卿腿空等 300s 实测）。
             # 空签名帧同链补跑（见上方分支），不因面板文字不可读而失去兜底。
-            _stall_guard(img, dlg_handled)
+            give_up = _stall_guard(img, dlg_handled, sig, items, img_np)
+            if give_up:
+                round_timer.finish()
+                return False, give_up
         else:
             return False, f"第 {rounds} 轮跟踪后任务信息无变化（超时）"
     return False, f"跟踪任务超时（{timeout}s）"

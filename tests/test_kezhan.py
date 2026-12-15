@@ -2099,7 +2099,7 @@ def test_run_cycle_maps_vitality_limit_status(monkeypatch):
     monkeypatch.setattr(kezhan, "_ensure_zhanggui",
                         lambda w: ((413, 555), ""))
     monkeypatch.setattr(kezhan, "_claim_task",
-                        lambda w, pt: (False, kezhan.VITALITY_LIMIT_INFO))
+                        lambda w, pt: (False, kezhan.VITALITY_LIMIT_INFO, None))
     assert kezhan.run_cycle(object()) == \
         ("vitality_limit", kezhan.VITALITY_LIMIT_INFO)
 
@@ -2118,3 +2118,88 @@ def test_run_loop_stops_on_vitality_limit(monkeypatch):
         ("vitality_limit", kezhan.VITALITY_LIMIT_INFO))
     assert kezhan.run_loop(object()) == "活力值不足（已完成 0 次）"
     assert len(calls) == 1
+
+
+# ---- 领取对话链（2026-12-15：移除写死瑶池的快速链 + 确认帧复用） ----
+
+def test_claim_task_handles_task_dialog_and_returns_confirm_frame(monkeypatch):
+    """接取后任意任务引导对话走 DIALOG_OPTION_MAP 由 _handle_dialog_options
+    处理，校验命中返回确认帧（供 follow 首轮复用），不再写死瑶池选项。"""
+    frames = [
+        [("少侠有什么事吗", [435, 360, 930, 390], 0.98),
+         ("接取客栈任务", [440, 448, 640, 472], 0.99)],
+        [("商行提取货物，代为运送？", [435, 360, 930, 390], 0.98),
+         ("举手之劳，包在我身上。", [440, 448, 700, 472], 0.99)],
+        [],
+        [],
+    ]
+    calls = {"dialog": 0, "confirm": 0}
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return object()
+
+    win = _Win()
+    confirm_items = [("客栈[客栈任务]", [10, 240, 110, 270], 0.98)]
+    confirm_img = object()
+    monkeypatch.setattr(kezhan, "human_click", lambda *a, **k: None)
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
+    monkeypatch.setattr(kezhan, "_norm_dialog_present",
+                        lambda items, text: False)
+    monkeypatch.setattr(kezhan, "_handle_claim_vitality",
+                        lambda w, i, n: (False, None, False))
+    monkeypatch.setattr(
+        kezhan, "_click_green_option_once",
+        lambda w, items, img_np, text, prefix="":
+        any(text in it[0] for it in items))
+    monkeypatch.setattr(
+        kezhan, "_handle_dialog_options",
+        lambda w, items, img_np, frame=None:
+        any("举手之劳" in it[0] for it in items)
+        and (calls.__setitem__("dialog", calls["dialog"] + 1) or True))
+    it = iter(frames)
+    monkeypatch.setattr(kezhan.game_map, "ocr_regions",
+                        lambda img, regions: (next(it, []), None))
+
+    def _has_task_frame(w, title, fallback=()):
+        calls["confirm"] += 1
+        if calls["dialog"]:
+            return True, confirm_items, confirm_img
+        return False, None, None
+
+    monkeypatch.setattr(task_tracker, "has_task_frame", _has_task_frame)
+    ok, info, first_items = kezhan._claim_task(win, (413, 539))
+    assert ok is True and info == "已领取客栈任务"
+    assert first_items == (confirm_items, confirm_img)
+    assert calls["dialog"] == 1
+    # 接取点击后校验一次（未进追踪），第 4 轮确认命中
+    assert calls["confirm"] == 2
+
+
+def test_wait_claim_tracked_returns_confirmation_frame(monkeypatch):
+    """活力继续路径轮询命中后返回确认帧（供 follow 首轮复用）。"""
+    frame = ([("客栈[客栈任务]", [10, 240, 110, 270], 0.98)], object())
+    seq = [(False, None, None), (True, frame[0], frame[1])]
+    monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
+    monkeypatch.setattr(task_tracker, "has_task_frame",
+                        lambda w, title, fallback=(): seq.pop(0))
+    assert kezhan._wait_claim_tracked(object(), timeout=10) == frame
+
+
+def test_run_cycle_passes_claim_frame_to_follow(monkeypatch):
+    """领取成功：确认帧透传 _follow_kezhan → follow_task 首轮复用。"""
+    frame = ([("客栈[客栈任务]", [10, 240, 110, 270], 0.98)], object())
+    seen = []
+    monkeypatch.setattr(kezhan, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
+    monkeypatch.setattr(kezhan, "_has_task", lambda w: False)
+    monkeypatch.setattr(kezhan, "_ensure_zhanggui",
+                        lambda w: ((413, 555), ""))
+    monkeypatch.setattr(kezhan, "_claim_task",
+                        lambda w, pt: (True, "已领取客栈任务", frame))
+    monkeypatch.setattr(kezhan, "_follow_kezhan",
+                        lambda w, first_items=None:
+                        seen.append(first_items) or ("done", "ok"))
+    assert kezhan.run_cycle(object()) == ("done", "ok")
+    assert seen == [frame]
