@@ -322,6 +322,101 @@ def test_close_mini_map_still_open_clicks(monkeypatch):
     assert clicks == [(1111, 227, "primary")]
 
 
+# ---- 高性能关闭地图走 Alt+1/Alt+2 切换（2026-12-15 关图误点落到世界教训） ----
+# 跨地图传送时地图被游戏自动关闭，渐隐帧仍命中关闭模板；此时点击模板位置
+# 会落到游戏世界（右键=走到该点并取消自动寻路，修罗战败回灵兽村停在长寿村
+# (16,38) 直到超时）→ 高性能模式改用切换快捷键关图，不点击。
+
+def test_close_mini_map_high_perf_toggles_hotkey(monkeypatch):
+    """高性能：关闭小地图走 Alt+1 切换，不点击模板位置。"""
+    monkeypatch.setattr(game_map, "time", _Clock())
+    hits = [(1111, 227), (1111, 227), (1111, 227), None]
+    monkeypatch.setattr(
+        game_map, "match_frame_np",
+        lambda frame, icon, region=None, fallback=True:
+            hits.pop(0) if hits else None)
+    monkeypatch.setattr(game_map, "log", lambda *a, **k: None)
+    clicks, hotkeys = [], []
+    monkeypatch.setattr(game_map, "human_click",
+                        lambda win, x, y, button="primary":
+                        clicks.append((x, y, button)))
+    monkeypatch.setattr(game_map.app_utils, "high_perf_on", lambda: True)
+    monkeypatch.setattr(
+        game_map.app_utils, "press_alt_hotkey",
+        lambda win, key, label, prefix="":
+            hotkeys.append(key) or (True, "ok"))
+    ok, info = game_map.close_mini_map(_FrameWin())
+    assert ok is True and "Alt+1" in info
+    assert clicks == [] and hotkeys == ["1"]
+
+
+def test_close_world_map_high_perf_toggles_hotkey(monkeypatch):
+    """高性能：关闭世界地图走 Alt+2 切换（无右键点击/画布兜底）。"""
+    monkeypatch.setattr(game_map, "time", _Clock())
+    hits = [(280, 343), (280, 343), (280, 343), None]
+    monkeypatch.setattr(
+        game_map, "find_template",
+        lambda win, icon, threshold=0.8, region=None:
+            hits.pop(0) if hits else None)
+    monkeypatch.setattr(game_map, "log", lambda *a, **k: None)
+    clicks, hotkeys = [], []
+    monkeypatch.setattr(game_map, "human_click",
+                        lambda win, x, y, button="primary":
+                        clicks.append((x, y, button)))
+    monkeypatch.setattr(game_map.app_utils, "high_perf_on", lambda: True)
+    monkeypatch.setattr(
+        game_map.app_utils, "press_alt_hotkey",
+        lambda win, key, label, prefix="":
+            hotkeys.append(key) or (True, "ok"))
+    ok, info = game_map.close_world_map(_FrameWin())
+    assert ok is True and "Alt+2" in info
+    assert clicks == [] and hotkeys == ["2"]
+
+
+def test_close_world_map_guard_map_skips_click_when_position_changed(
+        monkeypatch):
+    """非高性能点击关闭 + 同帧位置守卫：位置已变（传送开始）→ 不点击等自关。"""
+    monkeypatch.setattr(game_map, "time", _Clock())
+    monkeypatch.setattr(game_map, "log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        game_map, "find_template",
+        lambda win, icon, threshold=0.8, region=None: (280, 343))
+    monkeypatch.setattr(game_map.app_utils, "high_perf_on", lambda: False)
+    monkeypatch.setattr(game_map, "read_map_position",
+                        lambda win, img=None: ("长寿村", 16, 38))
+    clicks = []
+    monkeypatch.setattr(game_map, "human_click",
+                        lambda win, x, y, button="primary":
+                        clicks.append((x, y, button)))
+    ok, info = game_map.close_world_map(_FrameWin(), guard_map="轮回司")
+    assert ok is False and "跳过" in info
+    assert clicks == []
+
+
+def test_close_world_map_guard_map_clicks_when_position_unchanged(
+        monkeypatch):
+    """非高性能 + 同帧位置仍在起始地图 → 正常右键点击关闭。"""
+    state = {"open": True}
+    monkeypatch.setattr(game_map, "time", _Clock())
+    monkeypatch.setattr(game_map, "log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        game_map, "find_template",
+        lambda win, icon, threshold=0.8, region=None:
+            (280, 343) if state["open"] else None)
+    monkeypatch.setattr(game_map.app_utils, "high_perf_on", lambda: False)
+    monkeypatch.setattr(game_map, "read_map_position",
+                        lambda win, img=None: ("轮回司", 18, 25))
+    clicks = []
+
+    def fake_click(win, x, y, button="primary"):
+        clicks.append((x, y, button))
+        state["open"] = False
+
+    monkeypatch.setattr(game_map, "human_click", fake_click)
+    ok, _info = game_map.close_world_map(_FrameWin(), guard_map="轮回司")
+    assert ok is True and clicks == [(280, 343, "secondary")]
+
+
 # ---- 地图打开失败诊断帧（2026-11-16 用户要求：失败瞬间截帧） ----
 
 class _DumpWin:

@@ -78,6 +78,7 @@ SHADU_WAYPOINTS = (                    # 目标地图坐标（2026-11-30 起唯�
     (126, 32),
     (66, 87),
     (27, 112),
+    (16,196),
     (33, 171),
     (111, 130),                        # 2026-11-12 用户新增第五路点
     (138, 111),                        # 2026-11-18 用户新增第六路点
@@ -110,7 +111,9 @@ SHADU_ABSENT_RESET = 5                 # 触发词连续缺失轮询数 → 状�
 # 步长 24 格——名字是世界浮字（2026-12-13 14:25 诊断帧角色[34,171]
 # 跨屏可见「怒雷修罗」），且相机实测约 0.048 格/px（map_nav
 # SPECIAL_WALK_SX，全屏宽 ≈66 格），相邻巡查点视野重叠充足；重复巡查
-# 兜住树木遮挡等漏读。
+# 兜住树木遮挡等漏读。巡查顺序 2026-12-16 修正：最近网格点起步按
+# 蛇形循环序推进（见 _shadu_patrol_pick）——旧全局最近贪心把底行
+# y=196 拖到第 56/63 点才扫到（实机怪物在 [16,196]）。
 SHADU_PATROL_BOUNDS = (6, 6, 150, 196)
 SHADU_PATROL_STEP = 24                 # 相邻巡查点间距（格）
 SHADU_PATROL_MISS_MAX = 3              # 同一点「点中但未接管」轮数上限，
@@ -406,7 +409,8 @@ def _shadu_patrol_points():
     """全图巡查网格点（蛇形行序）。
 
     包络与步长见 SHADU_PATROL_BOUNDS 注释（历史日志实测标定）。
-    行序蛇形只为行走连贯，实际取点由 _shadu_patrol_pick 就近选择。
+    蛇形行序即巡查推进顺序（2026-12-16 起由 _shadu_patrol_pick 按序
+    循环取点，相邻点间距 ≤ 步长，行内连贯）。
     """
     x0, y0, x1, y1 = SHADU_PATROL_BOUNDS
     xs = _shadu_axis_points(x0, x1, SHADU_PATROL_STEP)
@@ -419,10 +423,18 @@ def _shadu_patrol_points():
 
 
 def _shadu_patrol_pick(pos, seen):
-    """从巡查网格选离当前位置最近的未扫点，返回 (索引, 坐标)。
+    """按蛇形循环序取下一个未扫巡查点，返回 (索引, 坐标)。
 
-    当前位置在蟠桃园时按距离取最近（巡查中断/战斗后从脚下继续，
-    不横穿全图）；不在蟠桃园/位置不可读时按网格顺序取第一个未扫点。
+    2026-12-16 实机教训：旧实现每步都取「离当前位置最近的未扫点」的
+    全局贪心——从 (6,148) 起 (6,124)/(6,172) 等距时按索引选北侧，
+    角色一路向北扫完整张图上/中部，最底行 y=196（(6,196)/(30,196)
+    覆盖实机怪物 [16,196]）被推迟到第 56/63 点（约 15 分钟）。
+    现改为「最近网格点作轮转起点 + 蛇形顺序循环推进」：从离当前
+    位置最近的网格点起按 _shadu_patrol_points 的顺序逐个取未扫点
+    （扫完自动回绕）。蛇形相邻点间距 ≤ 步长（24 格），巡查中断/
+    战斗后仍从脚下附近继续、不横穿全图；整张图任意一行在至多
+    2×行宽+行高（≈39 点）内必然扫到，不再把贴边行拖到整轮末尾。
+    当前位置不在蟠桃园/位置不可读时按网格顺序取第一个未扫点。
     全部扫完返回 (None, None)，由调用方清空 seen 开始下一轮。
     """
     pts = _shadu_patrol_points()
@@ -431,11 +443,15 @@ def _shadu_patrol_pick(pos, seen):
         return None, None
     if pos is not None and pos[0].strip() == SHADU_MAP:
         px, py = pos[1], pos[2]
-        idx = min(remaining,
-                  key=lambda i: ((pts[i][0] - px) ** 2
-                                 + (pts[i][1] - py) ** 2, i))
-    else:
-        idx = remaining[0]
+        # 到达误差容差（10 格）< 半格距（12 格），落点最近网格点即刚扫点
+        start = min(range(len(pts)),
+                    key=lambda i: ((pts[i][0] - px) ** 2
+                                   + (pts[i][1] - py) ** 2, i))
+        for k in range(len(pts)):
+            idx = (start + k) % len(pts)
+            if idx not in seen:
+                return idx, pts[idx]
+    idx = remaining[0]
     return idx, pts[idx]
 
 

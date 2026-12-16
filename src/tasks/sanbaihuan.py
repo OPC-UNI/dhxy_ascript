@@ -3087,15 +3087,42 @@ def _give_level_inexact(text):
     return False
 
 
+def _give_name_inexact(text):
+    """给与物品名是否查不到任何登记（OCR 错字 → 2x 重识别）。
+
+    2026-12-16 实机：急人所急「三级不可培养配饰（或三级佩饰盒子）」被
+    1x 区域 OCR 读成「二级佩饰盒子」（2026-12-15 同样一次），文案要素
+    齐全（点雅誉+目标名）不触发旧重读条件，直接按未登记物品走全格悬停
+    白跑 90s，下一轮碰巧重读出三级才给出去。名字精确登记名/别名/类名
+    别名都查不到时先 2x 校正文案（2x 读出已登记名称才采用）；属性区间/
+    等级类别有专门解析与 2x 触发条件，不算未登记。
+    """
+    for offer in task_info.parse_give_offers(text):
+        name = offer.name
+        if item_catalog.find_all_by_name(name):
+            continue
+        if item_catalog.find_by_name(name) is not None:
+            continue
+        if item_catalog.alias_patterns(name):
+            continue
+        if parse_required_attr_range(name) \
+                or parse_required_attr_item(name)[0] is not None \
+                or parse_required_level_item(name) is not None:
+            continue
+        return True
+    return False
+
+
 def _give_text_best(win, text):
     """给与文案取更完整者：原帧文本 vs 追踪区 2x 重识别。
 
     只在文案缺要素、含天书残卷（卷号列表易丢字）、等级/属性数值读到
     不可能的值（「11~14」读成「1114」、「9-12属性」读成「912属性」）、
-    属性物品名查不到精确登记（「武帝袍」读成「武袍」）或等级类别查不到
-    登记（「宝宝装备」掉字）时重识别，其余环零开销；两份都可用时取
-    卷号更多/数值可信/名称可解析者（2x 实测能读回分隔符，2026-11-28
-    实机）。
+    属性物品名查不到精确登记（「武帝袍」读成「武袍」）、等级类别查不到
+    登记（「宝宝装备」掉字）或物品名查不到任何登记（「三级佩饰盒子」
+    读成「二级佩饰盒子」，2026-12-16）时重识别，其余环零开销；两份
+    都可用时取卷号更多/数值可信/名称可解析者（2x 实测能读回分隔符，
+    2026-11-28 实机）。
 
     卷号比较用集合差而不是个数（2026-12-03 实机）：动态跟踪区域的 1x
     读取把「天书残卷三或十」的最后「十」误读成「一」（{1,3}），追踪区
@@ -3108,8 +3135,10 @@ def _give_text_best(win, text):
     suspect = _give_spec_suspect(text)
     inexact = _give_attr_name_inexact(text)
     lv_inexact = _give_level_inexact(text)
+    name_inexact = _give_name_inexact(text)
     if _give_text_complete(text) and "天书残卷" not in text \
-            and not suspect and not inexact and not lv_inexact:
+            and not suspect and not inexact and not lv_inexact \
+            and not name_inexact:
         return text
     alt = _give_text_zoom(win)
     if not alt or alt == text:
@@ -3125,7 +3154,9 @@ def _give_text_best(win, text):
             or (inexact and _give_text_complete(alt)
                 and not _give_attr_name_inexact(alt)) \
             or (lv_inexact and _give_text_complete(alt)
-                and not _give_level_inexact(alt)):
+                and not _give_level_inexact(alt)) \
+            or (name_inexact and _give_text_complete(alt)
+                and not _give_name_inexact(alt)):
         fixed = (f"（卷号 {sorted(vols_text)}→{sorted(vols_alt)}）"
                  if vols_fixed else "")
         log(f"{TAG}给与文案 2x 重识别补全{fixed}：{alt[:60]}", "INFO")

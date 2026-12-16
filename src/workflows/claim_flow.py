@@ -208,6 +208,20 @@ def _read_minimap_task_filter(win, prefix, on_filter_state):
             "INFO")
 
 
+# 最近一次 open_claim_map 的起始地图名（关图守卫用，未知 None）
+_OPEN_CLAIM_FROM_MAP = None
+
+
+def claim_open_from_map():
+    """最近一次 open_claim_map 调用时的起始地图名（未知返回 None）。
+
+    非高性能模式点击关闭地图前的同帧位置守卫用：HUD 位置必须仍在这个
+    起始地图（跨地图传送开始/加载中位置读不出或已换图 → 不能点击，
+    否则点击落到游戏世界：右键=走到该点并取消自动寻路）。
+    """
+    return _OPEN_CLAIM_FROM_MAP
+
+
 def open_claim_map(win, pos=None, *, map_name, map_pos, prefix,
                    on_filter_state=None, click_fn=None, map_coord=None):
     """地图感知导航到领取地图的小地图领取点（世界地图/小地图自动选择）。
@@ -234,6 +248,8 @@ def open_claim_map(win, pos=None, *, map_name, map_pos, prefix,
     直点；无标定/越界/采样失败时回退固定像素点击（map_pos/click_fn），
     不再卡住重走领取点。
     """
+    global _OPEN_CLAIM_FROM_MAP
+    _OPEN_CLAIM_FROM_MAP = None
     img = win.capture(force_activate=False)
     if img is None:
         return False, "截图失败"
@@ -249,6 +265,7 @@ def open_claim_map(win, pos=None, *, map_name, map_pos, prefix,
         # 前台可能整体不渲染，旧路径每次白耗 36s 且整轮卡死（2026-11-25
         # 实机 32 次空转 20 分钟）。点击前单次悬停校验封顶 ~1.05s
         # （2026-11-28 加回，防面板几何漂移点偏；浮层不可用即放行）。
+        _OPEN_CLAIM_FROM_MAP = (pos[0].strip() if pos is not None else None)
         ok, info, _pt = map_nav.start_navigation(
             win, map_name, map_coord[0], map_coord[1],
             log_fn=lambda m: log(f"{prefix}{m}", "INFO"),
@@ -272,6 +289,7 @@ def open_claim_map(win, pos=None, *, map_name, map_pos, prefix,
         pos = None  # 失败路径期间地图开合过：位置重新读，不信旧帧
     if pos is None:
         pos = game_map.read_map_position(win, img=img)
+    _OPEN_CLAIM_FROM_MAP = pos[0].strip() if pos is not None else None
     if pos is not None and pos[0].strip() == map_name:
         ok, info = game_map.open_mini_map(win)
         if not ok:
@@ -307,6 +325,54 @@ def open_claim_map(win, pos=None, *, map_name, map_pos, prefix,
 # 重走领取点：点击后等待自动寻路启动，再按 2s 轮询等待到达信号。
 RELOCATE_START_WAIT = 1.0
 RELOCATE_POLL_INTERVAL = 2.0
+
+
+# ---- 到达等待「寻路被取消」恢复（2026-12-15 修罗战败轮回司→灵兽村教训）----
+# 战斗失败后跨图自动寻路（轮回司→灵兽村）在传送/关图竞态下可能被取消，
+# 人物停在途经地图不动；旧实现只轮询等到达直到 90s 超时（实测停在长寿村
+# (16,38) 干等 70s，用户手动点寻路才脱困）。位置读数连续 STUCK 秒不变
+# （调用方只在非战斗、无对话框、未到达时喂入）→ 判定寻路被取消，从当前
+# 位置重新开图寻路（最多 STUCK_RETRIES 次）。
+ARRIVE_STUCK_SECONDS = 8.0
+ARRIVE_STUCK_RETRIES = 2
+
+
+class ArrivalStuckWatch:
+    """到达等待期的「寻路被取消」检测：位置连续不变达到阈值即触发重寻路。
+
+    feed(pos, now) 返回 True 表示应重新寻路（已计一次重试）；pos 为 None
+    （加载/不可读）、pos 变化或调用方 reset() 都重新计时。
+    """
+
+    def __init__(self, stationary_sec=ARRIVE_STUCK_SECONDS,
+                 max_retries=ARRIVE_STUCK_RETRIES):
+        self.stationary_sec = stationary_sec
+        self.max_retries = max_retries
+        self._pos = None
+        self._since = 0.0
+        self.retries = 0
+
+    def reset(self):
+        """重置计时（到达/战斗/对话框/重新寻路后调用）。"""
+        self._pos = None
+        self._since = 0.0
+
+    def feed(self, pos, now):
+        """喂入一次同帧位置读数；返回 True = 判定寻路被取消、应重新寻路。"""
+        if pos is None:
+            self.reset()
+            return False
+        if pos != self._pos:
+            self._pos = pos
+            self._since = now
+            return False
+        if self.retries >= self.max_retries:
+            return False
+        if now - self._since >= self.stationary_sec:
+            self.retries += 1
+            self.reset()
+            return True
+        return False
 
 
 def relocate_to_claim_spot(win, *, prefix, map_name, open_map_fn, close_map_fn,

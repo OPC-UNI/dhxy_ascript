@@ -19,6 +19,7 @@ def _reset_claim_walk_state(monkeypatch):
     monkeypatch.setattr(wubei, "_claim_task_filter_on", None)
     monkeypatch.setattr(wubei, "_claim_map_kept_open", False)
     monkeypatch.setattr(wubei, "_claim_arrive_dialog_frame", None)
+    monkeypatch.setattr(wubei.claim_flow, "_OPEN_CLAIM_FROM_MAP", None)
     # 默认追踪面板不在场：_FakeWin 的 60x60 帧小于标题条模板，真实
     # panel_visible 会触发 cv2 尺寸断言且随 3s 全帧限频在用例间抖动。
     # 需要面板在场的用例自行 patch 为 True（后者覆盖本夹具）。

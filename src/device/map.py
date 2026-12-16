@@ -1150,13 +1150,24 @@ def open_mini_map_by_name(win, map_name, prefix="[地图] "):
 
 def close_map_if_open(win, icon, label, fallbacks=(), primary_button="secondary",
                       close_retries=3, confirm_wait=0.0, match_region=None,
-                      quiet=False, known_open=False, poll_step=0.3):
-    """检测地图（模板）是否打开，打开则点击模板位置关闭。
+                      quiet=False, known_open=False, poll_step=0.3,
+                      toggle_key=None, guard_map=None):
+    """检测地图（模板）是否打开，打开则关闭（高性能快捷键切换 / 非高性能点击模板位置）。
 
-    双帧确认后才点击（防瞬时误检）；confirm_wait > 0 时再等复检一次
+    双帧确认/确认等待后才动作（防瞬时误检）；confirm_wait > 0 时再等复检一次
     （世界地图用：点击城市/小地图目标后世界地图有时自动关闭、有时
-    仍打开——动画期的瞬态匹配会在复检时消失，避免误点击落到游戏
-    世界取消寻路；复检仍在才点击）。
+    仍打开——动画期的瞬态匹配会在复检时消失，避免误操作落到游戏
+    世界取消寻路；复检仍在才动作）。
+    toggle_key：高性能模式关闭走的切换快捷键（"1"=小地图 Alt+1、"2"=世界
+    地图 Alt+2，用户 2026-12-15 确认开/关均为切换式）。高性能下发键切换
+    关闭，不点击模板位置——跨地图传送时地图被游戏自动关闭，渐隐帧仍能
+    命中模板，此时点击会落到游戏世界（右键=走到该点并取消自动寻路；
+    2026-12-15 修罗战败从轮回司回灵兽村，关图右键撞上传送，人物停在长寿
+    村 (16,38) 直到超时）。键发不出去（窗口非前台等）回退下方点击路径。
+    None 时按 icon 自动判断（小地图/世界地图）。
+    guard_map：非高性能点击路径的同帧守卫——期望的 HUD 地图名。点击前
+    同帧读位置：读不出（加载/传送中）或地图名已变（已换图）→ 不点击
+    （地图正被传送自动关闭，点击会落到游戏世界），直接返回 False 等自关。
     match_region：匹配位置约束 (l,t,r,b)。小地图面板可拖动但实测
     限于右上区；锄遗聚宝小游戏等面板含相似图标会误匹配到屏幕中部
     （实测 (559,395)/(606,613) 连点不关），区域外匹配直接忽略。
@@ -1173,8 +1184,14 @@ def close_map_if_open(win, icon, label, fallbacks=(), primary_button="secondary"
     的开图确认排除）。
     poll_step：关闭后复检轮询间隔（默认 0.3s；已知打开的快速关闭可
     用 0.15s 更早返回）。
-    返回 (是否成功, 描述)。全部点击与复检结果打日志（排查多点一次）。
+    返回 (是否成功, 描述)。全部关闭动作与复检结果打日志（排查多点一次）。
     """
+    if toggle_key is None:
+        if icon == MINI_MAP_OPEN_ICON:
+            toggle_key = "1"
+        elif icon == WORLD_MAP_OPEN_ICON:
+            toggle_key = "2"
+
     def _find():
         if match_region is None:
             return find_template(win, icon)
@@ -1197,8 +1214,45 @@ def close_map_if_open(win, icon, label, fallbacks=(), primary_button="secondary"
                 log(f"[地图] 关闭{label}: 确认等待后已自动关闭（动画瞬态），不点击", "INFO")
             return True, f"{label}已自动关闭，无需点击"
         pt = pt2
+    if toggle_key is not None and app_utils.high_perf_on():
+        sent_any = False
+        for attempt in range(close_retries):
+            log(f"[地图] 关闭{label}: 第 {attempt + 1}/{close_retries} 次"
+                f" Alt+{toggle_key} 切换关闭", "INFO")
+            sent, _desc = app_utils.press_alt_hotkey(
+                win, toggle_key, f"关闭{label}", prefix="[地图] ")
+            if not sent:
+                break  # 热键发不出去（非前台等）：回退点击路径
+            sent_any = True
+            deadline = time.time() + 1.0
+            while time.time() < deadline:
+                time.sleep(poll_step)
+                if _find() is None:
+                    log(f"[地图] 关闭{label}: 复检已关闭"
+                        f"（第 {attempt + 1} 次切换生效）", "INFO")
+                    return True, f"{label}已 Alt+{toggle_key} 切换关闭"
+            if _find() is None:
+                log(f"[地图] 关闭{label}: 复检时已关闭", "INFO")
+                return True, f"{label}已关闭"
+            log(f"[地图] 关闭{label}: 切换后仍检测到打开，重试", "WARN")
+        if sent_any:
+            # 切换已发出但地图仍在：不再点击（可能在传送动画中），
+            # 交给调用方后续流程/下一轮处理
+            return False, f"{label}切换关闭失败（已重试 {close_retries} 次）"
+        # 热键未发出：回退原点击路径（pt 取最新位置）
+        pt = _find()
+        if pt is None:
+            return True, f"{label}已关闭"
     btn = "左" if primary_button == "primary" else "右"
     for attempt in range(close_retries):
+        if guard_map is not None:
+            # 同帧守卫：位置读不出（加载/传送中）或已换图 → 不点击
+            img = win.capture(force_activate=False)
+            pos = read_map_position(win, img=img) if img is not None else None
+            if pos is None or pos[0].strip() != guard_map:
+                log(f"[地图] 关闭{label}: 位置已变/读取失败（传送开始？），"
+                    f"跳过点击等地图自关", "INFO")
+                return False, f"{label}位置已变/读取失败，跳过关闭点击"
         log(f"[地图] 关闭{label}: 第 {attempt + 1}/{close_retries} 次"
             f"{btn}键点击模板位置 @ ({pt[0]},{pt[1]})", "INFO")
         human_click(win, pt[0], pt[1], button=primary_button)
@@ -1226,39 +1280,44 @@ def close_map_if_open(win, icon, label, fallbacks=(), primary_button="secondary"
     return False, f"{label}关闭失败（已重试 {close_retries} 次主点击）"
 
 
-def close_world_map(win, quiet=False):
-    """关闭世界地图（若打开）：模板位置右键，画布兜底。返回 (是否成功, 描述)。
+def close_world_map(win, quiet=False, guard_map=None):
+    """关闭世界地图（若打开）：高性能 Alt+2 切换，非高性能模板位置右键+画布兜底。
+    返回 (是否成功, 描述)。
 
     带 1s 确认等待：点击城市/小地图目标后世界地图有时自动关闭、有时
-    仍打开（用户实测）——等待后复检仍在才点击，动画期的瞬态匹配
-    （误检点击会落到游戏世界取消寻路）在复检时消失、不点击。
+    仍打开（用户实测）——等待后复检仍在才关闭，动画期的瞬态匹配
+    （误操作会落到游戏世界取消寻路）在复检时消失、不动作。
+    guard_map：非高性能点击路径的同帧位置守卫（见 close_map_if_open）。
     """
     return close_map_if_open(win, WORLD_MAP_OPEN_ICON, "世界地图",
                              fallbacks=(MAP_CANVAS_POS,), primary_button="secondary",
-                             confirm_wait=1.0, quiet=quiet)
+                             confirm_wait=1.0, quiet=quiet,
+                             toggle_key="2", guard_map=guard_map)
 
 
-def close_mini_map(win, quiet=False):
-    """关闭小地图（若打开）：模板位置左键，无画布兜底（右键会点到
-    游戏世界取消寻路）。匹配限定右上区（MINI_MAP_REGION）——小地图
+def close_mini_map(win, quiet=False, guard_map=None):
+    """关闭小地图（若打开）：高性能 Alt+1 切换，非高性能模板位置左键，无画布兜底
+    （右键会点到游戏世界取消寻路）。匹配限定右上区（MINI_MAP_REGION）——小地图
     面板可拖动但限于右上，锄遗聚宝小游戏等面板的相似图标误匹配在
     屏幕中部时直接忽略。返回 (是否成功, 描述)。
 
     带 1s 确认等待（2026-11-15 对齐世界地图）：跨地图传送时小地图
     随传送自动关闭，关闭动画期间仍能双帧匹配到渐隐帧——确认等待后
-    复检消失即不点击。否则点击落到游戏世界取消寻路、把人物带走
+    复检消失即不动作。否则点击落到游戏世界取消寻路、把人物带走
     （玄枢轶闻跨地图领取实测：点了关闭的 5 轮全失败、没点的 2 轮全成功）。
+    guard_map：非高性能点击路径的同帧位置守卫（见 close_map_if_open）。
     """
     return close_map_if_open(win, MINI_MAP_OPEN_ICON, "小地图",
                              primary_button="primary",
                              match_region=MINI_MAP_REGION,
-                             confirm_wait=1.0, quiet=quiet)
+                             confirm_wait=1.0, quiet=quiet,
+                             toggle_key="1", guard_map=guard_map)
 
 
 def close_maps(win, quiet=False):
     """关闭打开的地图（小地图在上层，先关）。小地图与世界地图关闭均带
-    1s 确认等待（见 close_mini_map / close_world_map），只在复检仍打开
-    时点击——关闭动画瞬态匹配不点击（点击会落到游戏世界取消寻路）。
+    1s 确认等待（见 close_mini_map / close_world_map），复检仍打开才动作
+    （高性能走 Alt+1/Alt+2 切换，非高性能点击模板位置）。
 
     返回是否有地图处于打开/关闭动画中（调用方据此决定是否等关闭动画；
     两个地图本来就没开时返回 False）。"""

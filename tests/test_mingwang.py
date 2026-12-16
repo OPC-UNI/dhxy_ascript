@@ -1550,6 +1550,44 @@ def test_shadu_patrol_grid_covers_map_bounds():
         <= mingwang.SHADU_PATROL_STEP + 1
 
 
+def test_shadu_patrol_pick_sweeps_serpentine_not_global_nearest():
+    """巡查按蛇形循环序推进：底行不再被全局最近贪心拖到第 56 点。
+
+    2026-12-16 实机：扫完 y=148 行西端 (6,148) 后，旧全局最近贪心因
+    (6,124)/(6,172) 等距按索引选北，一路向北扫完整张图上半部，底行
+    y=196（(6,196)/(30,196) 覆盖实机怪物 [16,196]）直到第 56/63 点
+    才到。现应从最近网格点起步沿蛇形顺序推进，底行 2 步内到达。
+    """
+    pts = mingwang._shadu_patrol_points()
+    # 固定路点终点附近切入巡查：最近点起步后沿蛇形推进到底行
+    pos = (mingwang.SHADU_MAP, 33, 171)
+    seen = set()
+    picks = []
+    for _ in range(3):
+        idx, target = mingwang._shadu_patrol_pick(pos, seen)
+        picks.append(target)
+        seen.add(idx)
+        pos = (mingwang.SHADU_MAP, target[0], target[1])
+    assert picks == [(30, 172), (6, 172), (6, 196)]
+    # 整轮按序扫完全部网格点（不重复不遗漏），扫完才返回 None
+    pos = (mingwang.SHADU_MAP, 33, 171)
+    seen = set()
+    order = []
+    while True:
+        idx, target = mingwang._shadu_patrol_pick(pos, seen)
+        if idx is None:
+            break
+        assert idx not in seen
+        order.append(target)
+        seen.add(idx)
+        pos = (mingwang.SHADU_MAP, target[0], target[1])
+    assert len(order) == len(pts) and set(order) == set(pts)
+    # 除整轮回绕那一步外相邻巡查点间距 ≤ 步长（从脚下连续推进不跳图）
+    steps = [max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+             for a, b in zip(order, order[1:])]
+    assert sum(1 for s in steps if s > mingwang.SHADU_PATROL_STEP) <= 1
+
+
 def test_shadu_search_switches_to_patrol_after_waypoints(monkeypatch):
     """固定路点全部未找到 → 切全图巡查；下一次搜索走巡查网格点。"""
     calls = []

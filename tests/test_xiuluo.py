@@ -24,6 +24,7 @@ def _reset_claim_walk_state(monkeypatch):
     monkeypatch.setattr(xiuluo, "_claim_task_filter_on", None)
     monkeypatch.setattr(xiuluo, "_claim_map_kept_open", False)
     monkeypatch.setattr(xiuluo, "_claim_arrive_dialog_frame", None)
+    monkeypatch.setattr(claim_flow, "_OPEN_CLAIM_FROM_MAP", None)
 
 
 class _FakeClock:
@@ -455,6 +456,73 @@ def test_walk_to_claim_spot_closes_map_when_filter_off(monkeypatch):
     assert ok is True
     assert auto == [] and closed == [1]
     assert xiuluo._claim_map_kept_open is False
+
+
+# ---- 2026-12-15 战败从轮回司回灵兽村停在长寿村：关图防误点 + 停滞恢复 ----
+
+def test_close_claim_map_high_perf_toggles_minimap(monkeypatch):
+    """高性能：关小地图走 Alt+1 切换，不点击 X 模板（防传送时点到世界）。"""
+    win = _FakeWin()
+    monkeypatch.setattr(xiuluo.game_map, "match_frame_np",
+                        lambda *a, **k: (1085, 217))
+    monkeypatch.setattr(xiuluo.game_map, "is_mini_map_open", lambda w: False)
+    monkeypatch.setattr(xiuluo.app_utils, "high_perf_on", lambda: True)
+    hotkeys, clicks = [], []
+    monkeypatch.setattr(
+        xiuluo.app_utils, "press_alt_hotkey",
+        lambda w, key, label, prefix="":
+            hotkeys.append(key) or (True, "ok"))
+    monkeypatch.setattr(xiuluo, "human_click", lambda *a, **k: clicks.append(a))
+    monkeypatch.setattr(xiuluo.claim_flow, "claim_open_from_map",
+                        lambda: "灵兽村")
+    world = []
+    monkeypatch.setattr(xiuluo.game_map, "close_world_map",
+                        lambda w, quiet=False, **k: world.append(k))
+    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(xiuluo, "log", lambda *a, **k: None)
+    assert xiuluo._close_claim_map_before_arrival(win) is False
+    assert hotkeys == ["1"] and clicks == [] and world == [{}]
+
+
+def test_close_claim_map_guard_skips_during_cross_map_transition(monkeypatch):
+    """非高性能 + 跨图：关图前位置已变（传送开始）→ 不点击、不关图等自关。"""
+    win = _FakeWin()
+    monkeypatch.setattr(xiuluo.app_utils, "high_perf_on", lambda: False)
+    monkeypatch.setattr(xiuluo.claim_flow, "claim_open_from_map",
+                        lambda: "轮回司")
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda w, img=None: ("长寿村", 16, 38))
+    monkeypatch.setattr(xiuluo.game_map, "match_frame_np",
+                        lambda *a, **k: (1085, 217))
+    clicks, world = [], []
+    monkeypatch.setattr(xiuluo, "human_click", lambda *a, **k: clicks.append(a))
+    monkeypatch.setattr(xiuluo.game_map, "close_world_map",
+                        lambda w, quiet=False, **k: world.append(k))
+    monkeypatch.setattr(xiuluo, "log", lambda *a, **k: None)
+    assert xiuluo._close_claim_map_before_arrival(win) is False
+    assert clicks == [] and world == []
+
+
+def test_walk_to_claim_spot_stuck_relocates_when_path_cancelled(monkeypatch):
+    """寻路被取消停在途中地图不动 → 8s 后重新开图寻路（不再干等 90s 超时）。"""
+    clock = _FakeClock()
+    clock.t = 1000.0
+    win = _FakeWin()
+    monkeypatch.setattr(xiuluo, "time", clock)
+    monkeypatch.setattr(xiuluo, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo.game_map, "match_frame_np", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda w, img=None: ("长寿村", 16, 38))
+    opens = []
+    monkeypatch.setattr(xiuluo, "_open_claim_map",
+                        lambda w, pos=None: opens.append(pos) or (True, "已点击"))
+    monkeypatch.setattr(xiuluo, "_close_claim_map_before_arrival",
+                        lambda w: False)
+    monkeypatch.setattr(xiuluo, "log", lambda *a, **k: None)
+    ok, _info = xiuluo._walk_to_claim_spot(win)
+    assert ok is False  # 位置一直不变：最终超时；但期间已重新寻路
+    assert len(opens) == 1 + claim_flow.ARRIVE_STUCK_RETRIES
 
 
 def test_task_state_panel_closed(monkeypatch):

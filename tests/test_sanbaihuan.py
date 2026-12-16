@@ -791,6 +791,36 @@ def test_give_text_best_zooms_when_level_category_unregistered(monkeypatch):
     assert len(calls) == 1
 
 
+def test_give_text_best_zooms_when_item_name_unregistered_ocr(monkeypatch):
+    """物品名查不到登记（三级→二级 OCR 错字）触发 2x 重识别。
+
+    2026-12-16 实机：急人所急「三级不可培养配饰（或三级佩饰盒子）」被
+    1x 区域 OCR 读成「二级佩饰盒子」；文案要素齐全不触发旧重读条件，
+    按未登记物品全格悬停白跑 90s 才等到下一轮重读出三级。名字查不到
+    登记先 2x 复核，2x 读出已登记名称即采用；已登记物品与属性区间
+    不重读。
+    """
+    bad = ("任务追踪·急人所急[江湖历练任务]快去找到一个二级不可培养配饰"
+           "（或二级佩饰盒子）（2点雅誉），并将其交给云紫仙")
+    good = ("任务追踪·急人所急[江湖历练任务]快去找到一个三级不可培养配饰"
+            "（或三级佩饰盒子）（2点雅誉），并将其交给云紫仙")
+    calls = []
+    monkeypatch.setattr(sb, "_give_text_zoom",
+                        lambda win: (calls.append(1), good)[1])
+    best = sb._give_text_best(object(), bad)
+    assert best == good
+    assert sb.task_info.parse_give_offers(best)[0].name == "三级佩饰盒子"
+    assert len(calls) == 1
+    # 已登记物品：零额外 OCR
+    assert sb._give_text_best(object(), good) == good
+    assert len(calls) == 1
+    # 属性区间有专门解析：不因查不到登记而重读
+    rng = ("任务追踪·急人所急[江湖历练任务]快去找到一个9-12属性的炼妖石"
+           "(2点雅誉)，并将其交给云紫仙")
+    assert sb._give_text_best(object(), rng) == rng
+    assert len(calls) == 1
+
+
 def test_give_panel_log_escalates_after_three_failures(monkeypatch):
     """旧给与面板连续失败 3 次升级一条 ERROR，恢复后重新武装（用户规则）。
 

@@ -581,6 +581,47 @@ def test_open_claim_map_pos_reused_skips_position_read(monkeypatch):
     assert calls["read_pos"] == []  # 同帧复用：不再读位置
 
 
+def test_open_claim_map_records_from_map(monkeypatch):
+    """记录起始地图名（非高性能关图同帧位置守卫用）。"""
+    _patch_open_env(monkeypatch)
+    from src.device import map_nav
+    monkeypatch.setattr(map_nav, "start_navigation",
+                        lambda *a, **k: (True, "ok", (1, 1)))
+    claim_flow.open_claim_map(
+        _FrameWin(), ("轮回司", 18, 25), map_name="灵兽村",
+        map_pos=(627, 397), prefix="[测试]", map_coord=(120, 88))
+    assert claim_flow.claim_open_from_map() == "轮回司"
+    # 非坐标路径（pos=None 自行读位置）同样记录
+    ok, _info = claim_flow.open_claim_map(
+        _FrameWin(), None, map_name="宝象国", map_pos=(1, 2),
+        prefix="[测试]")
+    assert ok is True and claim_flow.claim_open_from_map() == "宝象国"
+
+
+def test_arrival_stuck_watch_triggers_then_caps():
+    """到达等待寻路被取消检测：位置连续不变达阈值触发重寻路，上限封顶。"""
+    w = claim_flow.ArrivalStuckWatch(stationary_sec=8.0, max_retries=2)
+    pos = ("长寿村", 16, 38)
+    assert w.feed(pos, 0.0) is False
+    assert w.feed(pos, 7.9) is False
+    assert w.feed(pos, 8.0) is True   # 8s 不变 → 判定寻路被取消（第 1 次）
+    assert w.retries == 1
+    assert w.feed(pos, 9.0) is False  # 重新计时
+    assert w.feed(pos, 17.0) is True  # 第 2 次
+    assert w.retries == 2
+    assert w.feed(pos, 18.0) is False
+    assert w.feed(pos, 30.0) is False  # 达到上限不再触发
+    # 位置变化 / 读不出（None）重新计时
+    w2 = claim_flow.ArrivalStuckWatch(stationary_sec=8.0, max_retries=2)
+    assert w2.feed(pos, 0.0) is False
+    assert w2.feed(pos, 5.0) is False
+    assert w2.feed(("长寿村", 17, 38), 8.0) is False
+    assert w2.feed(("长寿村", 17, 38), 13.0) is False
+    assert w2.feed(None, 15.0) is False
+    assert w2.feed(("长寿村", 17, 38), 16.0) is False
+    assert w2.feed(("长寿村", 17, 38), 24.0) is True
+
+
 def test_relocate_returns_on_arrival(monkeypatch):
     clock = _Clock()
     monkeypatch.setattr(claim_flow, "time", clock)

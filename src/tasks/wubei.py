@@ -1332,29 +1332,56 @@ def _close_claim_map_before_arrival(win):
     game_map.close_maps 的 3 次重试只会刷 WARN、白耗 ~4s（2026-11-16
     实机日志 18:23）。非对话框原因关不掉时回退标准 close_maps。
     返回是否因自动领取对话框保留地图。
+
+    2026-12-15 关图防误点（修罗战败从轮回司回灵兽村停在长寿村教训，同款）：
+    - 高性能模式：小地图/世界地图分别走 Alt+1/Alt+2 切换关闭（用户确认
+      切快捷键开/关均为切换式），不点击模板位置，绝不会点到游戏世界；
+    - 非高性能模式（点击关闭）+ 跨地图寻路：关闭前同帧读 HUD 位置守卫——
+      位置读不出（加载/传送中）或已不是起始地图 → 地图正被传送自动关闭，
+      此时点击会落到游戏世界（右键=走到该点并取消自动寻路），跳过等自关
+      （世界地图关闭的守卫在 close_world_map 的 guard_map 内）。
     """
     global _claim_map_kept_open
     img = win.capture(force_activate=False)
-    if img is not None:
-        bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
-        pt = game_map.match_frame_np(
-            bgr, game_map.MINI_MAP_OPEN_ICON,
-            region=game_map.MINI_MAP_REGION, fallback=False)
-        if pt is not None:
+    if img is None:
+        return False
+    from_map = claim_flow.claim_open_from_map()
+    hp = app_utils.high_perf_on()
+    cross = bool(from_map and from_map != BAOXIANGGUO)
+    if not hp and cross:
+        pos = game_map.read_map_position(win, img=img)
+        if pos is None or pos[0].strip() != from_map:
+            log("[五倍] 关图前位置已变/读取失败（传送开始？），"
+                "不点击等地图自关", "INFO")
+            return False
+    bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+    pt = game_map.match_frame_np(
+        bgr, game_map.MINI_MAP_OPEN_ICON,
+        region=game_map.MINI_MAP_REGION, fallback=False)
+    if pt is not None:
+        if hp:
+            sent, _ = app_utils.press_alt_hotkey(
+                win, "1", "关闭小地图", prefix="[地图] ")
+            if not sent:
+                human_click(win, pt[0], pt[1])
+        else:
             human_click(win, pt[0], pt[1])
-            time.sleep(0.5)
-            if game_map.is_mini_map_open(win):
-                if _claim_task_filter_on is not False:
-                    auto = claim_flow.wait_auto_claim_dialog(
-                        win, CLAIM_OPTION_NEEDLES, timeout=0.0)
-                    if auto is not None:
-                        _claim_map_kept_open = True
-                        log("[五倍] 领取对话框已自动弹出（模态），保留地图",
-                            "SYS")
-                        return True
-                game_map.close_maps(win)  # 非对话框原因：标准重试
-                return False
-    game_map.close_world_map(win, quiet=True)
+        time.sleep(0.5)
+        if game_map.is_mini_map_open(win):
+            if _claim_task_filter_on is not False:
+                auto = claim_flow.wait_auto_claim_dialog(
+                    win, CLAIM_OPTION_NEEDLES, timeout=0.0)
+                if auto is not None:
+                    _claim_map_kept_open = True
+                    log("[五倍] 领取对话框已自动弹出（模态），保留地图",
+                        "SYS")
+                    return True
+            game_map.close_maps(win)  # 非对话框原因：标准重试
+            return False
+    world_kwargs = {"quiet": True}
+    if not hp and cross:
+        world_kwargs["guard_map"] = from_map
+    game_map.close_world_map(win, **world_kwargs)
     return False
 
 
@@ -1465,12 +1492,14 @@ def _walk_to_claim_spot(win, just_returned=False):
     polls = 0
     _walk_pos = None
     pos_seen = False
+    stuck = claim_flow.ArrivalStuckWatch()
     while time.time() < deadline:
         img = win.capture(force_activate=False)
         if img is None:
             time.sleep(2.0)
             continue
         if is_in_battle_frame(img):
+            stuck.reset()
             time.sleep(2.0)
             continue
         frame = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
@@ -1509,6 +1538,23 @@ def _walk_to_claim_spot(win, just_returned=False):
             if _find_claim_option(items_d, img_np_d) is not None:
                 log("[五倍] 已到达领取点附近（领取对话框已自动弹出）", "SYS")
                 return True, "已到达领取点附近（领取对话框已自动弹出）"
+        # 寻路被取消恢复（同修罗 2026-12-15）：位置读数连续 8s 不变且
+        # 无对话框 → 判定寻路被取消，从当前位置重新开图寻路
+        if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+            stuck.reset()
+        elif stuck.feed(_walk_pos, time.time()):
+            log(f"[五倍] 寻路异常：位置停在 {_walk_pos[0]}"
+                f"[{_walk_pos[1]},{_walk_pos[2]}] 未动"
+                f"（第 {stuck.retries}/{stuck.max_retries} 次），"
+                f"判定寻路被取消，重新寻路", "WARN")
+            ok2, info2 = _open_claim_map(win, _walk_pos)
+            if ok2:
+                log("[五倍] 已点击宝象国小地图领取点位置，重新寻路中", "SYS")
+                time.sleep(1.0)
+                if _close_claim_map_before_arrival(win):
+                    return True, "已到达领取点附近（领取对话框已自动弹出）"
+            else:
+                log(f"[五倍] 重新寻路失败: {info2}", "WARN")
         if polls % 5 == 0:
             log(f"[五倍] 前往领取点中... 当前位置: {_walk_pos or '识别失败'}", "INFO")
         time.sleep(2.0)
