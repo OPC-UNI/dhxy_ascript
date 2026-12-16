@@ -82,36 +82,3 @@ def test_save_dialog_fields_and_result(monkeypatch):
         "JSON 文件 (*.json)", "*.json", "所有文件 (*.*)", "*.*", ""]
 
 
-def test_open_dialog_flags_and_owner(monkeypatch):
-    seen = {}
-
-    def on_open(ptr):
-        ofn = ptr._obj
-        seen["title"] = ctypes.wstring_at(ofn.lpstrTitle)
-        seen["flags"] = ofn.Flags
-        seen["defext"] = ofn.lpstrDefExt
-        seen["owner"] = ofn.hwndOwner
-        _set_file(ofn, "E:/导入/方案.json")
-        return 1
-
-    _install(monkeypatch, _FakeComdlg(on_open=on_open))
-    path = schemes.pick_open_path(owner_hwnd=4321)
-
-    assert path == "E:/导入/方案.json"
-    assert seen["title"] == "导入配置方案"
-    assert seen["owner"] == 4321
-    assert seen["defext"] is None
-    assert seen["flags"] & schemes._OFN_FILEMUSTEXIST
-    assert not seen["flags"] & schemes._OFN_OVERWRITEPROMPT
-
-
-def test_cancel_returns_empty(monkeypatch):
-    _install(monkeypatch, _FakeComdlg(save_ret=0, open_ret=0, ext_error=0))
-    assert schemes.pick_save_path("x.json") == ""
-    assert schemes.pick_open_path() == ""
-
-
-def test_dialog_error_raises(monkeypatch):
-    _install(monkeypatch, _FakeComdlg(save_ret=0, ext_error=0x1001))
-    with pytest.raises(OSError, match="0x1001"):
-        schemes.pick_save_path("x.json")

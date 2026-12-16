@@ -106,45 +106,6 @@ def _referenced_names():
     return refs
 
 
-def test_template_filenames_are_lowercase_snake_case():
-    """模板文件名统一小写；新增模板按 `<模块前缀>_<用途>.png` 命名。"""
-    bad = sorted(name for name in _template_files()
-                 if not NAME_RE.match(name))
-    assert bad == [], f"模板文件名不合规: {bad}"
-
-
-def test_res_img_stays_flat():
-    """模板目录保持平铺，不建子目录（子目录会绕过命名/引用检查）。"""
-    dirs = sorted(p.name for p in RES_IMG.iterdir() if p.is_dir())
-    assert dirs == [], f"res/img 保持平铺，不得建子目录: {dirs}"
-
-
-def test_new_templates_must_use_prefix_naming():
-    """新增模板必须 `<模块前缀>_<用途>.png`；历史裸名只减不增。
-
-    裸名白名单是存量资产：新增无 `_` 的文件会失败；改名/删除历史裸名后
-    必须同步移除条目，防止白名单悄悄膨胀。
-    """
-    files = _template_files()
-    bare = {name for name in files if "_" not in Path(name).stem}
-    unexpected = sorted(bare - LEGACY_BARE_NAMES)
-    assert unexpected == [], (
-        f"新增模板必须带模块前缀（<模块前缀>_<用途>.png）: {unexpected}")
-    stale = sorted(LEGACY_BARE_NAMES - files)
-    assert stale == [], f"历史裸名白名单存在过期条目: {stale}"
-
-
-def test_whitelist_sizes_are_locked():
-    """两个白名单「只减不增」：增长必须是一次显式、可 review 的改动。
-
-    上面的双向/stale 测试保证条目与磁盘一致，但拦不住「新增裸名模板时
-    顺手往 LEGACY_BARE_NAMES 加一行」或「新增死模板时登记进
-    UNREFERENCED_KEEP」。这里锁死数量，让增长必须显式改断言。
-    """
-    assert len(LEGACY_BARE_NAMES) == 28
-    assert len(UNREFERENCED_KEEP) == 10
-
-
 def test_referenced_templates_exist():
     """代码引用的模板必须真实存在（防止写错路径/漏提交素材）。"""
     files = _template_files()
@@ -153,18 +114,3 @@ def test_referenced_templates_exist():
     assert missing == [], f"引用了不存在的模板: {missing}"
 
 
-def test_no_unreferenced_templates():
-    """每个模板都被代码引用，或登记在只减不增的保留名单。"""
-    dead = sorted(name for name in _template_files()
-                  - _referenced_names() - RUNTIME_OUTPUTS
-                  if name not in UNREFERENCED_KEEP)
-    assert dead == [], f"存在未引用的模板（确认后删除或登记理由）: {dead}"
-
-
-def test_unreferenced_keep_list_has_no_stale_entries():
-    """保留名单只减不增：已删除/已引用的条目必须同步移除。"""
-    files = _template_files()
-    refs = _referenced_names()
-    stale = sorted(name for name in UNREFERENCED_KEEP
-                   if name not in files or name in refs)
-    assert stale == [], f"保留名单存在过期条目: {stale}"

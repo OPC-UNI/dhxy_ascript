@@ -49,50 +49,6 @@ def _patch_battle_only_env(monkeypatch, tab):
     return entered
 
 
-def test_task_start_user_abort_returns_cleanly(monkeypatch):
-    calls = _patch_log(monkeypatch)
-
-    def _abort():
-        raise app_utils.UserAbort("检测到鼠标位于屏幕角落")
-
-    monkeypatch.setattr(main, "_task_start_body", _abort)
-    main.task_start()  # 不应抛出
-    assert calls and calls[0][1] == "WARN"
-    assert "屏幕角落" in calls[0][0]
-    assert "任务中止" in calls[0][0]
-
-
-def test_task_start_exception_logs_traceback_then_reraises(monkeypatch):
-    calls = _patch_log(monkeypatch)
-
-    def _boom():
-        raise ValueError("boom-原因细节")
-
-    monkeypatch.setattr(main, "_task_start_body", _boom)
-    with pytest.raises(ValueError):
-        main.task_start()
-    assert calls and calls[0][1] == "ERROR"
-    assert "Traceback" in calls[0][0]
-    assert "boom-原因细节" in calls[0][0]
-
-
-def test_battle_only_loop_not_logged_in_skips_battle(monkeypatch):
-    calls = _patch_log(monkeypatch)
-    entered = _patch_battle_only_env(monkeypatch, main.game.GAME_TITLE)
-    main._battle_only_loop(object())  # 不应抛异常，直接返回
-    assert not entered.is_set()      # 未登录：战斗线程不启动
-    assert any("未登录" in msg for msg, _ in calls)
-
-
-def test_battle_only_loop_runs_battle_until_thread_exits(monkeypatch):
-    calls = _patch_log(monkeypatch)
-    entered = _patch_battle_only_env(monkeypatch, "测试角色")
-    main._battle_only_loop(object())  # 战斗线程 mock 立即退出，循环随之收尾
-    assert entered.is_set()           # 已登录：战斗监控线程已启动
-    assert any("仅战斗模式" in msg for msg, _ in calls)
-    assert any("战斗监控线程已退出" in msg for msg, _ in calls)
-
-
 def test_openblas_threads_limited_before_numpy_import():
     """OpenBLAS 默认按逻辑核数建线程池，导入 numpy 时每线程提交 ~32MB
     （16 核实测 ≈ 499MB），而本项目没有任何 BLAS 调用。main.py 必须在

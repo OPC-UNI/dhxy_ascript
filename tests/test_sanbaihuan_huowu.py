@@ -41,43 +41,6 @@ def _special_icon():
     return p
 
 
-def test_classify_cell_templates_empty_special():
-    for letter, tpl in _TPL.items():
-        for dx, dy in ((0, 0), (2, -2), (-2, 2)):
-            assert hw.classify_cell(_cell_patch(tpl, dx, dy)) == letter
-    # 空位：平色暗格
-    assert hw.classify_cell(_cell_patch()) == "."
-    # 模板之外的棋子一律按特殊棋子处理（用户规则：普通棋子只有五种）
-    assert hw.classify_cell(_cell_patch(_special_icon())) == "?"
-
-
-def test_locate_follows_dragged_panel():
-    h, w = _SPINE.shape[:2]
-    frame = np.full((831, 1378, 3), 20, np.uint8)
-    x, y = 306, 315                       # 实测拖动后的书脊位置（默认 350,300）
-    frame[y:y + h, x:x + w] = _SPINE
-    origin = hw.locate(frame, fallback=True)
-    assert origin == (x + w // 2 + hw.GRID_FROM_SPINE[0],
-                      y + h // 2 + hw.GRID_FROM_SPINE[1])
-    assert hw.is_ready(frame)
-    # 面板不在场
-    assert hw.locate(np.full((831, 1378, 3), 20, np.uint8)) is None
-    assert hw.read_board(np.full((831, 1378, 3), 20, np.uint8)) is None
-
-
-def test_is_ready_deep_check_finds_far_panel(monkeypatch):
-    """面板被拖出条带：限频全帧兜底仍被发现（跟踪线程要能接管）。"""
-    h, w = _SPINE.shape[:2]
-    frame = np.full((831, 1378, 3), 20, np.uint8)
-    frame[300:300 + h, 700:700 + w] = _SPINE      # 条带 (240..500) 之外
-    monkeypatch.setattr(hw, "_LAST_FULL_CHECK", 0.0)
-    assert hw.is_ready(frame)
-    # 限频：紧接着的下一帧不再做全帧搜索
-    frame2 = np.full((831, 1378, 3), 20, np.uint8)
-    frame2[300:300 + h, 700:700 + w] = _SPINE
-    assert not hw.is_ready(frame2)
-
-
 def test_read_board_synthetic_frame():
     board = [
         "brgopbbr",
@@ -109,22 +72,6 @@ def test_read_board_synthetic_frame():
     assert ["".join(row) for row in got] == board
 
 
-def test_find_groups_and_special_candidates():
-    grid = (
-        ("g", "g", ".", ".", ".", ".", ".", "."),
-        (".", "g", ".", "b", "b", ".", ".", "."),
-        (".", ".", ".", ".", ".", ".", "?", "."),
-        (".", ".", ".", ".", ".", ".", ".", "."),
-        (".", ".", ".", ".", ".", ".", ".", "."),
-        (".", ".", ".", ".", ".", ".", ".", "."),
-        (".", ".", ".", ".", ".", ".", ".", "."),
-        (".", ".", ".", ".", ".", ".", ".", "."),
-    )
-    groups = sorted((len(c) for c in hw.find_groups(grid)), reverse=True)
-    assert groups == [3, 2]                 # g 三连 + b 二连；单格不出现
-    assert hw.special_candidates(grid) == [(2, 6)]
-
-
 def test_apply_move_column_gravity():
     grid = (
         ("g", ".", ".", ".", ".", ".", ".", "."),
@@ -143,18 +90,3 @@ def test_apply_move_column_gravity():
     assert [moved[y][0] for y in range(5, 8)] == ["r", "r", "r"]
 
 
-def test_best_move_prefers_merge_setup():
-    # 第 5 列（上→下）：g g b b g —— 直接消 g 对只得 20；先消 b 对可让
-    # 三个 g 连成大组（45）。同分情形下前瞻必须选 b 对。
-    col = ("g", "g", "b", "b", "g")
-    rows = []
-    for r in range(8):
-        line = ["."] * 8
-        if r < len(col):
-            line[5] = col[r]
-        rows.append(tuple(line))
-    grid = tuple(rows)
-    value, cells = hw.best_move(grid)
-    assert cells is not None
-    assert sorted(cells) == [(2, 5), (3, 5)]   # 选 b 对而非 g 对
-    assert value == 20 + 45

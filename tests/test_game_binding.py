@@ -44,30 +44,3 @@ def test_no_rebind_when_bound_window_alive(monkeypatch):
     assert saved == []
 
 
-def test_no_rebind_for_unlogged_live_window(monkeypatch):
-    """回退窗口未登录（标题无账号 ID）：不写完整标题作绑定（多开会误匹配）。"""
-    b = _Win("大话西游2经典版", 2)
-    saved = _patch(monkeypatch, [b],
-                   {"id": "（ID：111）", "hwnd": 1, "title": "服务器 - A"})
-    win, rebound = game.ensure_binding_follows_live_window()
-    assert rebound is False
-    assert win is b
-    assert saved == []
-
-
-def test_no_rebind_without_any_window(monkeypatch):
-    """游戏窗口全部关闭（客户端重启间隙）：保持绑定记录。"""
-    saved = _patch(monkeypatch, [],
-                   {"id": "（ID：111）", "hwnd": 1, "title": "服务器 - A"})
-    assert game.ensure_binding_follows_live_window() == (None, False)
-    assert saved == []
-
-
-def test_no_auto_bind_without_binding_record(monkeypatch):
-    """从未绑定过：交给启动/任务启动绑定流程，运行期轮询不写入。"""
-    b = _Win("服务器 - B（ID：222）", 2)
-    saved = _patch(monkeypatch, [b], None)
-    win, rebound = game.ensure_binding_follows_live_window()
-    assert rebound is False
-    assert win is b
-    assert saved == []

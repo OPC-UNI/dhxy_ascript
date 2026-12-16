@@ -24,21 +24,6 @@ DELEGATE_NAMES = sorted(
     if name.startswith("save_") and name not in _SPECIAL)
 
 
-def test_give_honor_default_high_and_toggle():
-    """300环给与雅誉偏好：默认高雅誉优先，可切低雅誉优先。"""
-    assert settings.load_give_honor_high_first() is True
-    assert settings.save_give_honor_high_first(False)["status"] == "success"
-    assert settings.load_give_honor_high_first() is False
-    assert settings.save_give_honor_high_first(True)["status"] == "success"
-    assert settings.load_give_honor_high_first() is True
-
-
-def test_delegates_target_real_settings_functions():
-    assert len(DELEGATE_NAMES) == 60
-    for name in DELEGATE_NAMES:
-        assert callable(getattr(settings, name)), name
-
-
 def test_delegates_are_single_return_calls():
     """每个薄方法必须是单条 `return settings_module.<同名>(...)`。
 
@@ -63,17 +48,6 @@ def test_delegates_are_single_return_calls():
         assert not call.keywords, name
 
 
-def test_all_delegates_defined_on_mixin_and_control_window():
-    for name in DELEGATE_NAMES:
-        assert callable(getattr(settings_api.SettingsApiMixin, name))
-        assert getattr(ControlWindow, name).__module__ == "src.app.settings_api"
-    # 守卫与消息编排方法均由 mixin 提供；ControlWindow 类体不得重复定义
-    # （类体定义会遮蔽 mixin 版本，令守卫测试与实际运行路径脱节）。
-    assert ControlWindow.save_task_modes.__module__ == "src.app.settings_api"
-    assert ControlWindow.save_task_count.__module__ == "src.app.settings_api"
-    assert ControlWindow.save_message_config.__module__ == "src.app.message_api"
-
-
 def test_guarded_saves_reject_while_running():
     host = settings_api.SettingsApiMixin()
     host._tm = type("Tm", (), {"is_running": lambda self, role=None: True})()
@@ -84,13 +58,3 @@ def test_guarded_saves_reject_while_running():
                           "msg": "该窗口任务运行中，请先停止该窗口任务再修改"}
 
 
-def test_guarded_saves_forward_when_stopped(monkeypatch):
-    host = settings_api.SettingsApiMixin()
-    host._tm = type("Tm", (), {"is_running": lambda self, role=None: False})()
-    monkeypatch.setattr(settings, "save_selected_modes",
-                        lambda modes: {"modes": modes})
-    monkeypatch.setattr(settings, "save_task_count",
-                        lambda mode, value: {"mode": mode, "value": value})
-    assert ControlWindow.save_task_modes(host, ["五环"]) == {"modes": ["五环"]}
-    assert ControlWindow.save_task_count(host, "五环", 3) == \
-        {"mode": "五环", "value": 3}

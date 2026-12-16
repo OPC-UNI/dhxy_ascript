@@ -36,27 +36,3 @@ def test_strict_target_never_falls_back(monkeypatch):
     assert game.find_bound_window() is None
 
 
-def test_main_target_role_reacquires_reopened_window(monkeypatch):
-    monkeypatch.setattr(game, "list_main_windows", lambda: [_a(), _b()])
-    # 主进程选中 222，句柄失效但同角色窗口重开（新句柄）→ 按角色 ID 命中
-    game.set_process_target("222", 99, "", strict=False)
-    assert game.find_main_window().hwnd == 2
-
-
-def test_main_target_does_not_switch_to_other_role(monkeypatch):
-    monkeypatch.setattr(game, "list_main_windows", lambda: [_a()])
-    game.set_process_target("222", 0, "", strict=False)
-    assert game.find_main_window() is None
-
-
-def test_synthetic_binding_from_target(monkeypatch):
-    game.set_process_target("111", 1, _a().title, strict=True)
-    raw = game.bound_window_id()
-    assert raw["id"] == "（ID：111）"
-    assert raw["hwnd"] == 1
-
-
-def test_no_target_keeps_legacy_pick(monkeypatch):
-    monkeypatch.setattr(game, "list_main_windows", lambda: [_a(), _b()])
-    monkeypatch.setattr(game, "bound_window_id", lambda: None)
-    assert game.find_main_window().hwnd == 1

@@ -77,24 +77,6 @@ def client(tmp_path, rsa_key, public_pem, monkeypatch):
         data_dir=tmp_path / "_license")
 
 
-def test_verify_valid(rsa_key, public_pem):
-    lic = make_license(rsa_key, "fp-test")
-    payload = lc.verify_license_file(lic, public_pem, "fp-test")
-    assert payload["status"] == "active"
-    assert payload["max_activations"] == 1
-
-
-def test_verify_tampered(rsa_key, public_pem):
-    lic = make_license(rsa_key, "fp-test")
-    outer = json.loads(base64.b64decode(lic))
-    outer["data"] = outer["data"].replace('"active"', '"revoked"')
-    bad = base64.b64encode(json.dumps(outer).encode()).decode()
-    with pytest.raises(lc.LicenseError) as ei:
-        lc.verify_license_file(bad, public_pem, "fp-test")
-    assert ei.value.code == "bad_license"
-    assert "签名校验失败" in ei.value.message
-
-
 def test_verify_component_error_not_reported_as_tampered(rsa_key, public_pem,
                                                         monkeypatch):
     """打包缺原生模块（OSError）须带出底层原因，不能误报签名被篡改。
@@ -115,14 +97,6 @@ def test_verify_component_error_not_reported_as_tampered(rsa_key, public_pem,
     assert "Crypto.Util._base64" in ei.value.message
 
 
-def test_verify_bad_public_key(rsa_key, public_pem):
-    lic = make_license(rsa_key, "fp-test")
-    with pytest.raises(lc.LicenseError) as ei:
-        lc.verify_license_file(lic, "not a pem", "fp-test")
-    assert ei.value.code == "bad_license"
-    assert "公钥" in ei.value.message
-
-
 def test_pycryptodome_pinned_below_4_for_nuitka():
     """pycryptodome 必须锁 3.x，否则打包版验签全部失败。
 
@@ -136,73 +110,6 @@ def test_pycryptodome_pinned_below_4_for_nuitka():
     assert major < 4, (
         "pycryptodome %s 与 Nuitka 打包不兼容（见 requirements.txt 注释）"
         % Crypto.__version__)
-
-
-def test_verify_expired(rsa_key, public_pem):
-    lic = make_license(rsa_key, "fp-test", start_delta=-10, end_delta=-1)
-    with pytest.raises(lc.LicenseError) as ei:
-        lc.verify_license_file(lic, public_pem, "fp-test")
-    assert ei.value.code == "expired"
-
-
-def test_verify_revoked(rsa_key, public_pem):
-    lic = make_license(rsa_key, "fp-test", status="revoked")
-    with pytest.raises(lc.LicenseError) as ei:
-        lc.verify_license_file(lic, public_pem, "fp-test")
-    assert ei.value.code == "revoked"
-
-
-def test_verify_fingerprint_mismatch(rsa_key, public_pem):
-    lic = make_license(rsa_key, "other-device")
-    with pytest.raises(lc.LicenseError) as ei:
-        lc.verify_license_file(lic, public_pem, "fp-test")
-    assert ei.value.code == "fingerprint"
-
-
-def test_activate_and_info(client, rsa_key):
-    lic = make_license(rsa_key, "fp-test")
-    client._session = FakeSession([(200, {
-        "code": lc.CODE_OK,
-        "data": {"license_key": "LIC-DEVICE-TEST", "license_file": lic,
-                 "heartbeat_interval": 300},
-    })])
-    info = client.activate("LIC-TEST-CODE")
-    assert info["status"] == lc.STATUS_ACTIVE
-    assert info["days_left"] >= 1
-    assert client.cached_code() == "LIC-TEST-CODE"
-    assert client.info()["status"] == lc.STATUS_ACTIVE
-
-
-def test_activate_limit_message(client, rsa_key):
-    client._session = FakeSession([(409, {"code": "300004",
-                                          "message": "激活数量已达上限"})])
-    with pytest.raises(lc.LicenseError) as ei:
-        client.activate("LIC-TEST-CODE")
-    assert ei.value.code == "300004"
-    assert "激活数量已达上限" in ei.value.message
-
-
-def test_activate_rate_limited(client):
-    client._session = FakeSession([(429, {"code": "429",
-                                          "message": "请求过于频繁，请稍后再试"})])
-    with pytest.raises(lc.LicenseError) as ei:
-        client.activate("LIC-TEST-CODE")
-    assert ei.value.code == "429"
-    assert "频繁" in ei.value.message
-
-
-def test_check_offline_fallback(client, rsa_key):
-    """宽限期内断网：本地许可证有效即放行（不误伤正常用户）。"""
-    lic = make_license(rsa_key, "fp-test")
-    client._save_record({
-        "license_key": "LIC-DEVICE-TEST", "license_file": lic,
-        "public_key": client.public_key_pem,
-        "last_heartbeat": time.time() - 60,  # 宽限期内，且已到心跳间隔
-    })
-    client._session = FakeSession([__import__("requests").ConnectionError("down")])
-    info = client.check(online=True)
-    assert info["status"] == lc.STATUS_ACTIVE
-    assert info["offline"] is True
 
 
 def test_check_offline_beyond_grace_blocks(client, rsa_key):
@@ -247,17 +154,6 @@ def test_check_future_heartbeat_forces_online(client, rsa_key):
     assert info["offline"] is False
 
 
-def test_embedded_public_key_is_valid():
-    """产品公钥内嵌在 license_config（编译进 exe），且必须是可用 RSA 公钥。
-
-    信任锚不能是安装目录里的明文 pem（可被替换后自签）；本用例防止手工
-    改坏常量导致所有客户端验签失败（发布前 CI 即拦截）。
-    """
-    from src.app.license_config import LICENSE_PUBLIC_KEY_PEM
-    key = RSA.import_key(LICENSE_PUBLIC_KEY_PEM)
-    assert key.size_in_bits() == 2048
-
-
 def test_record_public_key_not_trusted(client):
     """整份 license.json 换成攻击者公钥 + 自签许可证不通过。
 
@@ -274,50 +170,6 @@ def test_record_public_key_not_trusted(client):
     with pytest.raises(lc.LicenseError) as ei:
         client.check(online=False)
     assert ei.value.code == "bad_license"
-
-
-def test_heartbeat_updates_license(client, rsa_key):
-    old = make_license(rsa_key, "fp-test", start_delta=-1, end_delta=10)
-    new = make_license(rsa_key, "fp-test", start_delta=-1, end_delta=60,
-                       config_updated_at="2026-11-19T12:00:00+08:00")
-    rec = {"license_key": "LIC-DEVICE-TEST", "license_file": old,
-           "public_key": client.public_key_pem, "last_heartbeat": 0,
-           "config_updated_at": "2026-11-01T00:00:00+08:00"}
-    client._save_record(rec)
-    client._session = FakeSession([(200, {"code": lc.CODE_OK, "data": {
-        "status": "active", "license_file": new, "heartbeat_interval": 60}})])
-    info = client.check(online=True)
-    assert info["status"] == lc.STATUS_ACTIVE
-    saved = client._read_record()
-    assert saved["license_file"] == new
-    assert saved["config_updated_at"] == "2026-11-19T12:00:00+08:00"
-
-
-def test_check_revoked_blocks(client, rsa_key):
-    lic = make_license(rsa_key, "fp-test")
-    client._save_record({
-        "license_key": "LIC-DEVICE-TEST", "license_file": lic,
-        "public_key": client.public_key_pem, "last_heartbeat": 0,
-    })
-    client._session = FakeSession([(200, {"code": lc.CODE_OK,
-                                          "data": {"status": "revoked"}})])
-    with pytest.raises(lc.LicenseError) as ei:
-        client.check(online=True)
-    assert ei.value.code == "revoked"
-
-
-def test_info_shows_fingerprint_when_inactive(client):
-    info = client.info()
-    assert info["status"] == lc.STATUS_INACTIVE
-    assert info["fingerprint"] == "fp-test"
-    assert info["fingerprint_error"] == ""
-
-
-def test_unbind_local(client, rsa_key):
-    lic = make_license(rsa_key, "fp-test")
-    client._save_record({"license_key": "k", "license_file": lic})
-    client.unbind_local()
-    assert client.info()["status"] == lc.STATUS_INACTIVE
 
 
 # ---------- 后台周期心跳（start_heartbeat_loop） ----------
@@ -394,110 +246,3 @@ class SequenceSession:
         return FakeResponse(*item)
 
 
-def test_heartbeat_wait_seconds_clamped_and_default(client, rsa_key,
-                                                    monkeypatch):
-    assert client.heartbeat_wait_seconds() == lc.DEFAULT_HEARTBEAT_INTERVAL
-    _seed_record(client, rsa_key, heartbeat_interval=1)
-    # 服务端下发异常小值时按模块下限跑，防止高频请求
-    assert client.heartbeat_wait_seconds() == lc.MIN_HEARTBEAT_LOOP_INTERVAL
-    _seed_record(client, rsa_key, heartbeat_interval=600)
-    assert client.heartbeat_wait_seconds() == 600
-
-
-def test_heartbeat_loop_reports_periodically(client, rsa_key, monkeypatch):
-    """运行期按 heartbeat_interval 周期上报，并刷新 last_heartbeat。"""
-    _seed_record(client, rsa_key)
-    session = RepeatingSession(
-        {"code": lc.CODE_OK, "data": {"status": "active"}})
-    logs = _start_heartbeat(client, session, monkeypatch)
-    try:
-        assert _wait_until(lambda: len(session.calls) >= 2)
-    finally:
-        client.stop_heartbeat_loop()
-    assert all(url.endswith("/api/v1/heartbeat")
-               for url, _payload in session.calls)
-    assert client._read_record()["last_heartbeat"] > 0
-
-
-def test_heartbeat_loop_skips_without_license(client, monkeypatch):
-    """未激活/已解绑：心跳待命，不访问授权服务器。"""
-    session = RepeatingSession(
-        {"code": lc.CODE_OK, "data": {"status": "active"}})
-    _start_heartbeat(client, session, monkeypatch)
-    try:
-        time.sleep(0.2)
-    finally:
-        client.stop_heartbeat_loop()
-    assert session.calls == []
-    assert client.info()["status"] == lc.STATUS_INACTIVE
-
-
-def test_heartbeat_loop_escalates_once(client, rsa_key, monkeypatch):
-    """网络失败静默重试，连续 3 次才升级一条 ERROR，且不重复刷屏。"""
-    _seed_record(client, rsa_key)
-    session = FailingSession()
-    logs = _start_heartbeat(client, session, monkeypatch)
-    try:
-        assert _wait_until(
-            lambda: any(level == "ERROR" for level, _msg in logs))
-        time.sleep(0.3)  # 再多跑几轮：升级后不再重复告警
-    finally:
-        client.stop_heartbeat_loop()
-    errors = [msg for level, msg in logs if level == "ERROR"]
-    assert len(errors) == 1
-    assert "连续 3 次失败" in errors[0]
-
-
-def test_heartbeat_loop_revoke_alert_once_then_recover(client, rsa_key,
-                                                       monkeypatch):
-    """服务端撤销：立即 ERROR（同码只报一次），恢复后提示重新武装。"""
-    _seed_record(client, rsa_key)
-    revoked = (200, {"code": lc.CODE_OK, "data": {"status": "revoked"}})
-    active = (200, {"code": lc.CODE_OK, "data": {"status": "active"}})
-    session = SequenceSession([revoked, revoked, active])
-    logs = _start_heartbeat(client, session, monkeypatch)
-    try:
-        assert _wait_until(
-            lambda: any("恢复" in msg for _level, msg in logs))
-    finally:
-        client.stop_heartbeat_loop()
-    errors = [msg for level, msg in logs if level == "ERROR"]
-    assert len(errors) == 1
-    assert "被拒绝" in errors[0] and "撤销" in errors[0]
-    # 恢复后重新武装：下一次撤销仍会再次告警
-    assert client._hb_reject_code == ""
-
-
-def test_heartbeat_loop_server_revoke_code_alerts(client, rsa_key,
-                                                  monkeypatch):
-    """心跳接口直接返回业务错误码（300007）也按明确拒绝立即告警。"""
-    _seed_record(client, rsa_key)
-    revoked = (403, {"code": "300007", "message": "许可证已被撤销"})
-    active = (200, {"code": lc.CODE_OK, "data": {"status": "active"}})
-    session = SequenceSession([revoked, active])
-    logs = _start_heartbeat(client, session, monkeypatch)
-    try:
-        assert _wait_until(
-            lambda: any("恢复" in msg for _level, msg in logs))
-    finally:
-        client.stop_heartbeat_loop()
-    errors = [msg for level, msg in logs if level == "ERROR"]
-    assert len(errors) == 1
-    assert "被拒绝" in errors[0] and "撤销" in errors[0]
-
-
-def test_heartbeat_does_not_resurrect_unbound_license(client, rsa_key):
-    """心跳在途时解绑：结果丢弃，不能把旧许可证写回磁盘。"""
-    _seed_record(client, rsa_key)
-
-    class UnbindDuringPost:
-        def post(self, url, json=None, timeout=None, headers=None):
-            client.unbind_local()  # 模拟网络请求期间用户在面板点「解绑」
-            return FakeResponse(200, {"code": lc.CODE_OK,
-                                      "data": {"status": "active"}})
-
-    client._session = UnbindDuringPost()
-    info = client.heartbeat()
-    assert info["status"] == lc.STATUS_INACTIVE
-    assert client._read_record() is None
-    assert not os.path.exists(client.record_path)

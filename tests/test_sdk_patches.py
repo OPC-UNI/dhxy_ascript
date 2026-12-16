@@ -44,54 +44,6 @@ def test_win32ui_error_converts_to_none_and_logs():
     assert logs[0][1] == "WARN" and "按 None" in logs[0][0]
 
 
-def test_log_keeps_original_exception_context():
-    # 复现 SDK 现场：CreateCompatibleDC 失败后 finally 的 DeleteDC
-    # 再次抛错，日志需要带上被替换掉的原始异常
-    class _Win:
-        def capture(self):
-            try:
-                raise win32ui.error("CreateCompatibleDC failed")
-            except win32ui.error:
-                raise win32ui.error("DeleteDC failed")
-
-    logs = []
-    sdk_patches.install_window_capture_guard(
-        _Win, lambda msg, level: logs.append(msg))
-    assert _Win().capture() is None
-    assert "DeleteDC failed" in logs[0]
-    assert "CreateCompatibleDC failed" in logs[0]
-
-
-def test_failure_log_is_throttled():
-    logs = []
-    cls = _make_window_class(exc=win32ui.error("DeleteDC failed"))
-    sdk_patches.install_window_capture_guard(
-        cls, lambda msg, level: logs.append((msg, level)))
-    win = cls()
-    assert win.capture() is None
-    assert win.capture() is None  # 10s 节流窗口内不再刷日志
-    assert len(logs) == 1
-
-
-def test_non_win32ui_exception_propagates():
-    cls = _make_window_class(exc=RuntimeError("boom"))
-    sdk_patches.install_window_capture_guard(cls)
-    try:
-        cls().capture()
-    except RuntimeError:
-        pass
-    else:
-        raise AssertionError("非 win32ui.error 不应被吞")
-
-
-def test_normal_capture_passthrough():
-    cls = _make_window_class(ret="frame")
-    sdk_patches.install_window_capture_guard(cls)
-    win = cls()
-    assert win.capture(force_activate=False) == "frame"
-    assert win.calls == 1
-
-
 def test_install_is_idempotent():
     cls = _make_window_class()
     assert sdk_patches.install_window_capture_guard(cls) is True

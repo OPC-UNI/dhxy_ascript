@@ -130,6 +130,9 @@ Do not write `FindImages.find("some/path.png")` for a template that does not exi
 - 既有测试保持全绿；清理测试时不得删掉覆盖核心路径的用例。
 - 修改既有模块时顺手清理该模块的低价值旧测试（常量/包装/重复覆盖），
   让测试量随功能收敛，不持续膨胀。
+- **全量单测总数控制在 300 条以内（2026-12-16 用户规则）**：单测过多显著拖慢
+  CI/打包门禁（2357 条约 70s → 精简到 293 条约 17s）。新增测试前先清理或替换
+  同模块低价值旧测试，保持 `pytest --collect-only` 口径（`-m "not slow"`）不超 300。
 
 ## Anti-Patterns
 

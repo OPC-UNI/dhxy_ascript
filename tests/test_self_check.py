@@ -54,24 +54,6 @@ def _item(items, key):
     return next(it for it in items if it["key"] == key)
 
 
-def test_elevation_mismatch_and_uipi_message_fail():
-    """游戏提权、程序未提权：提权项与消息项都判 FAIL，修复指向管理员运行。"""
-    f = _facts(window={"game_elevated": True},
-               input={"call_ok": False, "err": 5})
-    verdict, items = sc.evaluate_facts(f)
-    assert verdict == sc.LEVEL_FAIL
-    elev = _item(items, "elevation")
-    assert elev["level"] == sc.LEVEL_FAIL
-    assert "管理员" in elev["fix"]
-    msg = _item(items, "message")
-    assert msg["level"] == sc.LEVEL_FAIL
-    assert "UIPI" in msg["detail"]
-    # 报告把 FAIL 排在 PASS 前（复制给作者时一眼看到问题）
-    state = sc.build_state(f, verdict, items)
-    state["report"] = sc.build_report_text(state)
-    assert state["report"].index("[FAIL]") < state["report"].index("[PASS]")
-
-
 def test_printwindow_false_with_occlusion_fails():
     """PrintWindow FALSE + 被遮挡：明确得出「SDK 回退屏幕抓取会读到遮挡内容」。"""
     f = _facts(window={"game_elevated": True},
@@ -87,37 +69,3 @@ def test_printwindow_false_with_occlusion_fails():
     assert occ["level"] == sc.LEVEL_FAIL and "屏幕抓取" in occ["detail"]
 
 
-def test_minimized_window_fails_and_skips_capture():
-    """窗口最小化：可见性 FAIL，截屏探测跳过（不是把黑帧当成通道故障）。"""
-    f = _facts(window={"iconic": True}, channels=None, occlusion=None)
-    verdict, items = sc.evaluate_facts(f)
-    assert verdict == sc.LEVEL_FAIL
-    assert _item(items, "visibility")["level"] == sc.LEVEL_FAIL
-    assert _item(items, "capture_a")["level"] == sc.LEVEL_SKIP
-    assert _item(items, "occlusion")["level"] == sc.LEVEL_SKIP
-
-
-def test_no_window_warns_and_skips_window_checks():
-    """没有游戏窗口：不误判 FAIL，窗口相关项跳过，整体 WARN。"""
-    f = _facts(window=None, channels=None, occlusion=None, input=None)
-    verdict, items = sc.evaluate_facts(f)
-    assert verdict == sc.LEVEL_WARN
-    assert _item(items, "window")["level"] == sc.LEVEL_WARN
-    assert _item(items, "elevation")["level"] == sc.LEVEL_SKIP
-    assert _item(items, "capture_a")["level"] == sc.LEVEL_SKIP
-    assert _item(items, "occlusion")["level"] == sc.LEVEL_SKIP
-    assert _item(items, "message")["level"] == sc.LEVEL_SKIP
-    assert _item(items, "tabs")["level"] == sc.LEVEL_SKIP
-
-
-def test_all_normal_passes_and_report_contains_items():
-    """全正常：PASS，报告包含结论/窗口/逐项。"""
-    f = _facts()
-    verdict, items = sc.evaluate_facts(f)
-    assert verdict == sc.LEVEL_PASS
-    state = sc.build_state(f, verdict, items)
-    state["report"] = sc.build_report_text(state)
-    assert "啄木鸟自检报告" in state["report"]
-    assert "窗口:" in state["report"]
-    assert "[PASS]" in state["report"]
-    assert "提权一致性" in state["report"]

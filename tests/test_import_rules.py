@@ -74,8 +74,18 @@ def _resolve_from(importer, node, modules):
             if (t := ".".join(base + [a.name])) in modules]
 
 
+_EDGES_CACHE = None
+
+
 def _collect_edges():
-    """所有内部 import 边（含函数内延迟导入；ast.walk 全覆盖）。"""
+    """所有内部 import 边（含函数内延迟导入；ast.walk 全覆盖）。
+
+    结果按进程缓存：多条规则测试共用同一份扫描（每条全仓 AST ~1.2s），
+    源码在测试期间不变。
+    """
+    global _EDGES_CACHE
+    if _EDGES_CACHE is not None:
+        return _EDGES_CACHE
     modules = _collect_modules()
     edges = set()
     for name, path in modules.items():
@@ -89,15 +99,22 @@ def _collect_edges():
                 for alias in node.names:
                     if alias.name in modules and alias.name != name:
                         edges.add((name, alias.name))
+    _EDGES_CACHE = edges
     return edges
+
+
+_UNRESOLVED_CACHE = None
 
 
 def _collect_unresolved():
     """指向不存在 src.* 模块的 import（迁移后旧路径残留）。
 
     只看 from/import 的模块路径，不把 from 后导入的符号当模块，避免
-    `from x import symbol` 误报。
+    `from x import symbol` 误报。结果按进程缓存（源码测试期间不变）。
     """
+    global _UNRESOLVED_CACHE
+    if _UNRESOLVED_CACHE is not None:
+        return _UNRESOLVED_CACHE
     modules = _collect_modules()
     bad = set()
     for name, path in modules.items():
@@ -139,6 +156,7 @@ def _collect_unresolved():
                             if target.startswith("src.") \
                                     and target not in modules:
                                 bad.add((name, target))
+    _UNRESOLVED_CACHE = bad
     return bad
 
 
