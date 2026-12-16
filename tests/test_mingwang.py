@@ -46,13 +46,27 @@ class _MingwangProxy:
     - 读取：按子模块顺序返回当前值（全局状态是活的，不是导入时快照）；
     - 写入（monkeypatch/直接赋值）：写到所有定义了该名字的子模块，
       等价于旧单模块的全局变量；未定义的名字落到包对象。
+
+    __slots__：代理必须没有实例 __dict__。pytest 9.2 起
+    monkeypatch.setattr 在非类目标上会改记 target.__dict__ 里的旧值
+    （issue #10644 防冻结描述符），undo 时旧值为 NOTSET 就走 delattr——
+    代理的 __setattr__ 不写实例 __dict__，会被误记 NOTSET，teardown 后
+    把子模块真实全局变量删掉（_shahai_armed_at 缺失，后续用例全部
+    setup 报 AttributeError；CI 装最新 pytest 复现）。slots 无 __dict__
+    时 pytest 回退用 getattr 取到的真实旧值，undo 正常还原。
     """
+    __slots__ = ("_package", "_modules")
 
     def __init__(self, package, modules):
         object.__setattr__(self, "_package", package)
         object.__setattr__(self, "_modules", tuple(modules))
 
     def __getattr__(self, name):
+        if name == "__dict__":
+            # 不得把 __dict__ 转发到包对象：pytest 9.2 monkeypatch 会读
+            # target.__dict__ 记旧值（见类注释），拿到包 dict 里没有该
+            # 名字仍会记成 NOTSET 并在 undo 时 delattr 删掉子模块全局变量
+            raise AttributeError(name)
         for mod in self._modules:
             if name in vars(mod):
                 return vars(mod)[name]
