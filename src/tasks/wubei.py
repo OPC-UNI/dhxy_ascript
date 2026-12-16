@@ -280,8 +280,12 @@ XIANXINGJING_DIALOG_TEXT = "一阵光芒闪过，白龙马出现在眼前，竟�
 # 误读时过不了 0.85 模糊阈值——实测 22:18、22:38 两轮 B 处对话框明明
 # 已出现（模板分 0.989），处理器却未命中文案，被剧情对话兜底点掉后
 # 误判「本处未触发」→ A/B 配额耗尽 → 替换任务。命中任一短关键词即
-# 视为白龙马对话框在场（关键词取句中稳定短语）。
-XIANXINGJING_DIALOG_KEYWORDS = ("白龙马出现在眼前", "一阵光芒闪过")
+# 视为白龙马/显形对话框在场（关键词取句中稳定短语）。
+# 「妖怪已经显形了」：2026-12-16 金兜洞实机显形对话「那妖怪已经显形了，
+# 查看任务栏提示，速速前去，与同伴们一起消灭它吧！」——旧关键词表不认
+# 这句，会被当成本处无怪的剧情对话框点掉。
+XIANXINGJING_DIALOG_KEYWORDS = ("白龙马出现在眼前", "一阵光芒闪过",
+                                "妖怪已经显形了")
 # 无本买卖对话框（用户 2026-11-12 规则）：使用显形镜前后都可能出现
 # （误点路边 NPC 等），带绿字选项「偶然路过」——出现即由
 # _handle_xj_wuben 优先点选项关闭（剧情兜底对带绿字的对话不点屏）。
@@ -296,14 +300,16 @@ XJ_WUBEN_OPTION = "偶然路过"
 WUBEI_STORY_KNOWN_TEXTS = (XIANXINGJING_DIALOG_TEXT,) \
     + XIANXINGJING_DIALOG_KEYWORDS + (XJ_WUBEN_DIALOG_TEXT,)
 XIANXINGJING_TASK_ICON = "wubei_bailongma_task.png"  # 白龙马任务按钮（用户提供素材）
-# 流程（用户 2026-12-15 统一为一套）：手动寻路与自动寻路（follow 快捷
-# 寻路）只在导航方式上不同——自动点到 A/B 并用镜、手动按坐标寻路到 A/B
-# 并用镜——到达用镜后的寻敌流程完全共用 _xj_spot_fight（_manual_template
-# _fight）：白龙马对话框判定（先找任务按钮模板，找不到点屏关闭遮挡文字）
-# → 模板窗 → 特殊地图坐标反查 → 走开重扫 → Alt+A 隐藏界面复查 → OCR
-# 名字「白龙马」兜底 → 开打/等战斗结束。用户 2026-12-14 确认：用镜后的
-# 白龙马对话不会出现「证明实力」，必须点击任务按钮模板才打开；开打
-# 选项（证明实力/消灭它）由 FIGHT_DIALOG_OPTIONS 处理
+# 流程（用户 2026-12-15 统一为一套；2026-12-16 顺序修正）：手动寻路与
+# 自动寻路（follow 快捷寻路）只在导航方式上不同——自动点到 A/B 并用镜、
+# 手动按坐标寻路到 A/B 并用镜——到达用镜后的寻敌流程完全共用
+# _xj_spot_fight（_manual_template_fight）：用镜后先等显形/剧情对话框
+# 出现 → 命中白龙马/显形对话框文案先点屏幕中间关闭对话框（用户
+# 2026-12-16）→ 再识别任务按钮模板并逐候选点击 → 模板窗 → 特殊地图
+# 坐标反查 → 走开重扫 → Alt+A 隐藏界面复查 → OCR 名字「白龙马」兜底 →
+# 开打/等战斗结束。用户 2026-12-14 确认：用镜后的白龙马对话不会出现
+# 「证明实力」，必须点击任务按钮模板才打开；开打选项（证明实力/消灭它）
+# 由 FIGHT_DIALOG_OPTIONS 处理（须为绿字选项行，正文里的「消灭它」不算）
 XIANXINGJING_LINK_KEYWORD = "镜"  # 追踪链接关键词（识别显形镜任务阶段）。
 XIANXINGJING_USE_TEXT = "显形镜查探"  # 用镜文案精确匹配（「用显形镜查探。」/
                                   # 「显形镜查探。」变体共用子串；单字「镜」
@@ -385,6 +391,13 @@ XJ_BLOCK_DIALOGS = (
 )
 XJ_BLOCK_CLOSE_WAIT = 1.5   # 误点对话框选项点击后的关闭等待（秒）：关闭动画期
                             # 不点下一候选（点击会被对话框吞掉）
+# 候选误点未登记 NPC 对话框（如金兜洞常驻 NPC 独角兕头顶的通用「任务」
+# 牌）时的通用关闭选项：整行绿字、norm_text 后与选项文案完全相等才点。
+# 有已知关闭选项 → 点选项关闭；无选项剧情框 → 点屏幕中间推进；带未知
+# 绿字选项的对话框不盲点（防误接其他任务），由调用方停止本批候选并记
+# 日志（2026-12-16 12:50 两个任务牌只点了第一个的修复）。
+XJ_WRONG_DIALOG_CLOSE_OPTIONS = ("离开", "告辞", "再见", "取消", "关闭",
+                                 "算了", "不了")
 _xj_need_replace = False    # 按钮失败：请求重新领取替换任务（run_loop 轮次开始消费）
 _xj_task_completed = False  # 显形镜统一引擎战斗结束 = 任务完成（自动寻路回合）：
                             # 返程前跳过追踪面板复查（与手动腿同语义，防战斗
@@ -916,7 +929,7 @@ def verify_xj_flow(win):
                 continue
             items, img_np = game_map.ocr_regions(
                 img2, (task_tracker.DIALOG_REGION,))
-            if _xj_fight_dialog_open(items):
+            if _xj_fight_dialog_open(items, img_np):
                 log(f"[五倍][验证] 候选 {i} 正确：开打对话已打开"
                     f"（停留不点击开打选项，请手动关闭对话框）", "SYS")
                 return True, f"候选 {i}/{len(pts)} 正确，开打对话已打开（请手动关闭对话框）"
@@ -2353,6 +2366,60 @@ def _manual_close_block_dialog(win, items, img_np):
     return False
 
 
+def _wait_dialog_gone(win, timeout=1.5):
+    """轮询等标准对话框消失（模板分数跌破阈值）。返回是否已消失。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        img = win.capture(force_activate=False)
+        if img is not None \
+                and dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _manual_close_wrong_candidate_dialog(win, items, img_np, timeout=5.0):
+    """候选误点开的未登记 NPC 对话框：关闭返回 True，无法安全关闭返回 False。
+
+    任务模板「任务」卷轴图标是通用的（金兜洞常驻 NPC 独角兕等头顶也有），
+    多候选时点错会弹出 NPC 对话框；必须先关闭才能点下一候选（对话框在场
+    时点框外会穿透世界）。处理顺序：已知关闭选项（整行绿字、norm_text
+    精确相等）→ 带未知绿字选项不盲点（防误接其他任务），返回 False 由
+    调用方停止本批候选 → 无选项剧情框点屏幕中间推进/关闭（2.5s 冷却防
+    连点，点后轮询等对话框消失）。items/img_np 为当前对话框帧的 OCR 结果。
+    """
+    items = items or []
+    if img_np is not None:
+        for opt in XJ_WRONG_DIALOG_CLOSE_OPTIONS:
+            needle = norm_text(opt)
+            for txt, rect, score in items:
+                if score < 0.55 or rect[0] < task_tracker.PANEL_MAX_X:
+                    continue
+                if norm_text(txt) != needle \
+                        or not task_tracker.is_green_text(img_np, rect):
+                    continue
+                pt = green_option_center(img_np, rect, len(needle),
+                                         len(norm_text(txt)))
+                human_click(win, pt[0], pt[1])
+                _manual_phase(f"候选误点对话框，已点击关闭选项「{txt}」")
+                return _wait_dialog_gone(win)
+        if green_option_row_present(img_np, items):
+            _manual_phase("候选误点未知选项对话框（不自动选择）："
+                          + "｜".join(t for t, _r, _s in items), "WARN")
+            return False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if time.time() - dc_last_center_click_at() \
+                < XIANXINGJING_XJ_CLICK_GUARD:
+            time.sleep(0.2)
+            continue
+        _click_screen_center(win, times=1, prefix="五倍")
+        _manual_phase("候选误点对话框（无选项），已点屏幕中间关闭")
+        if _wait_dialog_gone(win):
+            return True
+    return False
+
+
 def _manual_target_names(rec):
     """手动回合的目标名列表（OCR 名字兜底用；五倍任务栏已知完整目标）。
 
@@ -2405,12 +2472,14 @@ def _manual_try_task_points(win, pts, preferred_pt=None, source="任务模板",
     pts: [(score, cx, cy)]；source 仅用于日志文案（任务模板 / 名字）。
     行为与原 _manual_template_fight 内联候选循环一致（2026-11-23）：
     续杀时上一杀命中的点最近的候选排最前；误点阻塞对话框按
-    XJ_BLOCK_DIALOGS 关闭后换下一候选；每候选窗口默认 MANUAL_CAND_WAIT
-    （与修罗 MARKER_DIALOG_WAIT 对齐；window 传入时按指定窗口——Alt+A/
-    走开重扫/名字兜底用 MANUAL_CAND_WAIT_ALT=3.5s）。budget 为整批候选
-    的总截止时间（名字兜底 4 次/30s 用）。开打对话框出现即目标已确认
-    （修罗同款）：选项点击失败/未进战斗时只在该对话框重试，不再换下一
-    候选。命中点供续杀复用。
+    XJ_BLOCK_DIALOGS 关闭后换下一候选；未登记 NPC 对话框（常驻 NPC 的
+    通用「任务」牌等）按 _manual_close_wrong_candidate_dialog 关闭后换
+    下一候选（2026-12-16 两个任务牌只点了一个的修复）；每候选窗口默认
+    MANUAL_CAND_WAIT（与修罗 MARKER_DIALOG_WAIT 对齐；window 传入时按
+    指定窗口——Alt+A/走开重扫/名字兜底用 MANUAL_CAND_WAIT_ALT=3.5s）。
+    budget 为整批候选的总截止时间（名字兜底 4 次/30s 用）。开打对话框
+    出现即目标已确认（修罗同款）：选项点击失败/未进战斗时只在该对话框
+    重试，不再换下一候选。命中点供续杀复用。
     """
     global _fight_via_kanda, _manual_xj_spot_confirmed
     if not pts:
@@ -2443,7 +2512,7 @@ def _manual_try_task_points(win, pts, preferred_pt=None, source="任务模板",
                 return ok, info, (cx, cy)
             items2, img_np2 = game_map.ocr_region(
                 img2, task_tracker.DIALOG_REGION)
-            if _xj_fight_dialog_open(items2):
+            if _xj_fight_dialog_open(items2, img_np2):
                 # 开打对话框=目标已确认（修罗同款；显形镜腿据此失败后
                 # 不再换另一处重复用镜，其他腿不消费该标志）
                 _manual_xj_spot_confirmed = True
@@ -2465,9 +2534,46 @@ def _manual_try_task_points(win, pts, preferred_pt=None, source="任务模板",
                     time.sleep(0.5)
                     continue
                 break  # 阻塞对话框已关闭：换下一候选
+            if dialog_frame_score(img2) >= DIALOG_FRAME_THRESHOLD:
+                # 候选误点开未登记 NPC 对话框：先关闭再换下一候选（不
+                # 关闭对话框挡着，后续候选点击会落空）
+                if not _manual_close_wrong_candidate_dialog(
+                        win, items2, img_np2):
+                    _manual_phase(
+                        f"候选 {i}/{len(pts)} 点开未知对话框，无法安全"
+                        f"关闭，停止本批候选", "WARN")
+                    return False, f"{source}候选点开未知对话框", None
+                break  # 误点对话框已关闭：换下一候选
             time.sleep(0.5)
         _manual_phase(f"候选 {i}/{len(pts)} 未触发战斗，继续下一候选")
     return False, f"{source}候选全部点击后未触发战斗", None
+
+
+def _prefer_candidates_by_name(pts, img, names):
+    """多个任务模板候选时按世界区目标名位置排序（离目标名最近的排最前）。
+
+    显形镜用镜后场上除显形目标（白龙马）外，常驻 NPC 头顶的通用「任务」
+    牌也会命中模板且分数可能更高（2026-12-16 金兜洞实机截图：独角兕
+    0.973 > 白龙马 0.968，先点独角兕弹出 NPC 对话框）。目标名是黄字，
+    按候选到目标名点击点的距离排序优先点显形目标；目标名未识别（被
+    遮挡/漏读）时保持原分数顺序（误点对话框由候选循环关闭后换下一候选）。
+    """
+    names = [n for n in (names or ()) if n]
+    if img is None or not names or len(pts) < 2:
+        return pts
+    named = world_target.find_named_points(img, names, yellow_only=True)
+    if not named:
+        return pts
+    anchors = [pt for _txt, pt in named]
+
+    def _dist(q):
+        return min((q[1] - ax) ** 2 + (q[2] - ay) ** 2
+                   for ax, ay in anchors)
+
+    ordered = sorted(pts, key=_dist)
+    _manual_phase(f"多模板候选按目标名 {'/'.join(names)} 位置优先："
+                  f"@({ordered[0][1]},{ordered[0][2]})")
+    return ordered
 
 
 def _manual_wait_step_movement(win, start_pos):
@@ -2684,6 +2790,8 @@ def _manual_step_aside_rescan(win, dest, names):
                 bgr, XIANXINGJING_TASK_ICON,
                 threshold=XIANXINGJING_BTN_THRESHOLD)
             if pts:
+                if len(pts) > 1 and names:
+                    pts = _prefer_candidates_by_name(pts, img2, names)
                 _manual_phase(f"走开后重扫到任务模板 {len(pts)} 处候选")
                 ok, info, hit = _manual_try_task_points(
                     win, pts, window=MANUAL_CAND_WAIT_ALT)
@@ -2760,9 +2868,11 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
                            target_map=None, target_coord=None):
     """到达后按白龙马任务模板开打（多候选逐一尝试，同显形镜逻辑）。
 
-    已在战斗 → 等结束；白龙马/普通对话框 → 点屏推进关闭；找白龙马任务
-    模板全部候选 → 逐一点击 → 开打对话（点开打选项）或直接进战斗 →
-    等战斗结束。误点阻塞对话框按 XJ_BLOCK_DIALOGS 关闭后换下一候选。
+    已在战斗 → 等结束；白龙马/显形对话框 → 先点屏幕中间关闭 → 再找
+    白龙马任务模板（多候选按目标名位置优先）→ 逐一点击 → 开打对话（点
+    开打选项）或直接进战斗 → 等战斗结束。误点阻塞对话框按
+    XJ_BLOCK_DIALOGS 关闭后换下一候选；未登记 NPC 对话框按
+    _manual_close_wrong_candidate_dialog 关闭后换下一候选。
 
     模板窗口内始终未出现模板/战斗 → 特殊地图按任务坐标反查屏幕点点击
     （target_map/target_coord，用户 2026-11-24：名字被其他名字叠绘挡住
@@ -2781,15 +2891,17 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
     坐标（用户 2026-12-14：五倍各任务都有特殊地图，显形镜腿也要反查；
     镜点就是人物站位，反查点击落在人物附近，失败由重扫兜底）。
 
-    expect_bailongma：显形镜用镜后的腿。命中白龙马对话框文案后先找模板
-    （用户 2026-12-14 规则，与修罗手动寻路找目标逻辑一致）：任务按钮在
-    对话框文字上方可见时直接点击开始对话，找不到（被文字遮挡/尚未渲染）
-    才点屏幕中间关闭遮挡文字。标准对话框在场但未命中白龙马文案 = 本处
-    是剧情幌子点（无怪，用户 2026-11-24 13:39 金兜洞实机「有高僧自东土
-    大唐而来…」）——不再点屏推进、不空等模板窗，连续 2 帧确认（防单帧
-    OCR 截断把真白龙马误判成剧情页）后点屏关闭对话框（保证后续寻路点击
-    不被吞）并判本处失败，调用方立即换下一处。
-    命中白龙马文案或找到任务按钮 = 本处目标已确认（_manual_xj_spot_
+    expect_bailongma：显形镜用镜后的腿。命中白龙马/显形对话框文案后
+    先点屏幕中间关闭对话框（用户 2026-12-16 规则：用镜 → 命中白龙马
+    对话 → 先点屏幕 dismiss 对话框 → 再识别模板和后续逻辑；旧「对话框
+    在场先找模板点模板」因对话框遮挡 + 与用镜结果渲染竞态已废弃）。
+    标准对话框在场但未命中白龙马/显形文案 = 本处是剧情幌子点（无怪，
+    用户 2026-11-24 13:39 金兜洞实机「有高僧自东土大唐而来…」）——不再
+    点屏推进、不空等模板窗，连续 2 帧确认（防单帧 OCR 截断把真白龙马
+    误判成剧情页）后点屏关闭对话框（保证后续寻路点击不被吞）并判本处
+    失败，调用方立即换下一处。已命中过显形对话后的后续对话页不再按
+    幌子点判失败（照常点屏推进）。
+    命中白龙马/显形文案或找到任务按钮 = 本处目标已确认（_manual_xj_spot_
     confirmed，修罗看打确认规则同款）：不再换另一处重复用镜。
 
     preferred_pt：上一次命中战斗的模板点（元组坐标）。多候选同屏时
@@ -2805,7 +2917,7 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
     deadline = time.time() + (wait or MANUAL_TEMPLATE_WAIT)
     block_clicked_at = 0.0
     xj_dialog_miss = 0  # 用镜后非白龙马对话框帧数（expect_bailongma 腿）
-    tpl_first_tried = False  # 对话框在场先找模板只试一次（失败即回退点屏）
+    reveal_seen = False  # 已命中白龙马/显形对话文案（后续对话页不按幌子点判失败）
     names = [n for n in (target_names or ()) if n]
     step_aside_done = False
     alt_pressed = False
@@ -2832,7 +2944,7 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
                 if _handle_xj_wuben(win, items, img_np):
                     time.sleep(MANUAL_TEMPLATE_POLL)
                     continue
-                if _xj_fight_dialog_open(items):
+                if _xj_fight_dialog_open(items, img_np):
                     # 开打对话框=目标已确认（修罗同款；显形镜腿据此失败
                     # 后不再换另一处重复用镜）
                     _manual_xj_spot_confirmed = True
@@ -2849,34 +2961,11 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
                     time.sleep(MANUAL_TEMPLATE_POLL)
                     continue
                 bailongma = expect_bailongma and _xj_dialog_present(items)
-                if bailongma and not tpl_first_tried:
-                    # 用户 2026-12-14：白龙马用镜后命中对话框文案，先找
-                    # 模板——任务按钮在对话框文字上方可见（未被遮挡）即
-                    # 直接点击开始对话；找不到才回退点屏关闭文字。命中
-                    # 按钮 = 本处目标已确认，失败后不再换另一处。候选窗
-                    # 用首轮短窗（MANUAL_CAND_WAIT，与修罗对齐）。
-                    tpl_first_tried = True
-                    bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
-                    pts = game_map.match_frame_all(
-                        bgr, XIANXINGJING_TASK_ICON,
-                        threshold=XIANXINGJING_BTN_THRESHOLD)
-                    if pts:
-                        _manual_xj_spot_confirmed = True
-                        _manual_phase(f"白龙马对话框在场，先找到任务模板 "
-                                      f"{len(pts)} 处候选，优先点击")
-                        ok, info, hit = _manual_try_task_points(
-                            win, pts, preferred_pt)
-                        if ok:
-                            return ok, info, hit
-                        _manual_phase(f"对话框在场时点击模板未触发战斗"
-                                      f"（{info}），改点屏幕中间关闭遮挡文字")
-                        time.sleep(MANUAL_TEMPLATE_POLL)
-                        continue
-                if expect_bailongma and not bailongma:
-                    # 用镜后出现标准对话框但不是白龙马台词：本处是剧情
-                    # 幌子点（无怪）。连续 2 帧确认后点屏关闭对话框（防
-                    # 后续寻路点击被吞），立即判本处失败换下一处——不
-                    # 空等模板窗（用户 2026-11-24：明显没命中白龙马
+                if expect_bailongma and not bailongma and not reveal_seen:
+                    # 用镜后出现标准对话框但不是白龙马/显形台词：本处是
+                    # 剧情幌子点（无怪）。连续 2 帧确认后点屏关闭对话框
+                    # （防后续寻路点击被吞），立即判本处失败换下一处——
+                    # 不空等模板窗（用户 2026-11-24：明显没命中白龙马
                     # 文案，直接换下一处即可）
                     xj_dialog_miss += 1
                     if xj_dialog_miss < 2:
@@ -2889,14 +2978,18 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
                                       "已点屏关闭，换下一处")
                     return False, "用镜后对话框未命中白龙马文案（本处无怪）", None
                 if bailongma:
-                    # 命中白龙马文案 = 本处目标已确认（修罗看打确认规则
-                    # 同款）：模板/按钮失败不再换另一处重复用镜
+                    # 命中白龙马/显形文案 = 本处目标已确认（修罗看打确认
+                    # 规则同款）：模板/按钮失败不再换另一处重复用镜
                     _manual_xj_spot_confirmed = True
+                    reveal_seen = True
                 xj_dialog_miss = 0
-                # 白龙马对话框文字/普通剧情页：点屏推进（3s 冷却防连点）
-                if time.time() - dc_last_center_click_at() >= XIANXINGJING_XJ_CLICK_GUARD:
+                # 用户 2026-12-16：命中白龙马/显形对话先点屏幕中间关闭
+                # 对话框，再识别模板和后续逻辑（旧序「对话框在场先找模板
+                # 点模板」在对话框在场时点击会被遮挡/与用镜结果渲染竞态）
+                if time.time() - dc_last_center_click_at() \
+                        >= XIANXINGJING_XJ_CLICK_GUARD:
                     _click_screen_center(win, times=1, prefix="五倍")
-                    _manual_phase("白龙马/剧情对话框在场，已点屏幕中间推进")
+                    _manual_phase("白龙马/显形对话框在场，已点屏幕中间关闭")
                 time.sleep(MANUAL_TEMPLATE_POLL)
                 continue
             bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
@@ -2906,6 +2999,10 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
             if not pts:
                 time.sleep(MANUAL_TEMPLATE_POLL)
                 continue
+            if expect_bailongma and len(pts) > 1:
+                # 多候选：场上有常驻 NPC 的通用「任务」牌，按目标名位置
+                # 优先点显形目标（2026-12-16 金兜洞独角兕同屏两个任务牌）
+                pts = _prefer_candidates_by_name(pts, img, names)
             return _manual_try_task_points(
                 win, pts, preferred_pt,
                 # Alt+A 复查阶段（修罗 Alt+A 标记扫描同档）用长窗 3.5s；
@@ -2968,7 +3065,7 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
             if img is not None \
                     and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
                 # 重扫点击打开了对话框（显形镜腿点白龙马名字回到对话页）：
-                # 回主循环处理（命中白龙马文案会先找模板），不按 Alt+A
+                # 回主循环处理（命中白龙马文案先点屏关闭再找模板），不按 Alt+A
                 deadline = time.time() + (wait or MANUAL_TEMPLATE_WAIT)
                 continue
         sent, sinfo = app_utils.press_alt_hotkey(
@@ -3000,12 +3097,13 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
 def _xj_spot_fight(win, log_tag="[五倍]", **kwargs):
     """显形镜到达并用镜后的统一寻敌/开打引擎（手动寻路与自动寻路共用）。
 
-    用户 2026-12-15「统一为一套」：手动寻路与自动寻路只在导航方式不同
-    （任务追踪快捷寻路 vs 坐标化寻路），到达 A/B 并用镜后的流程完全同一
-    套——本函数直接复用 _manual_template_fight：白龙马对话框判定 → 先找
-    模板 → 点屏关闭遮挡文字 → 模板窗 → 特殊地图坐标反查 → 走开重扫 →
-    Alt+A 隐藏界面复查 → OCR 名字「白龙马」→ 开打/等战斗结束。仅日志
-    标签按调用方切换（自动寻路用 "[五倍]"）。
+    用户 2026-12-15「统一为一套」（2026-12-16 顺序修正）：手动寻路与
+    自动寻路只在导航方式不同（任务追踪快捷寻路 vs 坐标化寻路），到达
+    A/B 并用镜后的流程完全同一套——本函数直接复用 _manual_template_fight：
+    白龙马/显形对话框判定 → 先点屏幕中间关闭对话框 → 模板识别（多候选
+    按目标名位置优先）→ 模板窗 → 特殊地图坐标反查 → 走开重扫 → Alt+A
+    隐藏界面复查 → OCR 名字「白龙马」→ 开打/等战斗结束。仅日志标签按
+    调用方切换（自动寻路用 "[五倍]"）。
 
     返回 (ok, info, 命中点)；本处是否已确认白龙马目标由模块标志
     _manual_xj_spot_confirmed 表达（命中白龙马文案/找到任务按钮/看打开打
@@ -3325,6 +3423,27 @@ def _click_xianxingjing_use(win, items, img_np):
     return False
 
 
+def _wait_xj_use_dialog(win, timeout=MANUAL_XJ_USE_WAIT + 1.0):
+    """点「显形镜查探。」后等用镜结果对话框（或战斗）出现，返回是否等到。
+
+    点击追踪文案用镜后游戏约 0.5~2s 才弹出显形/剧情对话框；旧逻辑
+    点击后立刻同步进统一引擎，首帧对话框未渲染时直接全屏匹配「任务」
+    模板，把场上常驻 NPC 的通用任务牌（金兜洞独角兕、火云戈壁异象迭生）
+    当目标点掉（2026-12-16 12:45/12:50/12:55 实机日志）。轮询对话框
+    模板出现即返回（性能规则 7：固定等待只作超时上限），超时按未出现
+    继续原流程，不阻塞。
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        img = win.capture(force_activate=False)
+        if img is not None:
+            if is_in_battle_frame(img) \
+                    or dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+                return True
+        time.sleep(0.25)
+    return False
+
+
 def _green_cluster_centers(img_np, rect):
     """行内绿色文字簇中心列表（按 x 左→右排序；无簇为空列表）。
 
@@ -3554,17 +3673,20 @@ def _handle_huangpaoguai(win, items, img_np):
     return False
 
 
-def _xj_fight_dialog_open(items):
-    """点模板后对话是否已打开：对话框区域出现开打选项文案
-    （FIGHT_DIALOG_OPTIONS）即视为点击生效。NPC 名字标签等短行
-    不满足，避免误判（模板点击成功信号必须可靠）。"""
-    for opt in FIGHT_DIALOG_OPTIONS:
-        needle = norm_text(opt)
-        for txt, rect, score in items:
-            if score >= 0.55 and rect[0] >= task_tracker.PANEL_MAX_X \
-                    and needle in norm_text(txt):
-                return True
-    return False
+def _xj_fight_dialog_open(items, img_np=None):
+    """点模板后对话是否已打开：对话框区域出现绿字开打选项
+    （FIGHT_DIALOG_OPTIONS 且该行为绿字选项）即视为点击生效。
+
+    必须验证是绿字选项（复用 _find_fight_option 判据）：白色正文句子里
+    含「消灭它」等字样不是选项——显形对话「那妖怪已经显形了，查看任务
+    栏提示，速速前去，与同伴们一起消灭它吧！」曾被旧纯子串匹配误判成
+    开打对话框并置目标已确认，直接替换任务（2026-12-16 12:50 金兜洞 B
+    处实测）。img_np 缺失时没有像素依据，按未命中处理。
+    """
+    if img_np is None:
+        return False
+    pt, _txt = _find_fight_option(items, img_np)
+    return pt is not None
 
 
 def _fail_xj_replace(reason):
@@ -3690,10 +3812,11 @@ def _handle_xj_wuben(win, items, img_np):
 def _handle_xianxingjing_track(win, items, img_np):
     """显形镜查探导航 + A→B 回退（自动寻路路径）。
 
-    只负责导航：到达（位置连续稳定 + 地图门）→ 点追踪文案用镜 → 同步
-    调用统一引擎 _xj_spot_fight（与手动寻路共用同一套：白龙马对话框判定
-    → 先找模板 → 走开重扫 → Alt+A 复查 → OCR「白龙马」名字 → 开打/等
-    战斗结束）。本处未完成且未确认白龙马目标（剧情对话框/未出对话框）→
+    只负责导航：到达（位置连续稳定 + 地图门）→ 点追踪文案用镜 → 等用镜
+    结果对话框出现（_wait_xj_use_dialog）→ 同步调用统一引擎 _xj_spot_fight
+    （与手动寻路共用同一套：白龙马/显形对话框先点屏关闭 → 模板识别（多
+    候选按目标名位置优先）→ 走开重扫 → Alt+A 复查 → OCR「白龙马」名字
+    → 开打/等战斗结束）。本处未完成且未确认白龙马目标（剧情对话框/未出对话框）→
     等对话框关闭后点追踪寻路链接去另一处（A↔B）；A/B 配额耗尽按卡死
     超时替换。白龙马目标已确认但未完成时直接替换任务（与手动同语义）。
     战斗结束/引擎内战斗失败经 _XianxingEngineDone 直接结束 follow 回合
@@ -3844,10 +3967,13 @@ def _handle_xianxingjing_track(win, items, img_np):
         # 目标位置取到达站位（自动寻路落点）：用于特殊地图坐标反查与
         # 走开重扫（按目标旁 6 格轻推）
         target_map, target_coord = pos[0], (pos[1], pos[2])
-        # 统一寻敌引擎同步执行（与手动寻路共用一套）：暂停 follow 单轮
-        # 耗时看门狗，防模板/走开/Alt+A/名字 OCR/战斗等长流程误报卡顿。
+        # 统一寻敌引擎同步执行（与手动寻路共用一套）：等用镜结果对话框
+        # 出现再进引擎，防首帧无对话框误点常驻 NPC 的「任务」牌（2026-12-16
+        # 12:45/12:50/12:55 三次）；暂停 follow 单轮耗时看门狗，防模板/
+        # 走开/Alt+A/名字 OCR/战斗等长流程误报卡顿。
         follow.pause_round_timer()
         try:
+            _wait_xj_use_dialog(win)
             ok, info, _hit = _xj_spot_fight(
                 win, log_tag="[五倍]", expect_bailongma=True,
                 target_names=("白龙马",),
