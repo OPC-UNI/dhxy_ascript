@@ -60,6 +60,8 @@ EVENT_LABELS = {
     "task_crash": "任务异常退出",
     "error": "ERROR 告警",
     "license_block": "授权拦截",
+    "shutdown_start": "开始执行自动收尾",
+    "shutdown_cancel": "已取消关机",
 }
 assert tuple(EVENT_LABELS) == tuple(MESSAGE_EVENT_KEYS)
 

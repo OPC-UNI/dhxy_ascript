@@ -176,6 +176,98 @@ def save_kicked_detect(on):
     return {"status": "success"}
 
 
+# ---- 自动收尾（退出游戏 / 关机；全局设置，config.json，不进配置方案；一次性） ----
+# 操作 action：exit_game（只停止任务并退出游戏）| shutdown（关机前置 + 关机）。
+# 触发 trigger：timer（定时：今天晚于当前时间的 HH:MM，过期时刻保存直接拒绝）|
+# complete（所有运行窗口任务都自然结束）。一次只武装一个操作，触发或显式取消
+# 后本次解除（enabled=False），需要重新启用。
+# timer_at 是启用定时触发时算出的今天绝对时间戳（跨重启保留）；非定时/停用
+# 清空。程序未运行期间错过的定时在启动时解除（见 app.auto_shutdown）。
+AUTO_SHUTDOWN_KEY = "auto_shutdown"
+AUTO_SHUTDOWN_ACTIONS = ("shutdown", "exit_game")
+AUTO_SHUTDOWN_TRIGGERS = ("timer", "complete")
+AUTO_SHUTDOWN_DEFAULT_ACTION = "shutdown"
+AUTO_SHUTDOWN_DEFAULT_TRIGGER = "complete"
+AUTO_SHUTDOWN_DEFAULT_TIME = "23:00"
+_AUTO_SHUTDOWN_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def _norm_auto_shutdown_time(text):
+    """把 'H:MM' / 'HH:MM' 归一化为 'HH:MM'；非法返回 None。"""
+    m = _AUTO_SHUTDOWN_TIME_RE.match(str(text or "").strip())
+    if not m:
+        return None
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+
+def shutdown_timestamp_today(hhmm, now=None):
+    """HH:MM 对应今天的绝对时间戳（可能已过，由调用方校验）。"""
+    from datetime import datetime
+    now_ts = time.time() if now is None else float(now)
+    now_dt = datetime.fromtimestamp(now_ts)
+    hour, minute = (int(x) for x in hhmm.split(":"))
+    return now_dt.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
+
+
+def load_auto_shutdown():
+    """读取自动收尾配置（归一化；非定时触发/未启用时 timer_at 为 None）。"""
+    raw = KeyValue.get(AUTO_SHUTDOWN_KEY, None)
+    raw = raw if isinstance(raw, dict) else {}
+    enabled = _as_bool(raw.get("enabled", False))
+    action = raw.get("action")
+    if action not in AUTO_SHUTDOWN_ACTIONS:
+        action = AUTO_SHUTDOWN_DEFAULT_ACTION
+    trigger = raw.get("trigger")
+    if trigger == "both":  # 旧版「两者」配置兼容：有定时时刻归定时，否则任务完成
+        trigger = "timer" if raw.get("timer_at") is not None else "complete"
+    if trigger not in AUTO_SHUTDOWN_TRIGGERS:
+        trigger = AUTO_SHUTDOWN_DEFAULT_TRIGGER
+    time_str = _norm_auto_shutdown_time(raw.get("time")) or AUTO_SHUTDOWN_DEFAULT_TIME
+    try:
+        timer_at = float(raw.get("timer_at")) if raw.get("timer_at") is not None else None
+    except (TypeError, ValueError):
+        timer_at = None
+    if not enabled or trigger != "timer":
+        timer_at = None
+    return {"enabled": enabled, "action": action, "trigger": trigger,
+            "time": time_str, "timer_at": timer_at}
+
+
+def save_auto_shutdown(enabled=None, action=None, trigger=None,
+                       time_str=None, now=None):
+    """保存自动收尾配置：启用 + 定时触发时要求 HH:MM 为今天晚于当前的时刻
+    （已过直接拒绝，不滚到明天），timer_at 取今天该时刻；停用/任务完成触发
+    清空 timer_at。返回 {"status", ...}。"""
+    cur = load_auto_shutdown()
+    enabled = cur["enabled"] if enabled is None else _as_bool(enabled)
+    action = cur["action"] if action is None else str(action)
+    if action not in AUTO_SHUTDOWN_ACTIONS:
+        return {"status": "error", "msg": "收尾操作无效"}
+    trigger = cur["trigger"] if trigger is None else str(trigger)
+    if trigger not in AUTO_SHUTDOWN_TRIGGERS:
+        return {"status": "error", "msg": "触发方式无效"}
+    raw_time = cur["time"] if time_str is None else time_str
+    norm_time = _norm_auto_shutdown_time(raw_time)
+    if norm_time is None:
+        if trigger == "timer":
+            return {"status": "error", "msg": "定时时刻格式无效（需 HH:MM）"}
+        norm_time = cur["time"]  # 非定时触发时忽略空/非法时间，保留旧值
+    timer_at = None
+    now_ts = time.time() if now is None else float(now)
+    if enabled and trigger == "timer":
+        target = shutdown_timestamp_today(norm_time, now=now_ts)
+        if target <= now_ts:
+            cur_text = time.strftime("%H:%M", time.localtime(now_ts))
+            return {"status": "error",
+                    "msg": f"定时时刻已过（当前 {cur_text}），"
+                           f"请选择今天更晚的时刻"}
+        timer_at = target
+    cfg = {"enabled": bool(enabled), "action": action, "trigger": trigger,
+           "time": norm_time, "timer_at": timer_at}
+    _kv_save(AUTO_SHUTDOWN_KEY, cfg)
+    return {"status": "success", **cfg}
+
+
 # ---- 软件更新（系统页「关于」；config.json 持久化，覆盖升级保留） ----
 _UPDATE_AUTO_CHECK_KEY = "update_auto_check"
 _UPDATE_LAST_CHECK_KEY = "update_last_check_ts"
@@ -1417,7 +1509,8 @@ def save_auto_famen(on):
 MESSAGE_SERVICE_KEY = "message_service"
 MESSAGE_CONFIG_VERSION = 1
 MESSAGE_EVENT_KEYS = ("task_start", "task_stop", "task_end",
-                      "task_crash", "error", "license_block")
+                      "task_crash", "error", "license_block",
+                      "shutdown_start", "shutdown_cancel")
 MESSAGE_DEFAULT_EVENTS = {key: True for key in MESSAGE_EVENT_KEYS}
 MESSAGE_DEFAULT_CONFIG = {
     "version": MESSAGE_CONFIG_VERSION,

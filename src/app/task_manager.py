@@ -22,7 +22,7 @@ import time
 
 import win32gui
 
-from src.core import role_lock, user_data  # 角色锁/角色解析
+from src.core import app_utils, role_lock, user_data  # 角色锁/角色解析
 from src.device import binding, game  # 任务目标窗口解析/角色短文案
 
 
@@ -100,7 +100,16 @@ def _worker_wrapper(start_func, stop_func, msg_queue, stop_conn,
     while True:
         try:
             if stop_conn.poll(0.1):
-                stop_conn.recv()
+                msg = stop_conn.recv()
+                if isinstance(msg, dict) and msg.get("cmd") == "graceful_stop":
+                    # 协作式优雅停止请求：置位进程内标志，任务主循环在轮次
+                    # 边界（五倍/修罗/种族比武返程后）自行返回；不中断当前
+                    # 战斗/返程流程。强杀 stop 仍走下方 break 路径。
+                    try:
+                        app_utils.request_graceful_stop()
+                    except Exception:
+                        pass
+                    continue
                 break
         except (EOFError, OSError):
             break
@@ -133,6 +142,9 @@ class _WorkerSlot:
         self.process = process
         self.stop_conn = stop_conn
         self.stop_requested = False
+        # 停止原因：manual / shutdown / window_closed / minimized
+        # （自动收尾的「任务完成」触发只认自然退出与异常退出）
+        self.stop_reason = None
 
 
 class TaskManager:
@@ -150,6 +162,9 @@ class TaskManager:
         self._on_log = None                # callable(list[str]) → 面板日志（已带角色前缀）
         self._on_role_status = None        # callable(role_id, bool) → 行级状态
         self._on_role_log = None           # callable(role_id, list[str]) → 行级日志（未加前缀）
+        # callable(key, role_id, outcome) → worker 结束通知（自动收尾用）：
+        # outcome ∈ natural / crash / manual / shutdown / window_closed / minimized
+        self._on_worker_exit = None
         self._workers = {}                 # key（角色 ID / _default）→ _WorkerSlot
         self._labels = {}                  # key → 角色短文案（日志前缀/行标题）
         self._lock = threading.RLock()
@@ -160,12 +175,15 @@ class TaskManager:
         self._listener.start()
 
     def set_callbacks(self, on_status, on_log,
-                      on_role_status=None, on_role_log=None):
-        """接线控制窗口：全局回调（兼容旧版）+ 行级回调（多窗口）。"""
+                      on_role_status=None, on_role_log=None,
+                      on_worker_exit=None):
+        """接线控制窗口：全局回调（兼容旧版）+ 行级回调（多窗口）+ worker
+        结束通知（自动收尾任务完成触发判定）。"""
         self._on_status = on_status
         self._on_log = on_log
         self._on_role_status = on_role_status
         self._on_role_log = on_role_log
+        self._on_worker_exit = on_worker_exit
 
     # ---- 对外启停接口 ----
 
@@ -233,8 +251,12 @@ class TaskManager:
         self._emit_role(key, ["[系统] 任务已启动"])
         return {"status": "success", "running": True, "role": rid or None}
 
-    def stop(self, role_id=None):
-        """停止一个窗口或全部窗口的任务 worker（升级强杀）。"""
+    def stop(self, role_id=None, reason="manual"):
+        """停止一个窗口或全部窗口的任务 worker（升级强杀）。
+
+        reason：manual（面板/F11/指令）或 shutdown（自动收尾强制停止）
+        等，透传给 worker 结束通知；默认 manual。
+        """
         rid = str(role_id) if role_id else None
         with self._lock:
             if rid:
@@ -245,11 +267,37 @@ class TaskManager:
             for key, _slot in slots:
                 self._workers.pop(key, None)
         for key, slot in slots:
+            slot.stop_reason = reason
             self._kill_worker(slot)
             self._notify_status(key, False)
             # 主动停止时槽位已先行摘除，monitor 不再收口——这里补一行
             self._emit_role(key, ["[系统] 任务已停止"])
+            self._notify_worker_exit(key, slot, reason)
         return {"status": "success", "running": self.is_running()}
+
+    def request_graceful_stop(self, role_id):
+        """向指定 worker 发送协作式优雅停止请求（自动收尾五倍/修罗/中转用）。
+
+        与 stop() 的强杀不同：只置位子进程内标志，任务在当前轮返程/收尾
+        完成后自行正常返回，进程自然退出。返回是否送达。
+        """
+        rid = str(role_id) if role_id else None
+        with self._lock:
+            if rid:
+                slots = [s for k, s in self._workers.items()
+                         if k == rid or s.role_id == rid]
+            else:
+                slots = list(self._workers.values())
+        sent = False
+        for slot in slots:
+            if not slot.process.is_alive():
+                continue
+            try:
+                slot.stop_conn.send({"cmd": "graceful_stop"})
+                sent = True
+            except (BrokenPipeError, OSError, EOFError):
+                pass
+        return sent
 
     def is_running(self, role_id=None):
         """是否有任务在跑（指定 role_id 时只看该窗口）。"""
@@ -323,11 +371,15 @@ class TaskManager:
         self._notify_status(key, False)
         code = slot.process.exitcode
         if slot.stop_requested:
+            outcome = slot.stop_reason or "manual"
             self._emit_role(key, ["[系统] 任务已停止"])
         elif code == 0:
+            outcome = "natural"
             self._emit_role(key, ["[系统] 任务已结束（自然退出）"])
         else:
+            outcome = "crash"
             self._emit_role(key, [f"[系统] 任务进程异常退出（exitcode={code}）"])
+        self._notify_worker_exit(key, slot, outcome)
         try:
             slot.stop_conn.close()
         except Exception:
@@ -367,7 +419,7 @@ class TaskManager:
                 if not current:
                     return
                 self._emit_role(key, ["[系统] 检测到游戏窗口已关闭，任务自动终止"])
-                self.stop(slot.role_id or key)
+                self.stop(slot.role_id or key, reason="window_closed")
                 return
             misses = 0
             if win32gui.IsIconic(target):
@@ -382,7 +434,7 @@ class TaskManager:
                     return
                 self._emit_role(key, ["[系统] 检测到游戏窗口已最小化，"
                                       "任务自动终止（请保持窗口非最小化）"])
-                self.stop(slot.role_id or key)
+                self.stop(slot.role_id or key, reason="minimized")
                 return
             minimized = 0
 
@@ -444,6 +496,16 @@ class TaskManager:
                 self._on_status(self.is_running())
             except Exception:
                 pass
+
+    def _notify_worker_exit(self, key, slot, outcome):
+        """worker 结束通知（自动收尾判定任务完成触发用）。"""
+        cb = self._on_worker_exit
+        if cb is None:
+            return
+        try:
+            cb(key, slot.role_id, outcome, slot.hwnd)
+        except Exception:
+            pass
 
     def _emit(self, lines):
         """主进程自身消息：控制台 + 全局日志回调（不加角色前缀）。"""

@@ -40,6 +40,12 @@ def _event(key, title, detail="", dedupe_key=None, norm=""):
             "dedupe_key": dedupe_key or key, "norm": norm}
 
 
+def make_event(key, title, detail=""):
+    """构造非日志来源的自定义事件（自动关机等直接入队用）。"""
+    return _event(str(key), str(title), str(detail or ""),
+                  dedupe_key=str(key))
+
+
 def classify_log_line(line):
     """日志行 → 事件 dict；非事件行返回 None。"""
     text = str(line or "")

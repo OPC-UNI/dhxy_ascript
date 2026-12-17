@@ -51,6 +51,7 @@ from .message_api import MessageApiMixin  # 消息服务面板 API（P3 拆分�
 from .scheme_api import SchemeApiMixin  # 配置方案面板 API（P3 拆分）
 from .fleet_api import FleetApiMixin  # 多窗口舰队看板 API（2026-11-22）
 from .messages.service import MessageService  # 消息服务编排
+from .auto_shutdown import AutoShutdownController  # 自动收尾（退出游戏 / 关机）
 from ..core.settings import load_message_config
 from .. import __version__  # 版本号唯一来源（src/__init__.py，面板关于/侧边栏展示）
 
@@ -252,6 +253,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             host=_ControlMessageHost(self),
             config=load_message_config(),
             log=self._message_log)
+        # 自动收尾编排（后台线程在 prepare 中启动；全局设置，不进配置方案）
+        self._auto_shutdown = AutoShutdownController(self._tm, self)
         # 软件更新状态（后台检查/手动检查/下载/应用共用；页面经
         # get_init_data 或 onUpdateState 回调恢复）
         self._update_state = {"status": "idle", "current": __version__,
@@ -423,6 +426,10 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.verify_message_channel)
         self.expose(self.get_message_state)
         self.expose(self.restart_message_service)
+        # 自动收尾（运行页卡片：退出游戏 / 关机）
+        self.expose(self.get_auto_shutdown_state)
+        self.expose(self.save_auto_shutdown)
+        self.expose(self.cancel_auto_shutdown)
         # 软件更新（系统页「关于」）
         self.expose(self.check_update)
         self.expose(self.get_update_state)
@@ -435,7 +442,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         # 角色过滤）；全局 on_status/on_log 保留给顶栏/消息服务兼容。
         self._tm.set_callbacks(on_status=self.sync_status, on_log=self.add_logs,
                                on_role_status=self.on_fleet_status,
-                               on_role_log=self.on_fleet_log)
+                               on_role_log=self.on_fleet_log,
+                               on_worker_exit=self._on_worker_exit)
 
     def _sync_role_binding(self):
         """绑定窗口已关闭、脚本回退操作其他游戏窗口时，把绑定记录对齐到
@@ -858,6 +866,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 "schemes": schemes.list_schemes(),
                 "boss_hotkey": hotkey.load_hotkey(),
                 "update": self.get_update_state(),
+                "auto_shutdown": self._auto_shutdown.get_state(),
                 "update_last_result": last_result}
 
     # ---- 组号设置页（侧边栏「组号」：检查当前队伍 + 成员战斗动作） ----
@@ -1139,6 +1148,34 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             except Exception:
                 pass
 
+    # ---- 自动收尾（运行页卡片：退出游戏 / 关机；控制逻辑在 app.auto_shutdown） ----
+
+    def _on_worker_exit(self, key, role, outcome, hwnd=0):
+        """TaskManager worker 结束通知转发（任务完成触发判定）。"""
+        self._auto_shutdown.on_worker_exit(key, role, outcome, hwnd=hwnd)
+
+    def get_auto_shutdown_state(self):
+        """自动收尾状态（运行页卡片渲染 / 倒计时轮询 / 首屏初始化）。"""
+        return self._auto_shutdown.get_state()
+
+    def save_auto_shutdown(self, patch=None):
+        """保存自动收尾配置（enabled / action / trigger / time；全局，不进方案）。"""
+        return self._auto_shutdown.update_config(patch)
+
+    def cancel_auto_shutdown(self):
+        """取消已武装的自动收尾或进行中的关机倒计时。"""
+        return self._auto_shutdown.cancel()
+
+    def emit_message_event(self, key, title, detail=""):
+        """消息服务自定义事件推送（自动收尾的开始/取消事件）。"""
+        service = getattr(self, "_message_service", None)
+        if service is not None:
+            try:
+                return service.push_event(key, title, detail)
+            except Exception:
+                pass
+        return False
+
     def _push_panel_logs(self, lines):
         """主面板看板日志抽屉推送（页面未就绪时暂存、首屏加载补投；行数上限由页面截断）。"""
         if not self._panel_ready:
@@ -1227,6 +1264,10 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
 
     def close_window(self):
         """真正退出：停止消息服务 → 放行关闭并销毁主窗口 → webview.start 返回。"""
+        try:
+            self._auto_shutdown.stop()
+        except Exception:
+            pass
         self.stop_message_service()
         self._real_close.set()
         if self.webview_instance:
@@ -1257,6 +1298,10 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             self._message_service.start()  # 只取锁+起 daemon 线程，不阻塞 GUI
         except Exception as e:
             self._message_log(f"启动失败：{type(e).__name__}: {e}", "WARN")
+        try:
+            self._auto_shutdown.start()  # 自动收尾后台线程（配置过期检查 + 定时节拍）
+        except Exception as e:
+            app_utils.log(f"[自动收尾] 后台线程启动失败：{type(e).__name__}: {e}", "WARN")
 
         def on_loaded(*_args):
             self._inject("control window loaded")

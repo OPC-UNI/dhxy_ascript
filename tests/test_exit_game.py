@@ -80,3 +80,11 @@ def test_exit_client_three_tabs_shrink(monkeypatch):
     assert len(calls) == 3
 
 
+def test_pick_shutdown_option_whitelist_then_first():
+    """关机前置选项选择：白名单安全词优先（取消优先于确定），无命中点第一个。"""
+    assert exit_game.pick_shutdown_option(["确定", "取消"]) == 1
+    assert exit_game.pick_shutdown_option(["继续", "好的"]) == 1
+    assert exit_game.pick_shutdown_option(["接受", "继续"]) == 0
+    assert exit_game.pick_shutdown_option([]) == -1
+
+

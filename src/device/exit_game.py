@@ -193,10 +193,37 @@ def _open_and_click_exit(win):
     return True, "已点击退出游戏"
 
 
-def exit_client(win, progress=None):
-    """关闭游戏客户端；多 Tab 客户端逐 Tab 退出，直到窗口消失/无登录 Tab。"""
+def _find_main_window_by_hwnd(hwnd):
+    """按句柄在当前主窗口列表中查找窗口对象；不存在返回 None。"""
+    hwnd = int(hwnd or 0)
+    if not hwnd:
+        return None
+    try:
+        for w in game.list_main_windows():
+            if int(getattr(w, "hwnd", 0) or 0) == hwnd:
+                return w
+    except Exception:
+        pass
+    return None
+
+
+def exit_client(win, progress=None, single_window=False):
+    """关闭游戏客户端；多 Tab 客户端逐 Tab 退出，直到窗口消失/无登录 Tab。
+
+    single_window=True（自动收尾「退出游戏」只作用于当前绑定窗口）：
+    始终只操作传入窗口的句柄，不随 find_main_window 回退到其他游戏窗口。
+    """
+    hwnd = int(getattr(win, "hwnd", 0) or 0)
+
+    def _current():
+        if not single_window:
+            return game.find_main_window()
+        if not hwnd:
+            return win
+        return _find_main_window_by_hwnd(hwnd)
+
     for _ in range(MAX_CLIENT_ATTEMPTS):
-        current = game.find_main_window()
+        current = _current()
         if current is None:
             return True, "游戏客户端已关闭"
         win = current
@@ -212,11 +239,176 @@ def exit_client(win, progress=None):
         deadline = time.time() + CLIENT_CLOSE_WAIT
         while time.time() < deadline:
             time.sleep(0.4)
-            current = game.find_main_window()
+            current = _current()
             if current is None:
                 return True, "游戏客户端已关闭"
             if tuple(_logged_tab_ids(current)) != before:
                 break
-    if game.find_main_window() is None:
+    if _current() is None:
         return True, "游戏客户端已关闭"
     return False, "已点击退出游戏，但客户端仍未关闭"
+
+
+# ---- 自动收尾前置：残留对话框清理 + 进程兜底（2026-12-17） ----
+# 关机前置遇到带绿字选项的模态对话框时允许自动选择（刻意偏离通用
+# 自清理「选项对话框不自动选择」的边界，见 docs/adr/0001）：白名单
+# 安全词优先（取消/否/不了/离开/关闭/确定/好的）→ 无命中点第一个选项，
+# 并记录 OCR 选项文案。
+SHUTDOWN_SAFE_OPTION_WORDS = ("取消", "否", "不了", "离开", "关闭",
+                              "确定", "好的")
+SHUTDOWN_DIALOG_TIMEOUT = 25.0      # 总时限（多屏对话/选项逐屏处理）
+SHUTDOWN_DIALOG_POLL = 0.5          # 无残留时的复查间隔
+SHUTDOWN_DIALOG_ACTION_WAIT = 0.3   # 处理动作后的复查间隔
+SHUTDOWN_DIALOG_QUIET_STREAK = 2    # 连续干净帧确认数
+
+
+def pick_shutdown_option(options):
+    """关机前置选项选择：白名单安全词优先（按白名单顺序），否则取第一个。"""
+    texts = [str(t or "") for t in (options or [])]
+    if not texts:
+        return -1
+    for word in SHUTDOWN_SAFE_OPTION_WORDS:
+        for idx, text in enumerate(texts):
+            if word in text:
+                return idx
+    return 0
+
+
+def _shutdown_option_rows(img_np, region_items):
+    """从对话区 OCR 行筛出整行绿字选项行，按 (y, x) 从上到下排序。"""
+    import numpy as np
+    from . import dialog_common, task_tracker
+    arr = np.asarray(img_np)
+    l, t, r, b = dialog_common.DIALOG_BOX_REGION
+    rows = []
+    for txt, rect, score in region_items or []:
+        if score < 0.55 or rect[0] < task_tracker.PANEL_MAX_X:
+            continue
+        if rect[0] < l or rect[1] < t or rect[2] > r or rect[3] > b:
+            continue
+        if not dialog_common.green_option_row_present(arr,
+                                                     [(txt, rect, score)]):
+            continue
+        rows.append((str(txt), rect))
+    rows.sort(key=lambda it: (it[1][1], it[1][0]))
+    return rows
+
+
+def _click_shutdown_option(win, rows, img_np):
+    """点击按白名单选出的选项，返回选项文案。"""
+    from . import dialog_common
+    texts = [t for t, _ in rows]
+    idx = pick_shutdown_option(texts)
+    txt, rect = rows[idx]
+    cx, cy = dialog_common.green_option_center(
+        img_np, rect, len(txt), len(txt))
+    app_utils.human_click(win, cx, cy)
+    _log(f"选项对话框 {texts} → 点击「{txt}」@({cx},{cy})")
+    app_utils.move_away(win)
+    return txt
+
+
+def clear_shutdown_dialogs(win, progress=None, max_seconds=SHUTDOWN_DIALOG_TIMEOUT):
+    """关机前置：清理会挡住退出游戏的残留对话框与场景面板。
+
+    - 无选项剧情对话：复用 StoryDialogDismisser 点文字行推进（守卫同
+      通用自清理：人物站定/模板在场/无选项行）；
+    - 带绿字选项的模态对话框（标准边框或无边框像素判定）：OCR 选项行
+      → 白名单安全词优先 → 无命中点第一个选项（记录选项文案）；
+    - 场景面板（小地图/世界地图/物品栏）：关闭。
+    连续 SHUTDOWN_DIALOG_QUIET_STREAK 帧无残留才算干净；战斗中不点击。
+    返回 (是否已清理干净, 描述)。
+    """
+    import cv2
+    import numpy as np
+    from . import battle, dialog_common, task_tracker
+    dismisser = dialog_common.StoryDialogDismisser()
+    deadline = time.time() + max(1.0, float(max_seconds))
+    quiet = 0
+    actions = []
+    _emit(progress, "正在清理残留对话框…")
+    dl, dt = task_tracker.DIALOG_REGION[0], task_tracker.DIALOG_REGION[1]
+
+    def _region_items(items):
+        return [it for it in items or []
+                if it[2] >= 0.55 and it[1][0] >= dl and it[1][1] >= dt]
+
+    while time.time() < deadline:
+        img = win.capture(force_activate=False)
+        if img is None:
+            time.sleep(SHUTDOWN_DIALOG_POLL)
+            continue
+        if battle.is_in_battle_frame(img):
+            _log("当前处于战斗中，跳过对话框清理", "WARN")
+            return False, "战斗中，跳过对话框清理"
+        busy = False
+        if dialog_common.dialog_frame_score(img) >= dialog_common.DIALOG_FRAME_THRESHOLD:
+            # 模板命中即视为对话框在场（未推进成功不算干净，交下一轮复查）
+            busy = True
+            items, img_np = game_map.ocr_regions(
+                img, (task_tracker.DIALOG_REGION,))
+            region_items = _region_items(items)
+            if dialog_common.green_option_row_present(img_np, region_items):
+                rows = _shutdown_option_rows(img_np, region_items)
+                if rows:
+                    txt = _click_shutdown_option(win, rows, img_np)
+                    actions.append(f"选项「{txt}」")
+            elif dismisser.try_dismiss(win, items, img_np,
+                                       prefix="退出", img=img):
+                actions.append("对话框")
+        elif dialog_common.green_option_row_present_px(np.asarray(img)):
+            # 无标准边框的绿字选项对话框（像素判定命中后再 OCR 定位选项）
+            busy = True
+            items, img_np = game_map.ocr_regions(
+                img, (task_tracker.DIALOG_REGION,))
+            rows = _shutdown_option_rows(img_np, _region_items(items))
+            if rows:
+                txt = _click_shutdown_option(win, rows, img_np)
+                actions.append(f"选项「{txt}」")
+        if not busy:
+            frame = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+            panel = dialog_common._clean_panel_open(frame)
+            if panel:
+                busy = True
+                dialog_common.close_scene_panels(win, "退出", quiet=True)
+                actions.append(panel)
+        if busy:
+            quiet = 0
+            time.sleep(SHUTDOWN_DIALOG_ACTION_WAIT)
+            continue
+        quiet += 1
+        if quiet >= SHUTDOWN_DIALOG_QUIET_STREAK:
+            if actions:
+                return True, "已清理：" + "、".join(dict.fromkeys(actions))
+            return True, "无残留界面"
+        time.sleep(SHUTDOWN_DIALOG_POLL)
+    return False, "对话框清理超时"
+
+
+def kill_game_clients(windows=None):
+    """强制结束游戏客户端进程（按主窗口 PID 去重），返回尝试结束的进程数。
+
+    windows=None 结束全部主窗口客户端；传入窗口列表用于只结束指定窗口
+    （自动收尾「退出游戏」只处理当前绑定窗口）。
+    """
+    pids = set()
+    if windows is None:
+        try:
+            wins = list(game.list_main_windows())
+        except Exception:
+            wins = []
+    else:
+        wins = list(windows)
+    for w in wins:
+        try:
+            pid = int(w.pid)
+        except Exception:
+            pid = 0
+        if pid and pid not in pids:
+            pids.add(pid)
+            try:
+                w.kill()
+                _log(f"已强制结束游戏进程 PID={pid}", "WARN")
+            except Exception as e:
+                _log(f"强制结束游戏进程失败 PID={pid}: {e}", "WARN")
+    return len(pids)

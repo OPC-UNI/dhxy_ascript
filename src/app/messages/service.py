@@ -276,6 +276,25 @@ class MessageService:
     def on_log_line(self, line):
         self.on_logs([line])
 
+    def push_event(self, key, title, detail=""):
+        """直接入队一条自定义事件（自动关机的「开始执行关机前置」「已取消
+        关机」等，不经日志行分类）；服务未启动或事件开关关闭时忽略。"""
+        with self._lock:
+            if not self._started:
+                return False
+            event_cfg = dict(self._config.get("events") or {})
+        if not event_cfg.get(key, True):
+            return False
+        try:
+            accepted = self._deduper.accept(
+                message_events.make_event(key, title, detail))
+        except Exception:
+            return False
+        if accepted:
+            self._enqueue_raw(accepted)
+            return True
+        return False
+
     def _enqueue_raw(self, event):
         try:
             self._event_queue.put_nowait(event)

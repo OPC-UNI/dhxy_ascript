@@ -1242,3 +1242,8 @@ def run_loop(win, cycle_interval=1.0):
         log(f"[种族比武] 本轮种族比武任务完成（{done}/{total}）", "SYS")
         if 0 < max_rounds <= done:
             return f"已完成 {done} 次种族比武任务，达到次数上限 {max_rounds}"
+        # 自动关机优雅停止：定时到点且本轮战斗/返程走完后正常退出
+        # （主进程等待上限 10 分钟，超时仍强杀；见 docs/adr/0002）
+        if app_utils.graceful_stop_requested():
+            log("[种族比武] 收到自动关机请求，本轮返程完成后停止任务", "SYS")
+            return "收到自动关机请求，本轮返程完成后停止任务"

@@ -462,6 +462,33 @@ def reset_session_abort():
         _SESSION_ABORT = None
 
 
+# ---- 协作式优雅停止请求（自动收尾：五倍/修罗/种族比武返程后停任务） ----
+# 与强杀 stop 信号独立：主进程经任务停止管道发送 graceful_stop，worker
+# 子进程主线程在本进程内存置位；任务主循环在轮次边界（完成本轮返程/收尾
+# 之后）检查请求并正常返回，_run_selected_tasks 见请求即停止后续任务队列。
+_GRACEFUL_STOP = False
+_GRACEFUL_STOP_LOCK = threading.Lock()
+
+
+def request_graceful_stop():
+    """置位优雅停止请求（任务子进程内由停止管道接收线程调用）。"""
+    global _GRACEFUL_STOP
+    with _GRACEFUL_STOP_LOCK:
+        _GRACEFUL_STOP = True
+
+
+def graceful_stop_requested():
+    """是否收到优雅停止请求（进程内共享；新进程默认 False）。"""
+    return _GRACEFUL_STOP
+
+
+def clear_graceful_stop():
+    """清除优雅停止请求（任务进程入口/测试用）。"""
+    global _GRACEFUL_STOP
+    with _GRACEFUL_STOP_LOCK:
+        _GRACEFUL_STOP = False
+
+
 def _convert_failsafe(e):
     """鼠标输入异常识别：fail-safe 命中转 UserAbort，其余原样返回。
 

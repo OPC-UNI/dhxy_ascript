@@ -120,6 +120,25 @@ def test_wuhuan_deferred_to_end_when_cooling(monkeypatch):
     assert runs == ["客栈", "修罗", "五环"]
 
 
+def test_graceful_stop_breaks_remaining_queue(monkeypatch):
+    """自动关机优雅停止请求：当前任务返回后不再启动队列中的下一个任务。"""
+    import main
+    calls = []
+    state = {"rem": 0.0, "stop": False}
+    _patch_queue_env(monkeypatch, calls, state)
+    monkeypatch.setattr(main.app_utils, "graceful_stop_requested",
+                        lambda: state["stop"])
+
+    def _run(win, mode):
+        calls.append(("run", mode))
+        state["stop"] = True  # 模拟任务收到 graceful_stop 并在本轮结束时返回
+        return "收到自动关机请求，本轮返程完成后停止任务"
+
+    monkeypatch.setattr(main, "run_task_mode", _run)
+    main._run_selected_tasks(object(), ["五环", "客栈"])
+    assert [c[1] for c in calls if c[0] == "run"] == ["五环"]
+
+
 def test_daily_count_bypassed_for_300ring(monkeypatch):
     """300环次数=完整链数，旧「段数」进度不得在 run_loop 迁移前提前跳过。
 

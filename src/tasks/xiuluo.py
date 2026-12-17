@@ -4099,6 +4099,11 @@ def run_loop(win, cycle_interval=1.0):
         log(f"[修罗] 本轮修罗任务完成（{done}/{total}）", "SYS")
         if 0 < max_rounds <= done:
             return f"已完成 {done} 次修罗任务，达到次数上限 {max_rounds}"
+        # 自动关机优雅停止：定时到点且本轮战斗/返程走完后正常退出
+        # （主进程等待上限 10 分钟，超时仍强杀；见 docs/adr/0002）
+        if app_utils.graceful_stop_requested():
+            log("[修罗] 收到自动关机请求，本轮返程完成后停止任务", "SYS")
+            return "收到自动关机请求，本轮返程完成后停止任务"
         # 成功路径不加轮次间隔：返程流程结尾已有 5s 位置识别等待，
         # 游戏状态已稳定，下一轮直接读位置领取即可（间隔仅保留在
         # 失败重试路径，防快速失败模式紧循环空转）

@@ -294,6 +294,9 @@ def _run_selected_tasks(win, modes):
     pending = list(modes)
     wuhuan_deferred = False  # 五环是否因领取冷却被推迟过（只对推迟过的做插队）
     while pending:
+        if app_utils.graceful_stop_requested():
+            log("[任务] 收到自动关机请求，停止后续任务队列", "SYS")
+            break
         app_utils.raise_if_aborted()  # 顶号等会话中止（战斗线程置位）：不再启动下一任务
         mode = pending[0]
         # 冷却未结束且还有其他任务：五环排到队尾，先执行其他任务
@@ -330,6 +333,8 @@ def _run_selected_tasks(win, modes):
         # 任务切换间隙：悬浮层改显总进度（任务运行中由各模块
         # 更新自己的进度行），并稍候界面状态稳定
         debug_overlay.set_progress(_overall_progress_text(win, modes))
+        if app_utils.graceful_stop_requested():
+            continue  # 自动关机优雅停止：下轮 while 顶部 break，不等 2s
         time.sleep(2)
 
 
@@ -375,6 +380,7 @@ def task_start(role_id=None, hwnd=None, title=None):
 
 def _task_start_body():
     """task_start 逻辑体（收拢为函数以便顶层统一兜底，见 task_start）。"""
+    app_utils.clear_graceful_stop()  # 新任务进程默认无自动关机优雅停止请求
     log("业务进程已建立，开始执行自动化任务...", "SYS")
     log(f"[日志] 本地日志文件: {log_file_path()}", "SYS")
     modes = load_selected_modes()  # 选中任务列表（按面板勾选，固定顺序执行）
@@ -541,8 +547,8 @@ def _task_start_body():
         else:
             log("[检查] 未勾选任何任务，任务结束（请在面板勾选任务后启动）", "WARN")
 
-        # 6. 血蓝条检测（已登录时执行一次）
-        if logged_in:
+        # 6. 血蓝条检测（已登录时执行一次；自动关机优雅停止收尾不检查）
+        if logged_in and not app_utils.graceful_stop_requested():
             status_bars.check_all_bars(main_win)
 
     # ---- 全部选中任务执行完毕：结束任务进程（面板自动显示已结束） ----
