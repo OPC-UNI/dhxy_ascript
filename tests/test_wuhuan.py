@@ -253,11 +253,11 @@ def _wait_template_env(monkeypatch, walking=False, frames=("dialog", "button")):
     return dismissed, walk, _Win()
 
 
-def test_wait_template_dismisses_blocking_dialog(monkeypatch):
+def test_wait_template_dismisses_blocking_dialog_only_when_still(monkeypatch):
     """2026-11-23 五环实机：云游大师处对话框遮挡领取按钮。
 
     等待按钮时同帧命中对话框模板且人物站定 → 点屏幕中间关闭后继续等，
-    按钮出现即返回；不得干等 20s 超时。
+    按钮出现即返回；寻路中（未站定）不得点屏（会取消自动寻路）。
     """
     dismissed, walk, win = _wait_template_env(monkeypatch, walking=False)
     ok = wuhuan._wait_template(win, wuhuan.TASK_LINGQU_CHANGAN_ICON, 10,
@@ -265,10 +265,6 @@ def test_wait_template_dismisses_blocking_dialog(monkeypatch):
     assert ok is True
     assert dismissed == ["五环"]
     assert walk.calls >= 1
-
-
-def test_wait_template_does_not_click_while_walking(monkeypatch):
-    """寻路中点屏幕中间会取消自动寻路：未站定不得关闭对话框。"""
     dismissed, walk, win = _wait_template_env(
         monkeypatch, walking=True, frames=("dialog",))
     ok = wuhuan._wait_template(win, wuhuan.TASK_LINGQU_CHANGAN_ICON, 3,
@@ -345,9 +341,11 @@ def test_story_dialog_no_click_with_green_option(monkeypatch):
 
 def test_combat_fail_wuyi_navigates_and_clicks_npc(monkeypatch):
     """连续战败处理：坐标寻路到洛阳城 (325,104)、点击巫医 NPC、
-    等战斗线程点「全部医治和修复」（用户 2026-12-15 规则）。"""
+    等战斗线程点「全部医治和修复」（用户 2026-12-15 规则；共享
+    workflows/wuyi_flow.py，2026-12-17 抽取）。"""
     from src.device import battle as battle_mod
     from src.device import map_nav
+    from src.workflows import wuyi_flow
 
     class _Clock:
         t = 1000.0
@@ -359,16 +357,17 @@ def test_combat_fail_wuyi_navigates_and_clicks_npc(monkeypatch):
             self.t += s
 
     clock = _Clock()
-    monkeypatch.setattr(wuhuan, "time", clock)
-    monkeypatch.setattr(wuhuan, "log", lambda *a, **k: None)
-    monkeypatch.setattr(wuhuan, "is_in_battle", lambda w: False)
-    monkeypatch.setattr(wuhuan, "is_in_battle_frame", lambda img: False)
-    monkeypatch.setattr(wuhuan.game_map, "read_map_position",
+    monkeypatch.setattr(wuyi_flow, "time", clock)
+    monkeypatch.setattr(wuyi_flow, "log", lambda *a, **k: None)
+    monkeypatch.setattr(wuyi_flow, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(wuyi_flow, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(wuyi_flow.game_map, "read_map_position",
                         lambda w, img=None: ("长安", 1, 1))
-    monkeypatch.setattr(wuhuan, "_wuyi_wait_arrive", lambda w: True)
-    monkeypatch.setattr(wuhuan.game_map, "close_maps",
+    monkeypatch.setattr(wuyi_flow, "wait_arrive",
+                        lambda w, prefix="[巫医]": True)
+    monkeypatch.setattr(wuyi_flow.game_map, "close_maps",
                         lambda w, quiet=False: None)
-    monkeypatch.setattr(wuhuan, "_find_wuyi_npc",
+    monkeypatch.setattr(wuyi_flow, "find_npc",
                         lambda w: ((600, 300), "名牌模板 测试"))
     nav = []
     monkeypatch.setattr(
@@ -381,8 +380,8 @@ def test_combat_fail_wuyi_navigates_and_clicks_npc(monkeypatch):
         clicks.append((x, y))
         battle_mod.last_wuyi_option_at = clock.t
 
-    monkeypatch.setattr(wuhuan, "human_click", _click)
-    monkeypatch.setattr(wuhuan, "move_away", lambda w: None)
+    monkeypatch.setattr(wuyi_flow, "human_click", _click)
+    monkeypatch.setattr(wuyi_flow, "move_away", lambda w: None)
     monkeypatch.setattr(battle_mod, "last_wuyi_option_at", 0.0)
     monkeypatch.setattr(battle_mod, "wuyi_expected_at", 0.0)
     ok, info = wuhuan._wuyi_heal(object())

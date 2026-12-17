@@ -33,9 +33,11 @@
    助威令缺失时跳过返程并告警，下一轮走地图回长安
 6. 循环往复；达到次数上限（默认 10、上限 100）时结束任务进程
 
-巫医能力保留但暂不实现（用户 2026-11-12 确认）：设置卡保留自动巫医
-开关与间隔，任务侧首次轮到巫医时提示「巫医暂无实现，跳过」后静默
-跳过，链路调用点保留 TODO；战斗线程现有的巫医对话框自动处理天然生效。
+自动巫医（2026-12-17，参考修罗）：设置开关+间隔（默认开、每 5 轮）；
+每 N 轮领取后前往洛阳城 (325,104) 巫医处医治召唤兽（共享实现在
+workflows/wuyi_flow.py：坐标寻路 → 巫医名牌模板/OCR 定位 → 点击 →
+战斗线程点「全部医治和修复」）；失败仅记日志不阻断后续寻路。
+组号模式：队长医治后逐个队员 Tab 点其巫医对话框。
 """
 import time
 from pathlib import Path
@@ -68,6 +70,7 @@ from ..core.settings import (load_task_counts, load_zhongzu_check_team,
 from ..workflows.team_flow import TeamFlow  # 组队流程编排（检查/建队/补人/喊话/归队）
 from ..workflows import return_flow  # 返程流程编排（开箱/返程道具/清屏）
 from ..workflows import claim_flow  # 领取共享流程（选项/地图门控/校验探针）
+from ..workflows import wuyi_flow  # 洛阳城巫医自动医治（跨任务共享）
 from ..device import tab_group  # 组号模式（一窗口多 Tab）：初始化/队员 pass/抑制标志
 from ..device.dialog_common import (SCREEN_CENTER_POS,
                             green_option_center)  # 对话框共享组件
@@ -157,17 +160,10 @@ _WAIT_POLL_INTERVAL = 0.3      # 领取/对话轮询间隔（非防抖判定点�
 ZHUWEILING_ICON = item_catalog.icon("zhuweiling")   # 助威令模板（用户提供 47x47）
 ZHUWEILING_LABEL = "助威令"
 
-# ---- 自动巫医（能力保留，链路待实现；用户 2026-11-12 确认） ----
-# TODO(巫医链路标定)：以下三件套待用户提供后接入（参考修罗同款字段）
-# WUYI_NPC_ICON = "zhongzu_wuyi.png"   # 巫医 NPC 模板（待提供）
-# WUYI_SPOT = None                     # 巫医 NPC 地图坐标（待标定）
-# WUYI_MAP_POS = None                  # 小地图上巫医位置的点击点（待标定）
-
 # ---- 模块内状态 ----
 _started_via_option = False    # 本轮是否由任务选项启动（决定战后是否返程）
 _team_checked = False          # 首次领取后置位：后续轮次跳过队伍检查
 _task_gone_last_round = False  # 上一轮任务消失已确认（跳过 has_task 检查）
-_wuyi_notice_logged = False    # 自动巫医「未实现」提示每次任务启动只记一次
 _claim_clear_done = False      # 本次领取是否已按过 Alt+4 清屏（防切换态重复按）
 
 
@@ -932,22 +928,20 @@ def _return_to_npc(win):
     return _return_flow.run(win)
 
 
-# ---- 自动巫医（能力保留，链路暂未实现） ----
+# ---- 自动巫医（洛阳城巫医，共享实现在 workflows/wuyi_flow.py） ----
 
 def _auto_wuyi(win):
-    """自动巫医占位：链路未实现（待标定巫医 NPC 位置/模板）。
+    """自动巫医（开关+间隔门控）：每 N 轮领取后前往洛阳城 (325,104)
+    巫医处医治召唤兽（共享实现在 workflows/wuyi_flow.py）。
 
-    用户 2026-11-12 确认：设置卡保留开关与间隔，每次任务启动首次
-    轮到巫医时提示「巫医暂无实现，跳过」后静默跳过；后续轮次不再
-    打日志。战斗线程现有的巫医对话框自动处理天然生效，不需要任务侧移植。
+    组号模式：队长医治成功后遍历队员 Tab 点击其自动弹出的巫医对话框
+    （队员不点 NPC、不检查血蓝、不重点任务追踪，同修罗/五倍）。
+    失败仅记日志，不阻断后续寻路。
     """
-    global _wuyi_notice_logged
-    if not _wuyi_notice_logged:
-        _wuyi_notice_logged = True
-        return False, "巫医暂无实现，跳过"
-    # TODO(巫医链路)：标定巫医 NPC 后，在此复用「走到 NPC → 点击 →
-    # 战斗线程点「全部医治和修复」」链路（参考修罗 _run_wuyi_chain）。
-    return False, ""
+    ok, info = wuyi_flow.heal(win, prefix="[种族比武]")
+    if ok and tab_group.active():
+        tab_group.member_wuyi_pass(win)
+    return ok, info
 
 
 # ---- 主循环 ----
@@ -968,11 +962,10 @@ def run_loop(win, cycle_interval=1.0):
     结束条件：完成任务次数达到设置的次数上限即返回结束原因。
     """
     global _started_via_option, _team_checked, _task_gone_last_round, \
-        _wuyi_notice_logged, _claim_clear_done, _shout_text
+        _claim_clear_done, _shout_text
     _started_via_option = False
     _team_checked = False
     _task_gone_last_round = False
-    _wuyi_notice_logged = False
     _claim_clear_done = False
 
     max_rounds = load_task_counts().get(TASK_MODE, 0)
@@ -982,7 +975,7 @@ def run_loop(win, cycle_interval=1.0):
     auto_wuyi = load_zhongzu_auto_wuyi()
     wuyi_interval = max(1, load_zhongzu_wuyi_interval())
     log(f"[种族比武] 自动巫医: {'开' if auto_wuyi else '关'}"
-        + (f"（每 {wuyi_interval} 轮，链路待实现）" if auto_wuyi else ""),
+        + (f"（每 {wuyi_interval} 轮，洛阳城巫医）" if auto_wuyi else ""),
         "SYS")
     auto_repair = load_zhongzu_auto_repair()
     repair_interval = max(1, load_zhongzu_repair_interval())
@@ -1183,7 +1176,10 @@ def run_loop(win, cycle_interval=1.0):
                         "SYS")
                 else:
                     if pre_status == "wait":
-                        time.sleep(TEAM_CHECK_RETRY_INTERVAL)
+                        # 面板开合间隔等待期间独立快查申请：有申请立即
+                        # 进监控处理（不必等满 10s）
+                        _team_flow.wait_apply_pending(
+                            win, TEAM_CHECK_RETRY_INTERVAL)
                     debug_overlay.set_phase("检查队伍")
                     log("[种族比武] 首次领取前进入队伍监控循环（缺人自动补）",
                         "SYS")
@@ -1202,13 +1198,13 @@ def run_loop(win, cycle_interval=1.0):
             team.record_leader_status(True)
             _team_checked = True
             _started_via_option = False  # 新一轮开始：重置任务选项标记
-            # 自动巫医（链路待实现）：每 N 轮领取后轮到即提示一次后跳过
+            # 自动巫医（默认开、每 N 轮）：领取后前往洛阳城 (325,104)
+            # 巫医处医治召唤兽；失败仅记日志，不阻断后续寻路
             wuyi_round = auto_wuyi and round_no % wuyi_interval == 0
             if wuyi_round:
                 debug_overlay.set_phase("自动巫医")
                 ok2, info2 = _auto_wuyi(win)
-                if info2:  # 占位链路每次启动只提示一次（见 _auto_wuyi）
-                    log(f"[种族比武][巫医] {info2}", "SYS" if ok2 else "WARN")
+                log(f"[种族比武][巫医] {info2}", "SYS" if ok2 else "WARN")
             # 自动修理装备（默认开、每 30 场战斗一次）：巫医之后
             repair_round = auto_repair and repair.is_due(
                 win, TASK_MODE, repair_interval)

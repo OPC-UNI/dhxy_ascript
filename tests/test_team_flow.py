@@ -70,3 +70,82 @@ def test_check_team_ready_invalidates_result_if_battle_starts(monkeypatch):
     assert overlay == []
 
 
+class _Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def time(self):
+        return self.t
+
+    def sleep(self, dt):
+        self.t += dt
+
+
+def _patch_fast_env(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(team_flow, "time", clock)
+    monkeypatch.setattr(team_flow, "log", lambda *a, **k: None)
+    monkeypatch.setattr(team_flow, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(team_flow.battle, "watch_in_battle", lambda: False)
+    return clock
+
+
+class _Win:
+    def capture(self, force_activate=False):
+        return object()
+
+
+def test_monitor_apply_checked_separately_from_team_check(monkeypatch):
+    """申请检查与队伍信息检查分开（用户 2026-12-17）：缺人等待期间
+    zudui_item2 命中即立即补人（不等 10s 队伍检查间隔）；队伍信息检查
+    仍按 check_retry_interval 节奏；补人成功后立即重查队伍并返回。"""
+    clock = _patch_fast_env(monkeypatch)
+    t0 = clock.t
+    # 队伍检查：前两次缺人（3/5），第三次人满 ready
+    checks = []
+
+    def fake_check(self, win, create_if_missing=False):
+        checks.append(clock.t)
+        if len(checks) <= 2:
+            return "wait", "队伍人数不足（3/5，当前: 甲、乙、丙）"
+        return "ready", "队伍满足人数要求（5 人）"
+
+    monkeypatch.setattr(team_flow.TeamFlow, "check_team_with_retry", fake_check)
+    # 申请在第二次队伍检查（t0+10s）之后才出现；补人后面板清空
+    filled = {"done": False}
+    monkeypatch.setattr(
+        team_flow.team, "has_pending_apply",
+        lambda img: (not filled["done"]) and clock.t >= t0 + 12.0)
+    fills = []
+
+    def fake_fill(win, target=5, max_allow=1):
+        fills.append((clock.t, target, max_allow))
+        filled["done"] = True
+        return True, "已允许 1 名申请人"
+
+    monkeypatch.setattr(team_flow.team, "fill_team", fake_fill)
+    _flow(shout_text=lambda: "").monitor_team_and_fill(_Win())
+    assert len(checks) == 3
+    assert checks[1] - checks[0] >= 9.5   # 队伍信息检查仍按 10s 节奏
+    assert fills and fills[0][1] == 5 and fills[0][2] == 2  # 缺 2 补 2
+    # 申请在检查间隔内（t0+12s）被独立快查捕获并立即补人，不等 t0+20s
+    assert checks[1] + 1.5 <= fills[0][0] <= checks[1] + 3.5
+    assert checks[2] - fills[0][0] < 1.0  # 补人成功后立即重查队伍
+
+
+def test_wait_apply_pending_returns_early_when_apply_appears(monkeypatch):
+    """预检 wait 后的间隔等待：独立快查有申请立即返回 True，无申请等满。"""
+    clock = _patch_fast_env(monkeypatch)
+    monkeypatch.setattr(
+        team_flow.team, "has_pending_apply",
+        lambda img: clock.t >= 1002.0)
+    flow = _flow()
+    t0 = clock.t
+    assert flow.wait_apply_pending(_Win(), 10) is True
+    assert 1.0 <= clock.t - t0 <= 3.5
+    monkeypatch.setattr(team_flow.team, "has_pending_apply", lambda img: False)
+    t1 = clock.t
+    assert flow.wait_apply_pending(_Win(), 3) is False
+    assert clock.t - t1 >= 3.0
+
+

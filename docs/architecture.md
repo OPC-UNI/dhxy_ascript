@@ -377,7 +377,7 @@ flowchart LR
 | 名望（第一阶段） | 蛟魔复仇（暗雷战斗） | 追踪文案含「（暗雷战斗）」（如「请在女儿村仔细搜查」） | 点击追踪绿字由 follow 引擎完成寻路（本状态机不点链接）；解析「请在<地图>仔细搜查」目标地图，按 1s 限频识别地图位置地名（区域 OCR + 共享帧缓存），到达目标地图 → zuoqi.ensure_landed 降落（面板识别飞行状态、飞行中点「降落」，降落后关面板）→ 等待暗雷遭遇战斗（battle 线程托管）；未开战则点击世界地面模拟玩家行走催发暗雷（2026-11-17 用户修正：静默 Alt+D 不会让人物走动；2026-11-25 效率重做：站定即续走——走位前用 WalkGuard 像素直接信号确认站定、标准对话框在场不点、走动中一律不点，四角对角轮换走位拉长单次走动距离；旧「站定再等 5s / 间隔 10s」节奏实测每次只走 2s、站 9s，降落→开战 44s）。已降落标志保持到目标地图变化/触发词连续 5 轮缺失复位（空 OCR 帧为战斗心跳不计缺失），新任务领取复位 |
 | 名望（第一阶段） | 沙都修罗 | 追踪文案包含「根据三张蟠桃园残像所示位置」 | 不在蟠桃园 → 坐标寻路自动经世界地图进入（统一走 map_nav）；依次寻路固定搜索点 SHADU_WAYPOINTS（按当前位置由近到远）→ 先查 NPC 本体模板 mingwang_shaduxiuluo（阈值 0.75，命中直接点模板中心）→ 未命中再世界区域 OCR 找「沙都修罗」（按动态追踪面板矩形排除同名文案，世界区全宽两段 OCR）→ 点文案上方 40px → 点击后限时确认战斗/对话接管，未接管用新鲜文字框追点；固定搜索点全部未找到 → **全图巡查**（2026-12-13）：按历史日志实测坐标包络 x 0~156 / y 0~202 生成 24 格间距网格（SHADU_PATROL_*），从最近的未巡查点起逐点寻路 + 扫描，每次 extras 调用推进一步、扫完一轮自动重来直到任务完成；单点前往失败只跳过该点，点中未接管先原地重试 3 轮再换点（不允许卡死） |
 | 名望（第一阶段） | 主循环 | 完成一轮 | 回去领取下一轮，直到次数上限；启动时已有任务则跳过领取直接续跑 |
-| 名望（第一阶段） | 启动 | 仙族/其他种族 | 结束并提示待补充（当前仅魔族） |
+| 名望（第一阶段） | 启动 | 人族/龙族/神巫 | 结束并提示待补充（当前领取入口仅魔/仙/鬼族：人族已识别但领取点待补充，龙族/神巫暂不识别） |
 | 仅战斗 | 启动 | 已登录 | 只启动战斗线程；死亡落轮回司自动归队（默认开） |
 | 仅战斗 | 启动 | 未登录 | 直接结束 |
 
@@ -1250,7 +1250,7 @@ flowchart LR
 | `scripts/capture_diag.py` | 独立版截屏通道诊断（纯标准库，异机运行，不随包分发） | `main` |
 | `src/tasks/wubei.py` | 五倍任务 | `run_loop`、`_claim_task`、`_handle_follow_extras`、`_return_to_npc` |
 | `src/tasks/xiuluo.py` | 修罗任务 | `run_loop`、`_claim_task`、`_keep_alive`、`_return_to_npc` |
-| `src/tasks/zhongzu.py` | 种族比武任务（队伍 5 人；巫医链路待实现） | `run_loop`、`_claim_task`、`_handle_task_dialog`、`_keep_alive`、`_return_to_npc` |
+| `src/tasks/zhongzu.py` | 种族比武任务（队伍 5 人；自动巫医：洛阳城，共享 `workflows/wuyi_flow.py`） | `run_loop`、`_claim_task`、`_handle_task_dialog`、`_keep_alive`、`_return_to_npc`、`_auto_wuyi` |
 | `src/tasks/kezhan.py` | 客栈任务 | `run_loop`、`run_cycle`、`_claim_task`、`_handle_follow_extras` |
 | `src/tasks/wuhuan.py` | 五环任务 | `run_loop`、`_prepare`、`_claim_task`、`_handle_submit_dialog` |
 | `src/tasks/xuanshu.py` | 玄枢轶闻任务 | `run_loop`、`run_cycle`、`navigate_to_task`、`_follow_wait_handler` |
@@ -1258,6 +1258,7 @@ flowchart LR
 | `src/workflows/team_flow.py` | 组队流程编排（五倍/修罗/种族比武） | `TeamFlow.check_team_ready`、`monitor_team_and_fill`、`keep_alive` |
 | `src/workflows/return_flow.py` | 返程流程编排（五倍/修罗/种族比武） | `ReturnFlow.run`、`open_task_box`、`use_return_item` |
 | `src/workflows/claim_flow.py` | 领取共享子流程（选项/地图门控/校验探针/地图导航/重走/follow 收尾） | `find_claim_option`、`click_claim_option`、`open_claim_map`、`relocate_to_claim_spot`、`follow_to_done` |
+| `src/workflows/wuyi_flow.py` | 洛阳城巫医自动医治（五环连续战败 / 种族比武自动巫医共用） | `heal`、`wait_arrive`、`find_npc` |
 | `src/device/battle.py` | 战斗监控、血蓝、巫医、盒子、组号队员 pass | `watch_loop`、`handle_battle`、`_handle_wuyi_dialog`、`_handle_hezi` |
 | `src/device/team.py` | 队伍检查、补人、暂离请离、归队、退队 | `check_team_min`、`fill_team`、`maybe_rejoin`、`leave_or_disband_team` |
 | `src/device/tab_group.py` | 组号多 Tab 身份、pass、队员操作 | `init_task`、`startup_check`、`startup_member_check`、`member_*_pass` |

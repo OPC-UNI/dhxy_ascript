@@ -78,8 +78,8 @@ def _check_cancel():
 # 几何与 1.9459/-1.954/329.5/655.3 一致），因此表值只作热启动，点击前
 # 仍做悬停校验（偏差 1~2 次悬停内自动修正），校验不通过回退完整采样；
 # trusted 直点同样做单次悬停校验，浮层不可用才免校验直点（见
-# _start_impl）。龙窟/凤巢各层暂不内置（TODO，首次使用现场采样并记入
-# 会话缓存）。
+# _start_impl）。龙窟/凤巢/大雁塔各层已内置标定（res/map_nav_affines.json
+# 共 70 项），其余地图首次使用现场采样并记入会话缓存。
 AFFINE_TABLE_FILE = "map_nav_affines.json"
 _AFFINE_TABLE = None
 _AFFINE_TABLE_MTIME = None

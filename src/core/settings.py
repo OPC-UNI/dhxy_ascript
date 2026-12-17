@@ -1146,7 +1146,8 @@ def save_wubei_tab_group(on):
 # ---- 种族比武设置（UI 开关，角色设置持久化；队伍任务固定 5 人。
 #      检查队伍/自动创建队伍/自动归队/缺人喊话/组号专用与修罗同款；
 #      无最少人数设置、无必须种族（用户 2026-11-12 确认）；自动巫医
-#      链路暂未实现（设置保留）、自动修理复用 repair.py） ----
+#      （洛阳城巫医，2026-12-17 接入，见 workflows/wuyi_flow.py）、
+#      自动修理复用 repair.py） ----
 _ZHONGZU_CHECK_TEAM_KEY = "zhongzu_check_team"
 
 
@@ -1225,7 +1226,7 @@ _ZHONGZU_WUYI_INTERVAL_KEY = "zhongzu_wuyi_interval"
 
 
 def load_zhongzu_auto_wuyi():
-    """读取种族比武自动巫医开关（首次默认开启；链路暂未实现）。"""
+    """读取种族比武自动巫医开关（首次默认开启）。"""
     return bool(role_settings.get(_ZHONGZU_AUTO_WUYI_KEY, True))
 
 

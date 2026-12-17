@@ -179,3 +179,44 @@ def test_monitor_shout_when_short_and_no_applicant(monkeypatch):
 # ---- claim_flow 批次 2 包装接线与到达判据（2026-11-18）----
 
 
+# ---- 自动巫医（洛阳城，2026-12-17：参考修罗开关 + 共享 wuyi_flow） ----
+
+def test_auto_wuyi_uses_luoyang_flow_and_member_pass(monkeypatch):
+    """自动巫医接线：调用共享洛阳城巫医流程；组号队长成功后跑队员 pass；
+    战斗中安全门（不寻路、不点击）。"""
+    from src.workflows import wuyi_flow
+    orig_heal = wuyi_flow.heal
+    calls = []
+    monkeypatch.setattr(
+        wuyi_flow, "heal",
+        lambda win, prefix="[巫医]": (
+            calls.append(prefix) or (True, "巫医医治完成")))
+    monkeypatch.setattr(zhongzu.tab_group, "active", lambda: False)
+    passes = []
+    monkeypatch.setattr(zhongzu.tab_group, "member_wuyi_pass",
+                        lambda win: passes.append(win))
+    assert zhongzu._auto_wuyi("W") == (True, "巫医医治完成")
+    assert calls == ["[种族比武]"] and passes == []
+    # 组号模式：队长医治成功后逐个队员 Tab 点各自巫医对话框
+    monkeypatch.setattr(zhongzu.tab_group, "active", lambda: True)
+    assert zhongzu._auto_wuyi("W")[0] is True
+    assert passes == ["W"]
+    # 医治失败不切队员 Tab
+    passes.clear()
+    monkeypatch.setattr(wuyi_flow, "heal",
+                        lambda win, prefix="[巫医]": (False, "战斗中，跳过巫医"))
+    assert zhongzu._auto_wuyi("W") == (False, "战斗中，跳过巫医")
+    assert passes == []
+    # 战斗中跳过巫医（共享 wuyi_flow 安全门）：不寻路、不点击
+    nav_calls = []
+    monkeypatch.setattr(wuyi_flow, "heal", orig_heal)
+    monkeypatch.setattr(wuyi_flow, "is_in_battle", lambda w: True)
+    monkeypatch.setattr(wuyi_flow, "log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        wuyi_flow.map_nav, "start_navigation",
+        lambda *a, **k: nav_calls.append(a) or (True, "ok", (1, 1)))
+    ok, info = zhongzu._auto_wuyi("W")
+    assert ok is False and "战斗中" in info
+    assert nav_calls == []
+
+

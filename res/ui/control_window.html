@@ -570,11 +570,8 @@
         }
         .queue-card::-webkit-scrollbar { display: none; }
         .queue-head { display: flex; align-items: center; gap: 8px; }
+        .queue-head .card-title { margin-right: auto; }
         .queue-summary { font-size: 12px; color: var(--text-dim); font-family: 'Consolas', monospace; }
-        .queue-head #queue-role {
-            flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-            white-space: nowrap;
-        }
         .queue-head #queue-summary { flex-shrink: 0; }
         .queue-row {
             display: flex; align-items: center; gap: 8px; padding: 7px 4px;
@@ -607,10 +604,6 @@
             font-size: 12px; font-family: "微软雅黑"; flex-shrink: 0;
         }
         .log-title { color: var(--accent); }
-        .log-owner {
-            font-size: 11px; color: var(--text-dim); max-width: 150px;
-            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-        }
         .log-meta { color: var(--text-dim); font-size: 11px; flex: 1; }
         .link-btn { color: var(--text-dim); cursor: pointer; user-select: none; font-size: 12px; }
         .link-btn:hover { color: var(--accent); }
@@ -1690,7 +1683,6 @@
             <div class="card queue-card">
                 <div class="queue-head">
                     <span class="card-title">任务队列</span>
-                    <span class="queue-summary" id="queue-role"></span>
                     <span class="queue-summary" id="queue-summary"></span>
                     <button type="button" class="af-entry" id="auto-finish-open" onclick="openAutoFinishDialog()" title="自动收尾：任务完成后或定时执行退出游戏 / 关机">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
@@ -1702,7 +1694,6 @@
             <div class="card log-drawer collapsed" id="log-drawer">
                 <div class="log-head">
                     <span class="log-title">运 行 日 志</span>
-                    <span class="log-owner" id="log-owner"></span>
                     <span class="log-filter">
                         <button class="chip-btn on" id="log-filter-selected"
                                 onclick="setLogFilter('selected')">本窗口</button>
@@ -2026,9 +2017,10 @@
                         <button class="th-btn" onclick="count('种族比武', 1)">＋</button>
                     </div>
                 </div>
-                <!-- 种族比武设置手风琴：队伍任务固定 5 人 + 巫医（链路待实现）+ 修理 + 组号 -->
+                <!-- 种族比武设置手风琴：按生效对象分组（队长 / 队员 / 队长执行 / 组号） -->
                 <div class="task-accordion">
                     <div class="group-title">种族比武设置</div>
+                    <div class="set-sect"><span>队长</span><span class="sect-hint">检查队伍 / 建队 / 补人喊话</span></div>
                     <label class="switch-row">
                         <input type="checkbox" id="zhongzu-check-team">
                         <span class="switch-track"></span>
@@ -2040,11 +2032,6 @@
                         <span>自动创建队伍</span>
                     </label>
                     <label class="switch-row">
-                        <input type="checkbox" id="zhongzu-auto-rejoin">
-                        <span class="switch-track"></span>
-                        <span>自动归队</span>
-                    </label>
-                    <label class="switch-row">
                         <input type="checkbox" id="zhongzu-shout">
                         <span class="switch-track"></span>
                         <span>缺人自动喊话</span>
@@ -2054,15 +2041,17 @@
                         <input type="text" id="zhongzu-shout-text" class="shout-input"
                                maxlength="60" placeholder="种族比武来人，效率队">
                     </div>
+                    <div class="set-sect"><span>队员</span><span class="sect-hint">非队长生效</span></div>
                     <label class="switch-row">
-                        <input type="checkbox" id="zhongzu-tab-group">
+                        <input type="checkbox" id="zhongzu-auto-rejoin">
                         <span class="switch-track"></span>
-                        <span>组号专用（一窗口多账号）</span>
+                        <span>自动归队</span>
                     </label>
+                    <div class="set-sect"><span>队长执行</span><span class="sect-hint">仅队长走 NPC，组号队员自动跟随；非队长开关无效</span></div>
                     <label class="switch-row">
                         <input type="checkbox" id="zhongzu-auto-wuyi">
                         <span class="switch-track"></span>
-                        <span>自动巫医（暂未实现）</span>
+                        <span>自动巫医</span>
                     </label>
                     <div class="group-row">
                         <span class="group-label">巫医间隔</span>
@@ -2085,6 +2074,12 @@
                             <button class="th-btn" onclick="zhongzuRepairInterval(1)">＋</button>
                         </div>
                     </div>
+                    <div class="set-sect"><span>组号</span><span class="sect-hint">一窗口多账号</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="zhongzu-tab-group">
+                        <span class="switch-track"></span>
+                        <span>组号专用（一窗口多账号）</span>
+                    </label>
                 </div>
             </div>
             <div class="task-card" data-mode="玄枢轶闻">
@@ -2257,27 +2252,27 @@
                 <label class="switch-row">
                     <input type="checkbox" id="high-perf">
                     <span class="switch-track"></span>
-                    <span>高性能模式（固定位置缓存点击，失败自动回退识别）</span>
+                    <span>高性能模式</span>
                 </label>
                 <label class="switch-row">
                     <input type="checkbox" id="auto-refill">
                     <span class="switch-track"></span>
-                    <span>战斗结束自动补血量蓝量（默认开启）</span>
+                    <span>战斗结束自动补血量蓝量</span>
                 </label>
                 <label class="switch-row">
                     <input type="checkbox" id="clear-screen">
                     <span class="switch-track"></span>
-                    <span>启动时自动清屏（屏蔽其他玩家和摊位，默认开启）</span>
+                    <span>启动时自动清屏</span>
                 </label>
                 <label class="switch-row">
                     <input type="checkbox" id="silent-mode">
                     <span class="switch-track"></span>
-                    <span>静默操作（点击走窗口消息，不占用鼠标/不抢前台，默认开启；关闭恢复物理鼠标方案）</span>
+                    <span>静默操作</span>
                 </label>
                 <label class="switch-row">
                     <input type="checkbox" id="kicked-detect">
                     <span class="switch-track"></span>
-                    <span>顶号检测（画面检测「其它玩家已经用这个账号登录」弹窗，默认关闭；开启后窗口挂着任意标准对话框都会周期截窗+OCR，登录态仍可仅按标题判定）</span>
+                    <span>顶号检测</span>
                 </label>
             </div>
             <div class="group-box">
@@ -3072,7 +3067,6 @@
     const dashStart = document.getElementById('dash-start');
     const dashQueue = document.getElementById('dash-queue');
     const queueSummary = document.getElementById('queue-summary');
-    const queueRoleEl = document.getElementById('queue-role');
     const fleetRows = document.getElementById('fleet-rows');
     const fleetSummary = document.getElementById('fleet-summary');
     const generalLockBanner = document.getElementById('general-lock-banner');
@@ -3557,11 +3551,6 @@
         // ---- 任务队列（当前窗口） ----
         const runSel = row ? !!row.running : running;
         const cur = runSel ? currentTaskMode() : '';
-        if (queueRoleEl) {
-            queueRoleEl.innerText = row
-                ? (row.label || row.role_id || '') + (row.running ? ' · 运行中' : '')
-                : '未选择窗口';
-        }
         if (!row) {
             dashQueue.innerHTML = '<div class="queue-empty">未选择窗口——请到「多开管理」选择或加入窗口</div>';
             queueSummary.innerText = '';
@@ -4247,11 +4236,8 @@
     function updateLogFilterChips() {
         const selBtn = document.getElementById('log-filter-selected');
         const allBtn = document.getElementById('log-filter-all');
-        const owner = document.getElementById('log-owner');
         if (!selBtn || !allBtn) return;
         const row = fleetSelectedRow();
-        // 标题右侧显示当前窗口（日志内容按窗口过滤，chip 文案固定「本窗口」）
-        if (owner) owner.innerText = row ? (row.label || row.role_id || '') : '';
         selBtn.innerText = '本窗口';
         selBtn.classList.toggle('on', logFilter === 'selected');
         allBtn.classList.toggle('on', logFilter === 'all');

@@ -3911,7 +3911,10 @@ def run_loop(win, cycle_interval=1.0):
                         "队伍监控，直接领取（人数不足走补人逻辑）", "SYS")
                 else:
                     if pre_status == "wait":
-                        time.sleep(TEAM_CHECK_RETRY_INTERVAL)
+                        # 面板开合间隔等待期间独立快查申请：有申请立即
+                        # 进监控处理（不必等满 10s）
+                        _team_flow.wait_apply_pending(
+                            win, TEAM_CHECK_RETRY_INTERVAL)
                     if _arrival_claim_dialog_up(win, timeout=0.0):
                         # 预检等待期间角色才走到目标旁、对话框此时才弹出：
                         # 同样改走直接领取（对话框在场时监控开不了组队菜单）

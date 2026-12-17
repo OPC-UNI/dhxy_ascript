@@ -32,6 +32,12 @@ from ..device.battle import is_in_battle, is_in_battle_frame
 # team.is_definitive_not_leader（调用方按瞬态失败在战后重查）。
 BATTLE_DEFER_INFO = "战斗中，队伍检查顺延到战斗结束后重查"
 
+# 申请态独立快轮询间隔（秒）：队伍信息检查与申请检查分开处理（用户
+# 2026-12-17 规则）——zudui_item2（申请待处理态）单帧条带模板匹配
+# 很轻量，等待补人期间按此节奏独立快查，有申请立即打开申请面板补人，
+# 不必等队伍信息检查的 10s 间隔。
+APPLY_POLL_INTERVAL = 1.0
+
 
 def _in_battle(win):
     """战斗判定：战斗线程确认态优先（零成本内存读），单帧判定兜底。
@@ -227,15 +233,45 @@ class TeamFlow:
             except Exception as e:
                 log(f"{self.rejoin_prefix} 归队检查异常: {e}", "WARN")
 
+    def wait_apply_pending(self, win, duration):
+        """预检 wait 后的面板开合间隔等待（不打开面板），期间独立快查申请。
+
+        每 APPLY_POLL_INTERVAL 秒截一帧查 zudui_item2 / 申请加入面板
+        （命中即确定性有申请）：有申请立即返回 True，调用方直接进入监控
+        处理申请（不必等满整段间隔）；等满无申请返回 False。战斗中不查
+        （照常计时，与原 sleep 语义一致）。
+        """
+        deadline = time.time() + duration
+        while True:
+            now = time.time()
+            if now >= deadline:
+                return False
+            if not battle.watch_in_battle():
+                img = win.capture(force_activate=False)
+                if img is not None and not is_in_battle_frame(img) \
+                        and team.has_pending_apply(img):
+                    return True
+            time.sleep(min(APPLY_POLL_INTERVAL,
+                           max(0.0, deadline - time.time())))
+
     def monitor_team_and_fill(self, win, create_if_missing=False):
         """队长缺人监控循环（领取前与被拒后共用）。
 
-        先看申请人证据，有则按缺口一次补满（缺 N 补 N）；无则查人数：
-        缺人按间隔重查、人满返回；非队长转保持模式（不返回）。缺人且
-        无申请人时按 shout_min_interval 限频喊话招募。
+        检查队伍信息与检查申请分开（用户 2026-12-17）：
+        - 申请检查：每 APPLY_POLL_INTERVAL 秒截一帧查 zudui_item2 /
+          申请加入面板（单帧条带模板匹配，轻量）——命中即有申请，立即
+          fill_team 补人（不等队伍信息检查的 10s 间隔）；战斗中跳过；
+          补人成功后立即做一次队伍信息检查更新人数/缺口。补人失败按
+          check_retry_interval 退避，避免快轮询紧循环重复开面板。
+        - 队伍信息检查：按 check_retry_interval 查人数/身份；有申请时按
+          缺口一次补满（缺 N 补 N）；缺人按间隔重查、人满返回；非队长
+          转保持模式（不返回）。缺人且无申请人时按 shout_min_interval
+          限频喊话招募。
         """
         shortfall = None  # 最近一次人数检查的缺口；None=未知按 1 人保守补
         battle_wait_logged = False
+        next_check_at = 0.0   # 下次队伍信息检查时间（首次立即检查）
+        apply_retry_at = 0.0  # 补人失败后的退避截止（防紧循环重复开面板）
         while True:
             # 战斗中不查队伍、不补人（组队菜单/申请面板会干扰战斗且读数
             # 不可信）；战斗线程确认态是内存读，先短路免截帧；非战斗时
@@ -254,13 +290,28 @@ class TeamFlow:
                 time.sleep(self.recog_retry_interval)
                 continue
             battle_wait_logged = False
-            if img is not None and team.has_pending_apply(img):
+            now = time.time()
+            # 申请独立快查：zudui_item2 / 申请加入面板命中即有申请，
+            # 立即打开申请面板允许加入（不等队伍信息检查的慢间隔）
+            if img is not None and now >= apply_retry_at \
+                    and team.has_pending_apply(img):
                 ok_fill, fill_info = team.fill_team(
                     win, target=self._team_min(), max_allow=shortfall or 1)
                 log(f"{self.prefix} 补人: {fill_info}",
                     "SYS" if ok_fill else "INFO")
+                next_check_at = 0.0  # 补人后立即重查队伍（更新人数/缺口）
                 if ok_fill:
-                    continue  # 已补人，立即重查
+                    continue
+                # 补人失败（申请面板未开/识别失败等）：退避到下次队伍检查
+                # 再试，避免快轮询紧循环重复开面板；本次仍立即做一次队伍
+                # 检查（原行为：补人失败后继续查队伍状态）
+                apply_retry_at = time.time() + self.check_retry_interval
+            now = time.time()
+            if now < next_check_at:
+                # 未到队伍信息检查时间：短睡等下次申请快查（期间不打开
+                # 任何面板，zudui_item2 命中随时可提前进入补人）
+                time.sleep(min(APPLY_POLL_INTERVAL, next_check_at - now))
+                continue
             status, info = self.check_team_with_retry(
                 win, create_if_missing=create_if_missing)
             create_if_missing = False  # 自动创建只在首次检查内执行
@@ -274,7 +325,7 @@ class TeamFlow:
                             else self.check_retry_interval)
                 log(f"{self.prefix} {info}（瞬态失败，{interval}s 后重查）",
                     "WARN")
-                time.sleep(interval)
+                next_check_at = time.time() + interval
                 continue
             if status == "ready":
                 return
@@ -282,15 +333,6 @@ class TeamFlow:
             m = re.search(r"队伍人数不足（(\d+)/(\d+)", info)
             if m:
                 shortfall = max(0, int(m.group(2)) - int(m.group(1)))
-            # 等待状态下复查申请证据：申请人可能恰在两次截帧间出现
-            img = win.capture(force_activate=False)
-            if img is not None and team.has_pending_apply(img):
-                ok_fill, fill_info = team.fill_team(
-                    win, target=self._team_min(), max_allow=shortfall or 1)
-                log(f"{self.prefix} 补人: {fill_info}",
-                    "SYS" if ok_fill else "INFO")
-                if ok_fill:
-                    continue  # 已补人，立即重查
             interval = (self.recog_retry_interval if "识别失败" in info
                         else self.check_retry_interval)
             # 缺人自动喊话（间隔限频；有申请人正在补时不喊话）
@@ -302,4 +344,5 @@ class TeamFlow:
                     log(f"{self.prefix} 喊话失败: {e}", "WARN")
             log(f"{self.prefix} {info}，暂无申请人可补，{interval}s 后重查",
                 "WARN")
-            time.sleep(interval)
+            # 不阻塞 sleep：期间继续按 APPLY_POLL_INTERVAL 快查申请
+            next_check_at = time.time() + interval

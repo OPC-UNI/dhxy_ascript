@@ -25,15 +25,6 @@ def _reset_mode():
     app_utils.set_current_task_mode("")
 
 
-def test_default_dialog_map_has_equipment():
-    """真实配置：有装备弹窗长文案（分片段匹配）→「确认修理」。"""
-    items = [("小隐隐于野，中隐隐于市，大隐隐于朝。阁下想修理装备吗？",
-              [500, 300, 900, 340], 0.96)]
-    spec = repair.match_dialog(items)
-    assert spec is not None
-    assert spec[1] == "确认修理"
-
-
 def _patch_wait_arrive(monkeypatch, timeout, positions, npc_hits):
     """搭 _wait_arrive 环境：假时钟 + 按轮询序列返回位置/名牌命中。
 

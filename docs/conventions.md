@@ -20,7 +20,7 @@ src/
 ├─ device/      # 感知与执行：game、map、task_tracker、dialog_common、battle、
 │               # bag、status_bars、silent_click、tab_group、zuoqi、clear_screen、
 │               # team（队伍）、repair（修理）
-├─ workflows/   # 跨任务业务流：follow、team_flow、return_flow、claim_flow（批次 1+2）；claim 主流程/入口重试骨架/wuyi 待抽取
+├─ workflows/   # 跨任务业务流：follow、team_flow、return_flow、claim_flow（批次 1+2）、wuyi_flow（2026-12-17 洛阳城巫医抽取）；claim 主流程/入口重试骨架待抽取
 ├─ minigames/   # 独立小游戏：pochufengyin、duchong、yinlv、shahai、jiguan、
 │               #               fengyin_link、moqushendan、mowangchongju、...
 ├─ tasks/       # 任务编排：xuanshu、wuhuan、kezhan、xiuluo、wubei、

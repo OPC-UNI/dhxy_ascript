@@ -29,10 +29,6 @@ def test_all_exposed_methods_exist():
     assert missing == []
 
 
-def test_sanitize_keeps_battle_only_when_alone():
-    assert _sanitize_modes(["仅战斗"]) == [BATTLE_ONLY_MODE]
-
-
 def test_settings_spec_covers_all_task_modes():
     """方案快照按 _COUNT_KEYS 展开时不得缺键——「仅战斗」加入
     TASK_MODES 后 TASK_COUNT_DEFAULTS 漏键导致切换方案 KeyError
@@ -54,6 +50,9 @@ def test_settings_spec_covers_all_task_modes():
         key = _COUNT_KEYS[mode]
         assert key in spec
         assert spec[key] == expected[mode]
+    # 「仅战斗」互斥兜底：混合列表剔除仅战斗，单独选中保留
+    assert _sanitize_modes(["仅战斗", "修罗"]) == ["修罗"]
+    assert _sanitize_modes(["仅战斗"]) == [BATTLE_ONLY_MODE]
 
 
 def _patch_kv_empty(monkeypatch):
