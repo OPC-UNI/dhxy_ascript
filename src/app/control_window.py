@@ -43,6 +43,7 @@ from ..core.license_client import LicenseError  # 雪松授权错误（激活/�
 from . import hotkey  # 老板键（启动/停止按钮文案展示热键名）
 from . import updater  # 软件自动更新（清单/下载/覆盖升级）
 from . import update_config  # 更新渠道与节流常量
+from . import window_chrome  # 无边框窗口原生缩放/最大化钩子
 from . import window_registry  # 多窗口注册表（选中行/角色短文案）
 from .diagnostics import DiagnosticsMixin, _game_window_clickable  # 诊断页验证工具（P3 拆分）
 from .self_check import SelfCheckMixin  # 系统页一键自检（2026-12-04）
@@ -62,7 +63,7 @@ from ..core.settings import (
     build_group_last_scan_payload, load_auto_famen, load_auto_refill, load_battle_actions,
     load_battle_only_auto_rejoin, load_battle_only_hezi, load_clear_screen, load_debug_overlay,
     load_debug_ui_unlocked, load_high_perf, load_kicked_detect, load_selected_modes, load_silent_mode,
-    load_task_counts, load_thresholds, load_ui_theme, load_update_auto_check, load_update_feed_url,
+    load_task_counts, load_thresholds, load_ui_always_on_top, load_ui_sidebar_collapsed, load_ui_theme, load_update_auto_check, load_update_feed_url,
     load_give_honor_high_first,
     load_update_last_check, load_update_skipped_version, load_use_sheyaoxiang,
     load_wubei_auto_create_team, load_wubei_auto_kick_away, load_wubei_kick_away_minutes,
@@ -81,12 +82,17 @@ from ..core.settings import (
     load_zhongzu_auto_repair, load_zhongzu_auto_wuyi, load_zhongzu_check_team,
     load_zhongzu_repair_interval, load_zhongzu_shout_switch, load_zhongzu_shout_text,
     load_zhongzu_tab_group, load_zhongzu_wuyi_interval, save_group_actions, save_group_last_scan,
+    save_ui_always_on_top,
     save_update_auto_check, save_update_last_check, save_update_skipped_version,
 )  # 本模块实际使用；测试请直接从 core.settings 导入
 # 注意：方法按各自所在模块的全局名解析——60 个 save_* 在 settings_api
 # （转发 settings_module），消息/方案方法在 message_api/scheme_api。
 # 测试 patch 时须 patch 对应 mixin 模块或 core.settings；patch 本模块的
 # 同名导入不会再影响这些方法。
+
+# 无边框窗口外框/加载底色：与页面 CSS --bg 保持一致（浅色宣纸 / 深色墨色）
+_WINDOW_BG = {"light": "#F4F1E8", "dark": "#0E1411"}
+
 
 class _ApiBridge:
     """JS 与 Python 之间的 API 桥接，与 WebWindow 内部实现保持一致。"""
@@ -235,6 +241,11 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self._window_title = f"{title} - {label}" if label else title
         self._visible = True  # 启动时直接可见
         self._real_close = threading.Event()  # 置位后 X/销毁真正放行（退出路径）
+        # 无边框自绘标题栏：外框/原生缩放钩子（loaded 后安装）与期望客户区尺寸
+        self._win_chrome = None
+        self._win_chrome_box = None
+        self._win_initial_size = (720, 560)
+        self._win_pinned = False  # 钉在前台（窗口置顶）状态，全局 UI 偏好持久化
         self._verifying = False  # 修罗回程验证进行中标记（防连点）
         self._self_check_running = False  # 系统页一键自检进行中标记（防连点）
         self._map_nav_running = False  # 诊断-地图导航线程进行中标记（中断按钮用）
@@ -338,6 +349,15 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.save_debug_ui_unlocked)
         self.expose(self.save_auto_famen)
         self.expose(self.save_ui_theme)
+        self.expose(self.save_ui_sidebar_collapsed)
+        # 自绘标题栏窗口控制（无边框窗口：最小化/最大化切换/关闭到托盘/拖动/贴靠/系统菜单）
+        self.expose(self.window_minimize)
+        self.expose(self.window_toggle_maximize)
+        self.expose(self.window_hide_to_tray)
+        self.expose(self.window_move)
+        self.expose(self.window_snap)
+        self.expose(self.window_system_menu)
+        self.expose(self.window_set_pinned)
         self.expose(self.start_task)
         self.expose(self.stop_task)
         self.expose(self.verify_xiuluo_return)
@@ -796,6 +816,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             except Exception:
                 pass
         return {"theme": load_ui_theme(),
+                "sidebar_collapsed": load_ui_sidebar_collapsed(),
+                "always_on_top": bool(getattr(self, "_win_pinned", False)),
                 "modes": load_selected_modes(),
                 "task_counts": load_task_counts(),
                 "use_sheyaoxiang": load_use_sheyaoxiang(),
@@ -1235,6 +1257,261 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 self.webview_instance.set_title(new_title)
             except Exception:
                 pass
+        self._push_window_title()
+
+    def _push_window_title(self):
+        """把窗口标题（啄木鸟 - 角色）推给自绘标题栏（页面未就绪时静默忽略）。"""
+        try:
+            js_title = json.dumps(self._window_title, ensure_ascii=False)
+            self._push_js(
+                f"if(window.setWindowTitle){{window.setWindowTitle({js_title});}}")
+        except Exception:
+            pass
+
+    # ---- 无边框自绘标题栏：窗口控制与原生行为 ----
+
+    def _win_hwnd(self):
+        """主窗口句柄（优先取已安装钩子里的 int 句柄，避免跨线程访问 .NET 对象）。"""
+        box = self._win_chrome_box
+        hook = box.get("hook") if box else None
+        if hook is not None:
+            return hook.hwnd
+        return self._native_hwnd()
+
+    def window_minimize(self):
+        """最小化窗口（自绘标题栏按钮调用）。"""
+        win = self.webview_instance
+        if win is not None:
+            try:
+                win.minimize()
+            except Exception:
+                pass
+        return {"status": "success"}
+
+    def window_toggle_maximize(self):
+        """最大化/还原切换，返回切换后的最大化状态（页面切按钮图标）。"""
+        win = self.webview_instance
+        if win is None:
+            return {"status": "error", "maximized": False}
+        try:
+            hwnd = self._win_hwnd()
+            maximized = bool(hwnd) and window_chrome.is_window_maximized(hwnd)
+            if maximized:
+                win.restore()
+            else:
+                win.maximize()
+            return {"status": "success", "maximized": not maximized}
+        except Exception as e:
+            return {"status": "error", "maximized": False, "msg": str(e)}
+
+    def window_hide_to_tray(self):
+        """关闭按钮：隐藏到托盘（与原生 X 关闭一致，任务继续运行）。"""
+        self._on_closing()
+        return {"status": "success"}
+
+    def window_set_pinned(self, on=False):
+        """钉在前台：切换主窗口置顶（TopMost），并持久化为全局 UI 偏好。"""
+        pinned = _as_bool(on)
+        win = self.webview_instance
+        if win is None:
+            return {"status": "error", "pinned": self._win_pinned}
+        box = self._win_chrome_box
+        form = box.get("form") if box else None
+        try:
+            if form is not None:
+                from System import Action
+
+                def _apply():
+                    try:
+                        form.TopMost = pinned
+                    except Exception:
+                        pass
+
+                if form.InvokeRequired:
+                    form.Invoke(Action(_apply))
+                else:
+                    _apply()
+            else:
+                # 钩子未就绪时退回 pywebview 属性
+                win.on_top = pinned
+        except Exception as e:
+            return {"status": "error", "pinned": not pinned, "msg": str(e)}
+        self._win_pinned = pinned
+        try:
+            save_ui_always_on_top(pinned)
+        except Exception:
+            pass
+        return {"status": "success", "pinned": pinned}
+
+    def window_move(self, x=0, y=0):
+        """标题栏拖动兜底：移动窗口到逻辑坐标（首选 pywebview 同步通道）。"""
+        win = self.webview_instance
+        if win is not None:
+            try:
+                win.move(int(x), int(y))
+            except Exception:
+                pass
+        return {"status": "success"}
+
+    def window_snap(self, edge="left"):
+        """拖动到屏幕左右边缘：半屏贴靠（Windows Aero Snap 语义）。"""
+        win = self.webview_instance
+        if win is None:
+            return {"status": "error"}
+        try:
+            hwnd = self._win_hwnd()
+            if not hwnd or window_chrome.is_window_maximized(hwnd):
+                return {"status": "error"}
+            rect = window_chrome.snap_rect(hwnd, str(edge))
+            if rect is None:
+                return {"status": "error"}
+            ok = window_chrome.set_window_rect(hwnd, *rect)
+            return {"status": "success" if ok else "error"}
+        except Exception as e:
+            return {"status": "error", "msg": str(e)}
+
+    def window_system_menu(self):
+        """标题栏右键：弹出系统窗口菜单（恢复/移动/大小/最小化/最大化/关闭）。"""
+        win = self.webview_instance
+        if win is None:
+            return {"status": "error"}
+        try:
+            hwnd = self._win_hwnd()
+            box = self._win_chrome_box
+            form = box.get("form") if box else None
+            if not hwnd or form is None:
+                return {"status": "error"}
+            from System import Action
+
+            def _show():
+                try:
+                    window_chrome.show_system_menu(hwnd)
+                except Exception:
+                    pass
+
+            if form.InvokeRequired:
+                form.Invoke(Action(_show))
+            else:
+                _show()
+            return {"status": "success"}
+        except Exception as e:
+            return {"status": "error", "msg": str(e)}
+
+    def save_ui_theme(self, theme):
+        """主题切换：保存选择并同步无边框窗口外框底色。"""
+        result = super().save_ui_theme(theme)
+        if isinstance(result, dict) and result.get("status") == "success":
+            try:
+                self._apply_window_theme(theme)
+            except Exception:
+                pass
+        return result
+
+    def _apply_window_theme(self, theme):
+        """主题切换后同步无边框外框底色（与页面 --bg 一致，外框不可见色差）。"""
+        box = self._win_chrome_box
+        form = box.get("form") if box else None
+        if form is None:
+            return
+        color = _WINDOW_BG.get(theme, _WINDOW_BG["light"])
+        try:
+            from System import Action
+            from System.Drawing import ColorTranslator
+
+            def _apply():
+                try:
+                    form.BackColor = ColorTranslator.FromHtml(color)
+                except Exception:
+                    pass
+
+            if form.InvokeRequired:
+                form.Invoke(Action(_apply))
+            else:
+                _apply()
+        except Exception:
+            pass
+
+    def _install_window_chrome(self):
+        """安装无边框窗口外框与原生缩放/最大化钩子（loaded 后调用，幂等）。
+
+        外框（表单 Padding）既作 5px 缩放热区，也与页面背景同色；
+        WndProc 钩子处理 WM_NCHITTEST 边框命中与 WM_GETMINMAXINFO 工作区约束。
+        表单操作必须在其 GUI 线程执行（pythonnet Invoke）。
+        """
+        if self._win_chrome is not None:
+            return
+        win = self.webview_instance
+        form = getattr(win, "native", None) if win else None
+        if form is None:
+            return
+        try:
+            import clr  # noqa: F401  pywebview 的 WinForms 后端已加载 pythonnet
+            from System import Action
+            from System.Drawing import ColorTranslator, Size
+            from System.Windows.Forms import Padding, FormWindowState
+        except Exception as e:
+            app_utils.log(f"[界面] 无边框窗口初始化失败（pythonnet 不可用）：{e}", "WARN")
+            return
+        try:
+            theme = load_ui_theme()
+        except Exception:
+            theme = "light"
+        color = _WINDOW_BG.get(theme, _WINDOW_BG["light"])
+        size = getattr(self, "_win_initial_size", None)
+        chrome_box = {}
+
+        def _setup():
+            try:
+                hwnd = form.Handle.ToInt32()
+                scale = window_chrome.get_dpi_scale(hwnd)
+                pad = max(1, int(round(window_chrome.FRAME_BORDER * scale)))
+                form.BackColor = ColorTranslator.FromHtml(color)
+                # frameless 下 WinForms 会把外框尺寸扣掉（尺寸变小），按期望
+                # 客户区尺寸校正（与居中位置计算用的 width/height 对齐）
+                if size:
+                    form.ClientSize = Size(
+                        int(round(size[0] * scale)), int(round(size[1] * scale)))
+                form.Padding = Padding(pad, pad, pad, pad)
+                hook = window_chrome.FramelessResizeHook(hwnd, pad)
+                hook.install()
+
+                def _on_resize(sender, args):
+                    try:
+                        zoomed = form.WindowState == FormWindowState.Maximized
+                        want = 0 if zoomed else pad
+                        if form.Padding.Left != want:
+                            form.Padding = Padding(want, want, want, want)
+                    except Exception:
+                        pass
+
+                form.Resize += _on_resize
+                chrome_box.update({
+                    "hook": hook, "resize": _on_resize, "form": form,
+                    "pad": pad, "scale": scale or 1.0, "color": color,
+                })
+            except Exception as e:
+                app_utils.log(
+                    f"[界面] 无边框窗口初始化失败：{type(e).__name__}: {e}", "WARN")
+
+        try:
+            if form.InvokeRequired:
+                form.Invoke(Action(_setup))
+            else:
+                _setup()
+        except Exception as e:
+            app_utils.log(
+                f"[界面] 无边框窗口初始化调度失败：{type(e).__name__}: {e}", "WARN")
+            return
+        if not chrome_box.get("hook"):
+            return
+        self._win_chrome = chrome_box["hook"]
+        self._win_chrome_box = chrome_box
+        try:
+            pad_css = chrome_box["pad"] / chrome_box["scale"]
+            self._push_js(
+                f"if(window.setWindowFramePad){{window.setWindowFramePad({pad_css:.3f});}}")
+        except Exception:
+            pass
 
     def sync_status(self, running):
         """任务状态同步到页面（仅更新状态与按钮，不改窗口显隐）。"""
@@ -1277,19 +1554,46 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 pass
 
     def prepare(self, width=440, height=500):
-        """创建主窗口（不启动事件循环，webview.start 统一执行）。"""
+        """创建主窗口（不启动事件循环，webview.start 统一执行）。
+
+        无边框（frameless）+ 顶部自绘标题栏：系统标题栏移除，窗口
+        外框留白与原生缩放由 _install_window_chrome 在 loaded 后接管；
+        easy_drag=False 避免整窗拖拽，拖动区由页面按控件过滤。
+        """
         if not os.path.isfile(self.abs_path):
             # 资源根目录解析异常时 webview 只会显示「未找到文件」白屏，
             # 这里留一行明确日志便于定位（v2.13.0 SDK 路径回归教训：
             # res/ui 被解析到 %TEMP% 解压目录，模板/OCR 模型同时失效）
             app_utils.log(f"[界面] 控制面板页面文件缺失: {self.abs_path}", "ERROR")
+        try:
+            theme = load_ui_theme()
+        except Exception:
+            theme = "light"
+        bg = _WINDOW_BG.get(theme, _WINDOW_BG["light"])
+        self._win_initial_size = (int(width), int(height))
+        try:
+            pinned = bool(load_ui_always_on_top())
+        except Exception:
+            pinned = False
+        self._win_pinned = pinned
         file_url = Path(self.abs_path).as_uri()
+        # 侧边栏折叠状态写入 URL hash：页面脚本首帧即恢复，避免等桥接返回前先闪现展开态
+        try:
+            if load_ui_sidebar_collapsed():
+                file_url += "#sidebar-collapsed"
+        except Exception:
+            pass
         win = webview.create_window(
             title=self._window_title,
             url=file_url,
             js_api=_ApiBridge(self._exposed_functions),
             width=width,
             height=height,
+            min_size=(600, 480),
+            frameless=True,
+            easy_drag=False,
+            background_color=bg,
+            on_top=pinned,
         )
         if win is None:
             return
@@ -1305,6 +1609,18 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
 
         def on_loaded(*_args):
             self._inject("control window loaded")
+            self._push_window_title()
+            self._install_window_chrome()
+
+        def _on_maximized(*_args):
+            self._push_js(
+                "if(window.setWindowMaximized){window.setWindowMaximized(true);}")
+
+        def _on_restored(*_args):
+            self._push_js(
+                "if(window.setWindowMaximized){window.setWindowMaximized(false);}")
 
         win.events.loaded += on_loaded
+        win.events.maximized += _on_maximized
+        win.events.restored += _on_restored
         win.events.closing += self._on_closing

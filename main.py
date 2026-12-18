@@ -830,7 +830,8 @@ if __name__ == '__main__':
 
     # 主线程阻塞式 GUI 循环：窗口已在 prepare() 创建，这里直接 start
     # （不能用 WebWindow.show()——它内部会重复 create_window 出第二个窗口）
-    webview.start(debug=False, gui='edgechromium')
+    # icon：窗口/任务栏/Alt+Tab 使用软件图标（不传时 WinForms 回退 Python 默认图标）
+    webview.start(debug=False, gui='edgechromium', icon=R.img("logo.ico"))
 
     # GUI 循环结束（窗口已销毁）后收尾：兜底清理消息服务与任务进程并退出
     control_win.stop_message_service()

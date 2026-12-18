@@ -32,6 +32,8 @@
   事件推送）。
 - 关机操作在 `shutdown /s /t 60` 后进入 60 秒倒计时：面板显示倒计时与
   「取消关机」按钮（`shutdown /a`，本次解除，需重新启用）；只认显式取消。
+  取消不留“已取消”结果态（不写 note，直接回到未启用），面板在配置弹窗内
+  给一行操作确认。
 - 消息服务事件推送：「开始执行关机前置」/「开始执行退出游戏」「已取消关机」
   （不新增指令）。
 """
@@ -244,13 +246,13 @@ class AutoShutdownController:
             if self._phase == "countdown":
                 abort_shutdown = True
                 msg_text = "已取消关机"
-                self._note = "已取消关机"
             elif self._phase == "armed":
                 msg_text = "已取消自动收尾"
-                self._note = "已取消"
             else:
                 return {"status": "error", "msg": "当前没有可取消的自动收尾"}
             self._phase = "idle"
+            # 取消不留“已取消”结果态：直接回落到未启用（弹窗内在配置表单上给一行确认）
+            self._note = ""
             # 触发时已解除；这里再持久化一次幂等兜底，确保取消后必须重新启用
             try:
                 settings_module.save_auto_shutdown(enabled=False)

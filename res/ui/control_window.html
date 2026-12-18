@@ -23,6 +23,9 @@
             --team: #5C9BD1;
             --seal-ink: #0E1411;   /* 相位章（石绿/黛蓝/藤黄为亮色底）用深墨字 */
             --progress-tint: rgba(47, 191, 113, 0.12);
+            --gold-tint: rgba(201, 161, 92, 0.12);
+            --titlebar-btn-hover: rgba(255, 255, 255, 0.08);
+            --titlebar-btn-active: rgba(255, 255, 255, 0.14);
         }
         body.light {
             --bg: #F4F1E8;
@@ -41,26 +44,137 @@
             --team: #3A6EA5;
             --seal-ink: #FFFFFF;   /* 浅色主题相位章为深色底，用白字 */
             --progress-tint: rgba(23, 122, 70, 0.10);
+            --gold-tint: rgba(138, 106, 46, 0.10);
+            --titlebar-btn-hover: rgba(0, 0, 0, 0.06);
+            --titlebar-btn-active: rgba(0, 0, 0, 0.11);
         }
         html, body {
             margin: 0; padding: 0; width: 100%; height: 100%;
             overflow: hidden; background-color: var(--bg);
             font-family: "微软雅黑"; font-size: 13px; color: var(--text);
         }
+        body { display: flex; flex-direction: column; }
         button:focus-visible, select:focus-visible, input:focus-visible {
             outline: 2px solid var(--accent); outline-offset: 2px;
         }
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after { transition: none !important; animation: none !important; }
         }
+        /* ---- 自绘标题栏（无边框窗口：系统标题栏已移除） ----
+           按桌面软件通行标准：32px 高，左应用图标 + 完整窗口标题，右侧
+           标准窗口控制按钮（46×32 通栏命中区、无圆角间隙；关闭按钮悬停红底）。
+           标题栏整条（按钮除外）可拖动、双击最大化、右键系统菜单。 */
+        .titlebar {
+            height: 32px; min-height: 32px; flex-shrink: 0;
+            display: flex; align-items: stretch; gap: 6px; padding-left: 6px;
+            background: var(--panel); border-bottom: 1px solid var(--border);
+            user-select: none;
+        }
+        .titlebar-toggle {
+            width: 28px; height: 26px; padding: 0; border: none; border-radius: 5px;
+            align-self: center; flex-shrink: 0; background: transparent;
+            color: var(--text-dim); cursor: pointer;
+            display: inline-flex; align-items: center; justify-content: center;
+            transition: background 0.1s, color 0.1s;
+        }
+        .titlebar-toggle svg { width: 16px; height: 16px; display: block; }
+        .titlebar-toggle:hover { background: var(--titlebar-btn-hover); color: var(--text); }
+        .titlebar-toggle:active { background: var(--titlebar-btn-active); }
+        .titlebar-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+        .titlebar-toggle .icon-sidebar-open { display: none; }
+        body.sidebar-collapsed .titlebar-toggle .icon-sidebar-close { display: none; }
+        body.sidebar-collapsed .titlebar-toggle .icon-sidebar-open { display: block; }
+        /* 钉在前台（窗口置顶）：标题栏右侧、最小化按钮左侧 */
+        .titlebar-pin {
+            width: 30px; height: 26px; padding: 0; border: none; border-radius: 5px;
+            align-self: center; flex-shrink: 0; background: transparent;
+            color: var(--text-dim); cursor: pointer;
+            display: inline-flex; align-items: center; justify-content: center;
+            transition: background 0.1s, color 0.1s;
+        }
+        .titlebar-pin svg { width: 15px; height: 15px; display: block; }
+        .titlebar-pin:hover { background: var(--titlebar-btn-hover); color: var(--text); }
+        .titlebar-pin:active { background: var(--titlebar-btn-active); }
+        .titlebar-pin:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+        .titlebar-pin.on { color: var(--accent); background: var(--progress-tint); }
+        .titlebar-pin.on:hover { color: var(--accent); background: var(--progress-tint); }
+        .titlebar-icon {
+            width: 16px; height: 16px; flex-shrink: 0; align-self: center;
+            border-radius: 3px; display: block; pointer-events: none;
+            -webkit-user-drag: none;
+        }
+        .titlebar-title {
+            flex: 1; min-width: 0; align-self: center;
+            font-size: 12px; color: var(--text);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        /* 窗口控制与钉在前台按钮同尺寸（30×26 圆角），标题栏右侧视觉对齐 */
+        .win-ctrl {
+            display: flex; align-items: center; align-self: center;
+            gap: 2px; flex-shrink: 0; margin-left: auto;
+        }
+        .win-btn {
+            width: 30px; height: 26px; padding: 0; border: none; border-radius: 5px;
+            background: transparent; color: var(--text); cursor: pointer;
+            display: inline-flex; align-items: center; justify-content: center;
+            transition: background 0.1s, color 0.1s;
+        }
+        .win-btn svg { width: 10px; height: 10px; display: block; }
+        .win-btn:hover { background: var(--titlebar-btn-hover); }
+        .win-btn:active { background: var(--titlebar-btn-active); }
+        .win-btn.close:hover { background: #C42B1C; color: #fff; }
+        .win-btn.close:active { background: #A72417; color: #fff; }
+        .win-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+        .win-btn .icon-restore { display: none; }
+        body.win-maximized .win-btn.max .icon-max { display: none; }
+        body.win-maximized .win-btn.max .icon-restore { display: block; }
+        body.win-dragging, body.win-dragging * { cursor: default !important; }
         /* ---- 整体布局：侧边导航 + 主列 ---- */
-        .app { display: flex; width: 100%; height: 100%; }
+        .app { display: flex; width: 100%; flex: 1; min-height: 0; }
         .sidebar {
             width: 148px; min-width: 148px; flex-shrink: 0;
             background: var(--panel); border-right: 1px solid var(--border);
             display: flex; flex-direction: column;
+            transition: width 0.18s ease, min-width 0.18s ease;
         }
-        .brand { display: flex; align-items: center; gap: 8px; padding: 14px 12px 12px; }
+        /* 折叠为 56px 图标栏：品牌只留印章、导航只留图标（原生 title 提示名称）、
+           底部只留群组图标；状态持久化为全局 UI 偏好（不进配置方案）。 */
+        .sidebar.collapsed { width: 56px; min-width: 56px; }
+        /* 品牌行固定 56px 高、固定左内边距：折叠/展开时印章位置不变（不随宽度过渡跳动）；
+           文案单行不换行，宽度过渡期间由父容器裁剪，避免换行把印章顶动。 */
+        .sidebar.collapsed .brand { padding: 0 0 0 12px; }
+        .sidebar.collapsed .brand-text { display: none; }
+        .sidebar.collapsed .nav-items { padding: 4px 7px; }
+        /* 图标左缘与展开态完全对齐（7+11 = 8+10 = 18px）：不用 justify-content:center，
+           否则折叠类一加上图标立刻跳到当时宽度的中心，再随宽度收缩滑回，产生左右跳变。 */
+        .sidebar.collapsed .nav-item { padding: 9px 0 9px 11px; gap: 0; position: relative; }
+        .sidebar.collapsed .nav-item > span { display: none; }
+        /* 折叠态图标悬停提示（自绘 tooltip，替代慢半拍的浏览器原生 title） */
+        .sidebar.collapsed .nav-item::after {
+            content: attr(data-tip);
+            position: absolute; left: calc(100% + 10px); top: 50%;
+            transform: translateY(-50%);
+            padding: 4px 9px; border-radius: 5px;
+            background: var(--text); color: var(--bg);
+            font-size: 12px; line-height: 1.25; font-family: "微软雅黑";
+            white-space: nowrap; pointer-events: none;
+            opacity: 0; visibility: hidden;
+            transition: opacity 0.12s ease, visibility 0.12s ease;
+            z-index: 300;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+        }
+        .sidebar.collapsed .nav-item:hover::after,
+        .sidebar.collapsed .nav-item:focus-visible::after {
+            opacity: 1; visibility: visible;
+        }
+        .sidebar.collapsed .side-footer { padding: 0 4px; }
+        .sidebar.collapsed .side-foot-top,
+        .sidebar.collapsed .side-ver { display: none; }
+        .sidebar.collapsed .side-foot-bottom { justify-content: center; margin-top: 0; }
+        .brand {
+            height: 56px; display: flex; align-items: center; gap: 8px;
+            padding: 0 12px; user-select: none;
+        }
         .brand-seal {
             width: 30px; height: 30px; flex-shrink: 0; border-radius: 5px;
             background: var(--seal); color: #fff; border: 1px solid var(--seal);
@@ -68,9 +182,18 @@
             font-family: KaiTi, STKaiti, '楷体', serif; font-size: 19px;
             transform: rotate(-3deg); user-select: none;
         }
-        .brand-text { display: flex; flex-direction: column; line-height: 1.25; }
-        .brand-name { font-family: KaiTi, STKaiti, '楷体', serif; font-size: 16px; }
-        .brand-sub { font-size: 10px; color: var(--text-dim); }
+        .brand-text {
+            display: flex; flex-direction: column; line-height: 1.25;
+            min-width: 0; overflow: hidden;
+        }
+        .brand-name {
+            font-family: KaiTi, STKaiti, '楷体', serif; font-size: 16px;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .brand-sub {
+            font-size: 10px; color: var(--text-dim);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
         .nav-items { flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; }
         .nav-item {
             display: flex; align-items: center; gap: 9px; padding: 9px 10px;
@@ -78,28 +201,37 @@
             transition: background 0.15s, color 0.15s;
         }
         .nav-item svg { width: 17px; height: 17px; display: block; flex-shrink: 0; }
+        .nav-item > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .nav-item:hover { color: var(--text); background: var(--panel2); }
         .nav-item.active { color: var(--accent); background: var(--progress-tint); }
         .side-footer {
-            padding: 10px 12px; border-top: 1px solid var(--border);
-            display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-dim);
-            flex-wrap: wrap;
+            height: 66px; padding: 0 12px; border-top: 1px solid var(--border);
+            display: flex; flex-direction: column; justify-content: center;
+            gap: 6px; font-size: 11px; color: var(--text-dim);
+            overflow: hidden;
         }
-        /* 侧栏底部两行：授权行（状态点 + 文案，长文案换行时状态点不单独占行）
-           + 当前版本/群组图标行（同为 11px 文本，与授权对齐） */
-        .side-foot-top { width: 100%; display: flex; align-items: center; gap: 6px; }
-        .side-foot-top #lic-text { min-width: 0; }
+        /* 侧栏底部两行（固定 66px 高，折叠/展开高度不变）：
+           授权行 + 当前版本/群组图标行；文案单行省略，宽度过渡时不换行不顶动布局 */
+        .side-foot-top { width: 100%; display: flex; align-items: center; gap: 6px; min-width: 0; }
+        .side-foot-top #lic-text {
+            min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
         .side-foot-bottom {
             width: 100%; display: flex; align-items: center;
-            justify-content: space-between; gap: 6px; margin-top: 2px;
+            justify-content: space-between; gap: 6px; margin-top: 2px; min-width: 0;
         }
-        .side-ver { font-size: 11px; }
+        .side-ver {
+            font-size: 11px; min-width: 0; white-space: nowrap;
+            overflow: hidden; text-overflow: ellipsis;
+        }
+        .side-foot-bottom .join-groups { flex-shrink: 0; }
         .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
         /* ---- 顶栏 ---- */
         .top-bar {
             height: 52px; min-height: 52px; flex-shrink: 0;
             display: flex; align-items: center; gap: 8px; padding: 0 12px;
             background-color: var(--panel); border-bottom: 1px solid var(--border);
+            user-select: none;
         }
         .top-spacer { flex: 1; }
         .btn {
@@ -824,59 +956,25 @@
             text-overflow: ellipsis; white-space: nowrap;
         }
         .dash-status-actions #scheme-select:disabled { opacity: 0.75; }
-        /* ---- 自动收尾：运行页入口 + 状态条 + 设置弹窗（退出游戏 / 关机，一次性） ---- */
+        /* ---- 自动收尾：运行页胶囊入口（状态/操作全部收敛在胶囊 + 弹窗内，看板不另占卡片） ---- */
         .af-entry {
-            height: 22px; padding: 0 8px; border-radius: 11px; flex-shrink: 0;
+            height: 22px; max-width: 220px; padding: 0 9px; border-radius: 11px; flex-shrink: 0;
             border: 1px solid var(--border2); background: var(--panel2);
             color: var(--text-dim); font-size: 11px; font-family: "微软雅黑";
             display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
             transition: border-color 0.15s, color 0.15s, background 0.15s;
         }
         .af-entry svg { width: 11px; height: 11px; display: block; flex-shrink: 0; }
+        .af-entry-text {
+            min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
         .af-entry:hover { color: var(--accent); border-color: var(--accent); }
-        .af-entry.on { color: var(--gold); border-color: var(--gold); }
-        .af-entry.critical { color: var(--danger-text); border-color: var(--danger); font-weight: 600; }
-        /* 状态条：仅启用/执行/倒计时/上次结果时出现在看板（空闲时看板保持原结构） */
-        .af-strip {
-            position: relative; display: flex; align-items: center; gap: 9px;
-            min-height: 38px; padding: 6px 12px; flex-shrink: 0; overflow: hidden;
-            background: var(--panel); border: 1px solid var(--gold); border-radius: 8px;
-            transition: border-color 0.2s, box-shadow 0.2s;
+        .af-entry.on { color: var(--gold); border-color: var(--gold); background: var(--gold-tint); }
+        .af-entry.on svg { animation: afPulse 1.8s ease-in-out infinite; }
+        .af-entry.critical {
+            color: var(--danger-text); border-color: var(--danger); font-weight: 600;
         }
-        .af-strip[data-phase="idle"] { border-color: var(--border2); }
-        .af-strip[data-phase="countdown"], .af-strip[data-phase="done"] {
-            border-color: var(--danger); box-shadow: 0 0 0 1px rgba(229, 72, 77, 0.22);
-        }
-        .af-strip-text {
-            flex: 1; min-width: 0; font-size: 12.5px; font-family: "微软雅黑";
-            color: var(--text); line-height: 1.35;
-            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        }
-        .af-strip[data-phase="countdown"] .af-strip-text,
-        .af-strip[data-phase="done"] .af-strip-text { color: var(--danger-text); font-weight: 600; }
-        .af-strip[data-phase="idle"] .af-strip-text { color: var(--text-dim); }
-        .af-strip-count {
-            display: inline-flex; align-items: baseline; gap: 2px; flex-shrink: 0;
-            color: var(--danger-text); font-family: Consolas, monospace; font-size: 11px;
-        }
-        .af-strip-count b { font-size: 20px; font-weight: 700; line-height: 1; }
-        .af-strip-bar {
-            position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
-            background: var(--panel2); overflow: hidden;
-        }
-        .af-strip-bar > i {
-            display: block; height: 100%; width: 0; background: var(--danger);
-            transition: width 0.25s linear;
-        }
-        .af-strip-bar.indeterminate > i {
-            width: 35%; background: var(--gold); animation: afSlide 1.2s ease-in-out infinite;
-        }
-        .af-strip-dismiss {
-            width: 22px; height: 22px; padding: 0; border: none; border-radius: 4px;
-            background: transparent; color: var(--text-dim); cursor: pointer;
-            font-size: 15px; line-height: 1; flex-shrink: 0;
-        }
-        .af-strip-dismiss:hover { color: var(--text); background: var(--panel2); }
+        .af-entry.critical svg { animation: afPulse 0.9s ease-in-out infinite; }
         /* 设置弹窗（与自检弹窗同款居中遮罩） */
         .af-modal {
             position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 85;
@@ -893,10 +991,16 @@
         .af-dialog-heading { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
         .af-dialog-title { color: var(--accent); font-size: 15px; font-weight: 600; font-family: "微软雅黑"; }
         .af-dialog-sub { color: var(--text-dim); font-size: 11px; font-family: "微软雅黑"; }
-        .af-dialog-body { display: flex; flex-direction: column; }
+        .af-dialog-body { display: flex; flex-direction: column; gap: 12px; }
         .af-dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-        /* 编辑态 */
+        .af-dialog-foot .btn-sm { height: 30px; padding: 0 14px; font-size: 12.5px; }
+        /* 配置表单：常显；生效中只读回显当前配置（禁用 + 降透明，选中项仍可辨认） */
         .af-edit { display: flex; flex-direction: column; gap: 10px; }
+        .af-edit.locked { pointer-events: none; }
+        .af-edit.locked .af-tile,
+        .af-edit.locked .af-pill,
+        .af-edit.locked .af-time { opacity: 0.62; }
+        .af-edit.locked .af-tile[aria-pressed="true"] { opacity: 0.85; }
         .af-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
         .af-tile {
             position: relative; display: flex; align-items: center; gap: 9px;
@@ -934,7 +1038,10 @@
         }
         .af-tile-check svg { width: 10px; height: 10px; display: block; }
         .af-tile[aria-pressed="true"] .af-tile-check { opacity: 1; transform: scale(1); }
-        .af-trigger-row { display: flex; align-items: center; gap: 8px; min-height: 26px; min-width: 0; }
+        .af-trigger-row {
+            display: flex; flex-wrap: wrap; align-items: center;
+            gap: 6px 8px; min-height: 26px; min-width: 0;
+        }
         .af-label { color: var(--text-dim); font-size: 12px; flex-shrink: 0; white-space: nowrap; }
         .af-pills { display: inline-flex; gap: 5px; flex-shrink: 0; }
         .af-pill {
@@ -978,6 +1085,7 @@
         }
         .af-msg.error { color: var(--danger-text); }
         .af-msg.armed { color: var(--gold); }
+        .af-msg.ok { color: var(--accent); }
         .af-arm-btn {
             height: 30px; padding: 0 14px; border-radius: 7px; flex-shrink: 0;
             border: 1px solid var(--accent); background: var(--accent); color: #06200F;
@@ -989,54 +1097,56 @@
         .af-arm-btn:hover:not(:disabled) { filter: brightness(1.12); }
         .af-arm-btn:active:not(:disabled) { transform: translateY(1px); }
         .af-arm-btn:disabled { opacity: 0.38; cursor: not-allowed; }
-        /* 武装 / 执行态 */
-        .af-live { display: flex; flex-direction: column; gap: 10px; }
-        .af-live-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
-        .af-live-dot {
+        /* 生效状态条（弹窗顶部）：仅已启用 / 执行中 / 关机倒计时 / 已完成时显示 */
+        .af-status {
+            display: flex; flex-direction: column; gap: 8px;
+            padding: 10px 12px; border-radius: 8px;
+            border: 1px solid var(--gold); background: var(--gold-tint);
+            transition: border-color 0.2s, background 0.2s;
+        }
+        .af-status[data-phase="countdown"], .af-status[data-phase="done"] {
+            border-color: var(--danger); background: rgba(229, 72, 77, 0.10);
+        }
+        .af-status-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+        .af-status-dot {
             width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
             background: var(--accent); box-shadow: 0 0 0 4px var(--progress-tint);
             animation: afPulse 1.8s ease-in-out infinite;
         }
-        .af-live-dot.armed { background: var(--gold); box-shadow: 0 0 0 4px rgba(201, 161, 92, 0.16); }
-        .af-live-dot.critical { background: var(--danger); box-shadow: 0 0 0 4px rgba(229, 72, 77, 0.18); animation-duration: 0.9s; }
-        .af-live-dot.idle { background: var(--text-dim); box-shadow: none; animation: none; }
-        .af-live-dot.static { animation: none; }
-        .af-live-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-        .af-live-title { font-size: 14px; font-weight: 600; line-height: 19px; color: var(--text); }
-        .af-live-title.critical { color: var(--danger-text); }
-        .af-live-sub { font-size: 11.5px; line-height: 16px; color: var(--text-dim); }
+        .af-status-dot.armed { background: var(--gold); box-shadow: 0 0 0 4px rgba(201, 161, 92, 0.16); }
+        .af-status-dot.critical { background: var(--danger); box-shadow: 0 0 0 4px rgba(229, 72, 77, 0.18); animation-duration: 0.9s; }
+        .af-status-dot.static { animation: none; }
+        .af-status-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+        .af-status-title { font-size: 14px; font-weight: 600; line-height: 19px; color: var(--text); }
+        .af-status-title.critical { color: var(--danger-text); }
+        .af-status-sub { font-size: 11.5px; line-height: 16px; color: var(--text-dim); }
         .af-count { display: inline-flex; align-items: baseline; gap: 2px; flex-shrink: 0; color: var(--danger-text); font-family: Consolas, monospace; }
         .af-count b { font-size: 26px; font-weight: 700; line-height: 1; }
         .af-count i { font-style: normal; font-size: 11px; }
         .af-cancel-btn {
-            height: 28px; padding: 0 12px; border-radius: 6px; flex-shrink: 0;
+            height: 30px; padding: 0 14px; border-radius: 7px; flex-shrink: 0;
             border: 1px solid var(--border2); background: var(--panel2); color: var(--text);
-            font-size: 12px; font-family: "微软雅黑"; cursor: pointer; transition: filter 0.15s;
+            font-size: 12.5px; font-weight: 600; font-family: "微软雅黑"; cursor: pointer;
+            transition: filter 0.15s, transform 0.1s, opacity 0.15s;
         }
         .af-cancel-btn:hover:not(:disabled) { filter: brightness(1.18); }
+        .af-cancel-btn:active:not(:disabled) { transform: translateY(1px); }
         .af-cancel-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-        .af-cancel-btn.danger { border-color: var(--danger); background: var(--danger); color: #fff; font-weight: 600; }
+        .af-cancel-btn.danger { border-color: var(--danger); background: var(--danger); color: #fff; font-weight: 700; }
         .af-bar { height: 4px; border-radius: 2px; background: var(--panel2); overflow: hidden; }
         .af-bar > i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--danger); transition: width 0.25s linear; }
         .af-bar.indeterminate > i { width: 35%; background: var(--gold); animation: afSlide 1.2s ease-in-out infinite; }
-        .af-modal[hidden], .af-strip[hidden], .af-edit[hidden], .af-live[hidden],
-        .af-dialog-foot[hidden], .af-count[hidden], .af-bar[hidden], .af-cancel-btn[hidden],
-        .af-strip-count[hidden], .af-strip-bar[hidden], .af-strip-dismiss[hidden],
+        .af-modal[hidden], .af-status[hidden], .af-dialog-foot[hidden],
+        .af-count[hidden], .af-bar[hidden], .af-cancel-btn[hidden], .af-arm-btn[hidden],
         .af-when[hidden], .af-when-hint[hidden] { display: none !important; }
         @keyframes afPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
         @keyframes afSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
         @media (prefers-reduced-motion: reduce) {
-            .af-bar.indeterminate > i, .af-strip-bar.indeterminate > i { transform: translateX(95%); }
+            .af-bar.indeterminate > i { transform: translateX(95%); }
         }
-        /* ---- 多开管理页（Tab 条「管理」进入的二级页，不进侧边栏） ---- */
-        .manage-head { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-        .back-link { color: var(--text-dim); font-size: 12px; cursor: pointer; user-select: none; }
-        .back-link:hover { color: var(--accent); }
-        .manage-title { font-size: 14px; color: var(--text); font-weight: 600; }
-        .manage-note {
-            margin-left: auto; font-size: 11px; color: var(--text-dim);
-            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        }
+        /* ---- 多开管理弹窗（顶栏多开状态 / Tab 条「管理」按钮打开；复用舰队行样式） ---- */
+        .manage-dialog { width: 100%; max-width: 520px; max-height: calc(100vh - 36px); }
+        .manage-dialog .fleet-card { flex: 0 1 auto; min-height: 120px; max-height: 320px; }
         .manage-tip { font-size: 11px; line-height: 1.6; color: var(--text-dim); flex-shrink: 0; }
         /* ---- 多窗口舰队（2026-11-22，docs/multi-window.md） ---- */
         .fleet-card { flex: 1.2; min-height: 0; overflow-y: auto; padding: 0; }
@@ -1109,11 +1219,152 @@
         #page-general.locked .group-box,
         #page-group.locked .group-box,
         #page-task.locked .task-accordion { pointer-events: none; opacity: 0.55; }
-        /* ---- 诊断页：双列工具卡 ---- */
-        .tools-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
-        .verify-row { display: flex; align-items: center; gap: 8px; }
-        .verify-row .btn { min-width: 0; flex-shrink: 0; }
-        .verify-result { color: var(--text); font-size: 12px; font-family: "微软雅黑"; flex: 1; min-width: 0; word-break: break-all; }
+        /* ---- 诊断页：分类分组 + 搜索筛选 + 可折叠说明（2026-12-18 重设计） ---- */
+        .diag-hero { display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; }
+        .diag-title-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+        .diag-title {
+            margin: 0; font-family: KaiTi, STKaiti, '楷体', serif; font-size: 19px;
+            font-weight: 600; color: var(--text); line-height: 1.3;
+        }
+        .diag-sub { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-dim); }
+        .diag-summary {
+            font-size: 11px; color: var(--text-dim);
+            font-family: 'Consolas', '微软雅黑', monospace; white-space: nowrap;
+        }
+        .diag-toolbar {
+            /* top 取负页面 padding：粘性定位以滚动容器内容框（padding 内沿）为基准，
+               否则吸顶后与顶栏之间会露出 14px 缝隙，滚动内容从缝里透出 */
+            position: sticky; top: -14px; z-index: 6; flex-shrink: 0;
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+            margin: 0 -14px; padding: 10px 14px;
+            background: var(--bg); border-bottom: 1px solid var(--border);
+        }
+        .diag-search-wrap {
+            position: relative; display: flex; align-items: center;
+            flex: 1 1 190px; min-width: 160px; max-width: 300px;
+        }
+        .diag-search-icon {
+            position: absolute; left: 8px; width: 14px; height: 14px;
+            color: var(--text-dim); pointer-events: none;
+        }
+        .diag-search {
+            width: 100%; height: 30px; padding: 0 28px 0 27px;
+            background: var(--panel); color: var(--text);
+            border: 1px solid var(--border2); border-radius: 6px;
+            font-size: 12px; font-family: "微软雅黑";
+            transition: border-color 0.15s;
+        }
+        .diag-search::placeholder { color: var(--text-dim); }
+        .diag-search::-webkit-search-cancel-button { display: none; }
+        .diag-search:focus { border-color: var(--accent); }
+        .diag-search-clear {
+            position: absolute; right: 4px; width: 22px; height: 22px; padding: 0;
+            display: inline-flex; align-items: center; justify-content: center;
+            border: 0; border-radius: 4px; background: transparent;
+            color: var(--text-dim); cursor: pointer;
+            transition: color 0.15s, background 0.15s;
+        }
+        .diag-search-clear:hover { color: var(--text); background: var(--panel2); }
+        .diag-search-clear svg { width: 12px; height: 12px; display: block; }
+        .diag-search-clear[hidden] { display: none; }
+        .diag-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 100%; min-width: 0; }
+        .diag-chip {
+            height: 26px; padding: 0 10px; border-radius: 999px;
+            border: 1px solid var(--border2); background: var(--panel);
+            color: var(--text-dim); font-size: 12px; font-family: "微软雅黑";
+            cursor: pointer; white-space: nowrap;
+            transition: color 0.15s, border-color 0.15s, background 0.15s;
+        }
+        .diag-chip:hover { color: var(--text); border-color: var(--text-dim); }
+        .diag-chip.on {
+            color: var(--accent); border-color: var(--accent);
+            background: var(--progress-tint); font-weight: 600;
+        }
+        .diag-help-toggle { flex-shrink: 0; margin-left: auto; }
+        .diag-sections { display: flex; flex-direction: column; gap: 14px; }
+        .diag-section { display: flex; flex-direction: column; gap: 8px; }
+        .diag-section[hidden] { display: none !important; }
+        .diag-section-head { display: flex; align-items: center; gap: 8px; }
+        .diag-section-title {
+            font-size: 12px; font-weight: 600; color: var(--text);
+            letter-spacing: 1px; white-space: nowrap;
+        }
+        .diag-section-title::before {
+            content: ""; display: inline-block; width: 3px; height: 12px;
+            border-radius: 1px; background: var(--gold);
+            margin-right: 6px; vertical-align: -1px;
+        }
+        .diag-section-count {
+            font-size: 11px; color: var(--text-dim); white-space: nowrap;
+            font-family: 'Consolas', '微软雅黑', monospace;
+        }
+        .diag-section-line { flex: 1; height: 1px; background: var(--border); }
+        .tools-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+            gap: 10px; align-items: start;
+        }
+        .diag-card { gap: 6px; padding: 10px 12px 12px; }
+        .diag-card[hidden] { display: none !important; }
+        .diag-card-head {
+            display: flex; flex-direction: column; gap: 6px;
+            padding-bottom: 8px; border-bottom: 1px solid var(--border);
+        }
+        .diag-card-title-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 0; }
+        .diag-card-title { color: var(--accent); font-size: 13px; font-weight: 600; }
+        .diag-card-count {
+            color: var(--text-dim); font-size: 11px; white-space: nowrap;
+            font-family: 'Consolas', '微软雅黑', monospace;
+        }
+        .diag-card-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+        .diag-badge {
+            font-size: 10px; line-height: 1; padding: 3px 6px; border-radius: 999px;
+            border: 1px solid var(--border2); color: var(--text-dim);
+            white-space: nowrap; background: transparent;
+        }
+        .diag-badge.risk-read, .diag-badge.run-ok {
+            color: var(--accent); border-color: var(--accent-dim);
+            background: var(--progress-tint);
+        }
+        .diag-badge.risk-click {
+            color: var(--gold); border-color: var(--gold);
+            background: var(--gold-tint);
+        }
+        .verify-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+        .verify-row .btn { min-width: 0; flex: 0 1 auto; height: 28px; padding: 0 10px; font-size: 12px; border-radius: 5px; }
+        .verify-row > .group-label { flex: 0 0 auto; }
+        .verify-row .skill-select { flex: 1; min-width: 0; }
+        .verify-result {
+            color: var(--text); font-size: 12px; font-family: "微软雅黑";
+            flex: 1; min-width: 0; overflow-wrap: anywhere;
+        }
+        .verify-result:empty { display: none; }
+        .verify-result:not(:empty) {
+            flex: 1 1 100%; display: block; box-sizing: border-box;
+            padding: 5px 8px; border-radius: 5px; line-height: 1.5;
+            background: var(--panel2); border-left: 2px solid currentColor;
+        }
+        .diag-help { border-top: 1px dashed var(--border); margin-top: 2px; padding-top: 6px; }
+        .diag-help summary {
+            display: inline-flex; align-items: center; gap: 4px; list-style: none;
+            color: var(--text-dim); font-size: 11px; cursor: pointer; user-select: none;
+            border-radius: 3px; transition: color 0.15s;
+        }
+        .diag-help summary::-webkit-details-marker { display: none; }
+        .diag-help summary:hover { color: var(--text); }
+        .diag-help summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .diag-help summary svg { width: 12px; height: 12px; display: block; transition: transform 0.15s; }
+        .diag-help[open] summary svg { transform: rotate(90deg); }
+        .diag-help-body { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
+        .diag-help-body .group-hint { margin: 0; line-height: 1.6; }
+        .diag-empty {
+            display: flex; flex-direction: column; align-items: center; gap: 6px;
+            padding: 36px 12px; text-align: center; flex-shrink: 0;
+        }
+        .diag-empty[hidden] { display: none !important; }
+        .diag-empty-title { font-size: 13px; color: var(--text); }
+        .diag-empty-hint { font-size: 12px; color: var(--text-dim); }
+        .diag-empty .btn { margin-top: 4px; }
         /* ---- 系统页环境自检：标题图标 + 结果弹窗（2026-12-04，不占页面高度） ---- */
         .group-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
         .title-icon-btn {
@@ -1399,6 +1650,62 @@
     </style>
 </head>
 <body class="light">
+<!-- ================= 自绘标题栏（无边框窗口：系统标题栏已移除） ================= -->
+<div class="titlebar" id="titlebar">
+    <button type="button" class="titlebar-toggle" id="sidebar-toggle" onclick="toggleSidebar()"
+            title="折叠侧边栏" aria-label="折叠侧边栏" aria-expanded="true">
+        <svg class="icon-sidebar-close" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <line x1="9" y1="4" x2="9" y2="20"/>
+            <path d="M16 9l-3 3 3 3"/>
+        </svg>
+        <svg class="icon-sidebar-open" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <line x1="9" y1="4" x2="9" y2="20"/>
+            <path d="M14 9l3 3-3 3"/>
+        </svg>
+    </button>
+    <img class="titlebar-icon" src="../img/logo.ico" alt="" draggable="false">
+    <span class="titlebar-title" id="titlebar-title">啄木鸟</span>
+    <button type="button" class="titlebar-pin" id="window-pin" onclick="toggleAlwaysOnTop()"
+            title="钉在前台" aria-label="钉在前台" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 17v5"/>
+            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
+        </svg>
+    </button>
+    <div class="win-ctrl" id="win-ctrl">
+        <button type="button" class="win-btn" id="win-min" title="最小化"
+                aria-label="最小化" onclick="winMinimize()">
+            <svg viewBox="0 0 10 10" fill="none" stroke="currentColor"
+                 stroke-width="1" shape-rendering="crispEdges">
+                <path d="M0.5 5h9"/>
+            </svg>
+        </button>
+        <button type="button" class="win-btn max" id="win-max" title="最大化"
+                aria-label="最大化" onclick="winToggleMaximize()">
+            <svg class="icon-max" viewBox="0 0 10 10" fill="none" stroke="currentColor"
+                 stroke-width="1" shape-rendering="crispEdges">
+                <rect x="0.5" y="0.5" width="9" height="9"/>
+            </svg>
+            <svg class="icon-restore" viewBox="0 0 10 10" fill="none" stroke="currentColor"
+                 stroke-width="1" shape-rendering="crispEdges">
+                <rect x="0.5" y="2.5" width="7" height="7"/>
+                <path d="M2.5 2.5V0.5h7v7h-2"/>
+            </svg>
+        </button>
+        <button type="button" class="win-btn close" id="win-close" title="关闭到托盘"
+                aria-label="关闭到托盘" onclick="winClose()">
+            <svg viewBox="0 0 10 10" fill="none" stroke="currentColor"
+                 stroke-width="1" shape-rendering="crispEdges">
+                <path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/>
+            </svg>
+        </button>
+    </div>
+</div>
 <div class="app">
     <!-- ================= 侧边导航 ================= -->
     <nav class="sidebar">
@@ -1460,7 +1767,9 @@
         <header class="top-bar">
             <!-- 多开状态（全局）：点击进入多开管理；单窗口时这里也是管理入口 -->
             <span class="fleet-status" id="fleet-status" title="多开管理"
-                  onclick="switchPage('manage')">
+                  role="button" tabindex="0" aria-haspopup="dialog"
+                  onclick="openManageModal()"
+                  onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openManageModal();}">
                 <span class="fleet-status-dot" id="fleet-status-dot"></span>
                 <span class="fleet-status-text" id="fleet-status-text">未检测到窗口</span>
                 <span class="fleet-status-more">›</span>
@@ -1472,7 +1781,9 @@
                 <span class="tabs-scope">全局页</span>
                 <span class="tabs-spacer"></span>
                 <span class="tabs-manage" id="tabs-manage" title="多开管理：勾选参与、全部启停"
-                      aria-label="多开管理" onclick="switchPage('manage')">
+                      role="button" tabindex="0" aria-label="多开管理" aria-haspopup="dialog"
+                      onclick="openManageModal()"
+                      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openManageModal();}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
                          stroke-width="1.6" stroke-linecap="round">
                         <rect x="3" y="3" width="7" height="7" rx="1"/>
@@ -1482,7 +1793,7 @@
                     </svg>
                 </span>
             </div>
-            <button id="btn-start" class="btn-primary" onclick="toggleTask()">启 动</button>
+            <button id="btn-start" class="btn-primary" onclick="toggleTask()">启动</button>
         </header>
         <!-- 启动被拦截横幅（授权过期/网络异常等）：顶栏下全页面可见，10s 自动隐藏 -->
         <div class="banner danger" id="start-error-banner" style="display:none"></div>
@@ -1559,7 +1870,7 @@
                 </div>
             </div>
         </div>
-        <!-- 自动收尾设置弹窗（运行页「自动收尾」入口打开；编辑态 / 已启用状态） -->
+        <!-- 自动收尾弹窗（运行页「自动收尾」胶囊打开；统一一屏：生效状态条 + 配置表单 + 底部操作） -->
         <div class="af-modal" id="auto-finish-modal" hidden onclick="autoFinishBackdropClick(event)">
             <div class="af-dialog" id="auto-finish-dialog" role="dialog" aria-modal="true" aria-labelledby="auto-finish-dialog-title" tabindex="-1">
                 <div class="af-dialog-head">
@@ -1572,7 +1883,19 @@
                     </button>
                 </div>
                 <div class="af-dialog-body">
-                    <!-- 编辑态：选操作 → 选触发时机 → 保存 -->
+                    <!-- 生效状态条：仅已启用/执行中/关机倒计时/已完成时显示；取消后直接回落到下方配置态，不留“已取消”状态 -->
+                    <div class="af-status" id="auto-finish-status" data-phase="armed" hidden>
+                        <div class="af-status-main">
+                            <span class="af-status-dot" id="auto-finish-status-dot" aria-hidden="true"></span>
+                            <div class="af-status-text">
+                                <div class="af-status-title" id="auto-finish-status-title"></div>
+                                <div class="af-status-sub" id="auto-finish-status-sub"></div>
+                            </div>
+                            <div class="af-count" id="auto-finish-count" hidden><b id="auto-finish-count-num">60</b><i>秒</i></div>
+                        </div>
+                        <div class="af-bar" id="auto-finish-bar" hidden><i id="auto-finish-bar-fill"></i></div>
+                    </div>
+                    <!-- 配置表单：常显；空闲可编辑，生效中只读回显当前配置 -->
                     <div class="af-edit" id="auto-finish-edit">
                         <div class="af-actions" role="group" aria-label="收尾操作">
                             <button type="button" class="af-tile" data-action="exit_game" aria-pressed="false" onclick="setAutoFinishAction('exit_game')">
@@ -1619,29 +1942,14 @@
                         </div>
                         <div class="af-msg" id="auto-finish-msg"></div>
                     </div>
-                    <!-- 已启用 / 执行态（在弹窗内查看状态与取消） -->
-                    <div class="af-live" id="auto-finish-live" hidden>
-                        <div class="af-live-main">
-                            <span class="af-live-dot" id="auto-finish-live-dot" aria-hidden="true"></span>
-                            <div class="af-live-text">
-                                <div class="af-live-title" id="auto-finish-live-title"></div>
-                                <div class="af-live-sub" id="auto-finish-live-sub"></div>
-                            </div>
-                            <div class="af-count" id="auto-finish-count" hidden><b id="auto-finish-count-num">60</b><i>秒</i></div>
-                            <button type="button" class="af-cancel-btn" id="auto-finish-cancel" onclick="cancelAutoFinish()">取消</button>
-                        </div>
-                        <div class="af-bar" id="auto-finish-bar" hidden><i id="auto-finish-bar-fill"></i></div>
-                    </div>
                 </div>
-                <div class="af-dialog-foot" id="auto-finish-edit-foot">
-                    <button type="button" class="btn-sm" onclick="closeAutoFinishDialog()">取消</button>
+                <div class="af-dialog-foot" id="auto-finish-foot">
+                    <button type="button" class="btn-sm" id="auto-finish-close-foot" onclick="closeAutoFinishDialog()">关闭</button>
+                    <button type="button" class="af-cancel-btn" id="auto-finish-cancel" onclick="cancelAutoFinish()" hidden>取消自动收尾</button>
                     <button type="button" class="af-arm-btn" id="auto-finish-arm" onclick="armAutoFinish()">
                         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l11-6.8a.8.8 0 0 0 0-1.4l-11-6.8A.8.8 0 0 0 8 5.2z"/></svg>
                         <span id="auto-finish-arm-text">启用自动收尾</span>
                     </button>
-                </div>
-                <div class="af-dialog-foot" id="auto-finish-live-foot" hidden>
-                    <button type="button" class="btn-sm" onclick="closeAutoFinishDialog()">关闭</button>
                 </div>
             </div>
         </div>
@@ -1671,22 +1979,16 @@
                     <select id="scheme-select" title="配置方案：选中即切换"></select>
                 </div>
             </div>
-            <!-- 自动收尾状态条：仅已启用/执行中/关机倒计时/上次结果时出现（空闲时看板保持原结构） -->
-            <div class="af-strip" id="auto-finish-strip" data-phase="idle" hidden>
-                <span class="af-live-dot" id="auto-finish-strip-dot" aria-hidden="true"></span>
-                <span class="af-strip-text" id="auto-finish-strip-text"></span>
-                <span class="af-strip-count" id="auto-finish-strip-count" hidden><b id="auto-finish-strip-num">60</b> 秒</span>
-                <button type="button" class="af-cancel-btn" id="auto-finish-strip-cancel" onclick="cancelAutoFinish()">取消</button>
-                <button type="button" class="af-strip-dismiss" id="auto-finish-strip-dismiss" onclick="dismissAutoFinishNote()" title="关闭提示" aria-label="关闭提示" hidden>×</button>
-                <span class="af-strip-bar" id="auto-finish-strip-bar" hidden><i id="auto-finish-strip-bar-fill"></i></span>
-            </div>
             <div class="card queue-card">
                 <div class="queue-head">
                     <span class="card-title">任务队列</span>
                     <span class="queue-summary" id="queue-summary"></span>
-                    <button type="button" class="af-entry" id="auto-finish-open" onclick="openAutoFinishDialog()" title="自动收尾：任务完成后或定时执行退出游戏 / 关机">
+                    <!-- 自动收尾胶囊：唯一入口 + 状态显示（空闲/已启用/执行中/倒计时/已完成/上次结果），点击打开设置弹窗 -->
+                    <button type="button" class="af-entry" id="auto-finish-open"
+                            onclick="openAutoFinishDialog()" aria-haspopup="dialog"
+                            title="自动收尾：任务完成后或定时执行退出游戏 / 关机">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
-                        <span id="auto-finish-open-text">自动收尾</span>
+                        <span class="af-entry-text" id="auto-finish-open-text">自动收尾</span>
                     </button>
                 </div>
                 <div id="dash-queue"></div>
@@ -1709,21 +2011,33 @@
                 <div id="dash-log-box"></div>
             </div>
         </div>
-        <!-- ============ 多开管理（Tab 条「管理」进入的二级页） ============ -->
-        <div class="page" id="page-manage">
-            <div class="manage-head">
-                <span class="back-link" onclick="switchPage('dash')">‹ 返回运行</span>
-                <span class="manage-title">多开管理</span>
-                <span class="manage-note">全部启停见顶栏右上角 · 新窗口默认不勾选</span>
-            </div>
-            <div class="card fleet-card">
-                <div class="fleet-head">
-                    <span class="card-title">窗 口</span>
-                    <span class="fleet-summary" id="fleet-summary"></span>
+        <!-- ============ 多开管理弹窗（顶栏多开状态 / Tab 条「管理」按钮打开） ============ -->
+        <div class="af-modal" id="manage-modal" hidden onclick="manageBackdropClick(event)">
+            <div class="af-dialog manage-dialog" id="manage-dialog" role="dialog" aria-modal="true"
+                 aria-labelledby="manage-dialog-title" tabindex="-1">
+                <div class="af-dialog-head">
+                    <div class="af-dialog-heading">
+                        <span class="af-dialog-title" id="manage-dialog-title">多开管理</span>
+                        <span class="af-dialog-sub">勾选参与「启动」的窗口 · 启停见顶栏 · 新窗口默认不勾选</span>
+                    </div>
+                    <button type="button" class="title-icon-btn" id="manage-close"
+                            onclick="closeManageModal()" title="关闭" aria-label="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                             stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                    </button>
                 </div>
-                <div id="fleet-rows"></div>
+                <div class="card fleet-card manage-fleet-card">
+                    <div class="fleet-head">
+                        <span class="card-title">窗 口</span>
+                        <span class="fleet-summary" id="fleet-summary"></span>
+                    </div>
+                    <div id="fleet-rows"></div>
+                </div>
+                <div class="manage-tip">点击行勾选/取消参与多开；切换当前窗口请点顶栏 Tab；进度按窗口分别显示。</div>
+                <div class="af-dialog-foot">
+                    <button type="button" class="btn" onclick="closeManageModal()">关 闭</button>
+                </div>
             </div>
-            <div class="manage-tip">勾选的窗口参与「全部启动」；进度按窗口显示，不做跨窗口合计。</div>
         </div>
         <!-- ============ 任务页（待选/已选双区 + 拖动排序 + 次数 + 专属设置手风琴） ============ -->
         <div class="page" id="page-task">
@@ -2544,474 +2858,836 @@
                 <div class="group-hint">窗口关闭（X）后程序驻留托盘继续运行任务；托盘菜单可再次打开面板或彻底退出。老板键 F11 任意前台窗口一键启动/停止任务。</div>
             </div>
         </div>
-        <!-- ============ 诊断页（调试信息开启时导航可见；工具卡网格） ============ -->
+        <!-- ============ 诊断页（调试信息开启时导航可见；分类分组 + 搜索筛选 + 可折叠说明） ============ -->
         <div class="page" id="page-diag">
-            <div class="tools-grid">
-                <div class="group-box">
-                    <div class="group-title">修罗链路</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo" class="btn" onclick="verifyXiuluoReturn()">验证回程</button>
-                        <span class="verify-result" id="verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-claim" class="btn" onclick="verifyXiuluoClaim()">验证领取</button>
-                        <span class="verify-result" id="claim-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-wuyi" class="btn" onclick="verifyXiuluoWuyi()">验证巫医</button>
-                        <span class="verify-result" id="wuyi-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-tab-wuyi" class="btn" onclick="verifyXiuluoTabWuyi()">验证组号巫医</button>
-                        <span class="verify-result" id="tab-wuyi-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-repair" class="btn" onclick="verifyXiuluoRepair()">验证修理</button>
-                        <span class="verify-result" id="repair-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-tab-repair" class="btn" onclick="verifyXiuluoTabRepair()">验证组号修理</button>
-                        <span class="verify-result" id="tab-repair-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-claim-silent" class="btn" onclick="verifyXiuluoClaimSilent()">静默修罗领取</button>
-                        <span class="verify-result" id="silent-claim-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-wuyi-silent" class="btn" onclick="verifyXiuluoWuyiSilent()">静默修罗巫医</button>
-                        <span class="verify-result" id="silent-wuyi-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-return-silent" class="btn" onclick="verifyXiuluoReturnSilent()">静默修罗回程</button>
-                        <span class="verify-result" id="silent-return-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-xiuluo-task-query" class="btn" onclick="verifyXiuluoTaskQuery()">查询修罗任务（任务栏识别）</button>
-                        <span class="verify-result" id="xiuluo-task-query-result"></span>
-                    </div>
-                    <div class="group-hint">与实际流程一致、时序无额外延时，且都不改变任务状态：回程=定位回城符不点击；领取=点击领取按钮开对话框、选项仅定位不点击、点屏幕中间关闭；巫医=走位到 NPC、定位后点击打开对话框（医治选项由战斗线程处理）；组号巫医=巫医完整链路后逐个切换队员 Tab 点击其医治对话框并切回队长（需窗口内 ≥2 个已登录 Tab，开关状态不校验）；修理=走位到洛阳城修理 NPC、点击打开对话框（两套弹窗按文案→选项映射，选项由验证流程自行点击，与战斗线程等效）；组号修理=修理完整链路后逐个切换队员 Tab 点击其修理对话框并切回队长（需 ≥2 个已登录 Tab）。静默修罗领取/静默修罗巫医/静默修罗回程=与领取/巫医/回程验证同流程，但全程静默点击（不移动物理鼠标、不激活游戏窗口，游戏窗口可不前台），用于验证静默通道跑通完整链路。查询修罗任务=打开任务栏→展开「常规玩法」分组→选中「修罗任务」→读任务目的并识别（修罗恒单杀，轮次 1）→关闭任务栏，只识别不移动人物、不寻路；「任务提示」段是玩法说明，不参与识别返回。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
+            <div class="diag-hero">
+                <div class="diag-title-row">
+                    <h1 class="diag-title">诊断工具</h1>
+                    <span class="diag-summary" id="diag-summary"></span>
                 </div>
-                <div class="group-box">
-                    <div class="group-title">五倍（降魔任务）链路</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-wubei-claim" class="btn" onclick="verifyWubeiClaim()">验证领取任务</button>
-                        <span class="verify-result" id="wubei-claim-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-wubei-return" class="btn" onclick="verifyWubeiReturn()">验证回程</button>
-                        <span class="verify-result" id="wubei-return-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-wubei-wuyi" class="btn" onclick="verifyWubeiWuyi()">验证巫医</button>
-                        <span class="verify-result" id="wubei-wuyi-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-wubei-repair" class="btn" onclick="verifyWubeiRepair()">验证修理</button>
-                        <span class="verify-result" id="wubei-repair-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-wubei-tab-repair" class="btn" onclick="verifyWubeiTabRepair()">验证组号修理</button>
-                        <span class="verify-result" id="wubei-tab-repair-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-wubei-xj" class="btn" onclick="verifyWubeiXj()">测试白龙马模板</button>
-                        <span class="verify-result" id="wubei-xj-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-demon-nav-cancel" class="btn" onclick="demonNavCancel()" disabled>中断寻路</button>
-                        <span class="verify-result" id="demon-nav-common-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="demon-nav-kill-btn" class="btn" onclick="demonNavRun('kill')">五倍识别·三藏逢魔（击杀）→ 寻路</button>
-                        <span class="verify-result" id="demon-nav-kill-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="demon-nav-huangpao-btn" class="btn" onclick="demonNavRun('huangpao')">五倍识别·智斗黄袍（黄袍怪）→ 寻路</button>
-                        <span class="verify-result" id="demon-nav-huangpao-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="demon-nav-xianxing-btn" class="btn" onclick="demonNavRun('xianxing')">五倍识别·宝象迷情（显形镜 A/B）→ 寻路</button>
-                        <span class="verify-result" id="demon-nav-xianxing-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="demon-nav-reclaim-btn" class="btn" onclick="demonNavRun('reclaim')">五倍识别·殿前献艺（暗雷）→ 提示重领</button>
-                        <span class="verify-result" id="demon-nav-reclaim-result"></span>
-                    </div>
-                    <div class="group-hint">与实际流程一致、时序无额外延时，且不改变任务状态：领取=走位到宝象国领取点 → 点击领取入口（领取任务按钮/降魔侍卫）打开对话框 → 选项「除魔卫国，义不容辞」仅定位不点击 → 点拒绝选项「事态严重，我等退散」关闭对话框；回程=定位回城符不点击（回城符模板待提供，缺失时报模板未提供）；巫医=走位到巫医 NPC、定位后点击打开对话框（医治选项由验证流程自行点击，与任务进程中战斗线程点击行为等效）；修理=走位到洛阳城修理 NPC、点击打开对话框（两套弹窗按文案→选项映射，选项由验证流程自行点击）；组号修理=修理完整链路后逐个切换队员 Tab 点击其修理对话框并切回队长（需 ≥2 个已登录 Tab）；白龙马模板=按任务流程实际点击候选（找全部候选→逐一真实点击→误点对话框自动关闭→开打对话出现即停止并停留，请手动关闭对话框）。**五倍识别·…**四行=五倍任务（降魔任务，同一玩法不同叫法）识别与寻路模拟：打开任务栏→识别当前五倍任务→关闭→按识别出的地图/坐标手动寻路（到达即算完成；显形镜依次 A、B；暗雷只提示需重领；任务类型与按钮不符时只提示、不移动人物），寻路共用「中断寻路」。本窗口任务运行中不可验证；多开时其他窗口运行不影响本窗口诊断。</div>
+                <p class="diag-sub">逐项验证链路识别与操作。带「会操作游戏」标记的工具会真实点击 / 按键 / 输入，请先确认游戏当前场景。</p>
+            </div>
+            <div class="diag-toolbar">
+                <div class="diag-search-wrap" role="search">
+                    <svg class="diag-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                    <input id="diag-search" class="diag-search" type="search" placeholder="搜索工具或说明…" aria-label="搜索诊断工具" autocomplete="off" spellcheck="false">
+                    <button type="button" id="diag-search-clear" class="diag-search-clear" aria-label="清除搜索" title="清除搜索" hidden>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                    </button>
                 </div>
-                <div class="group-box">
-                    <div class="group-title">种族比武链路</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-zhongzu-claim" class="btn" onclick="verifyZhongzuClaim()">测试领取任务</button>
-                        <span class="verify-result" id="zhongzu-claim-verify-result"></span>
-                    </div>
-                    <div class="group-hint">与实际流程一致、时序无额外延时，且不改变任务状态：走位到长安领取点（286,159）→ 点击领取 NPC 打开对话框 → 绿色领取选项仅定位不点击（点击即领取）→ 点屏幕中间关闭对话框。不检查队伍、不领取任务（单人也可验证）。成功后对话框停留，请手动关闭。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
+                <button type="button" id="diag-help-toggle" class="btn btn-sm diag-help-toggle" aria-pressed="false">展开全部说明</button>
+                <div class="diag-chips" id="diag-chips" role="group" aria-label="按类别筛选">
+                    <button type="button" class="diag-chip on" data-cat="all" aria-pressed="true">全部</button>
+                    <button type="button" class="diag-chip" data-cat="task" aria-pressed="false">任务链路</button>
+                    <button type="button" class="diag-chip" data-cat="team" aria-pressed="false">队伍</button>
+                    <button type="button" class="diag-chip" data-cat="map" aria-pressed="false">地图导航</button>
+                    <button type="button" class="diag-chip" data-cat="inspect" aria-pressed="false">识别与物品</button>
+                    <button type="button" class="diag-chip" data-cat="channel" aria-pressed="false">操作与通道</button>
                 </div>
-                <div class="group-box">
-                    <div class="group-title">五环链路</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-wuhuan-cloth" class="btn" onclick="verifyWuhuanCloth()">测试进入布店</button>
-                        <span class="verify-result" id="wuhuan-cloth-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-wuhuan-claim" class="btn" onclick="verifyWuhuanClaim()">测试领取五环</button>
-                        <span class="verify-result" id="wuhuan-claim-verify-result"></span>
-                    </div>
-                    <div class="group-hint">与实际流程一致、时序无额外延时，且都不改变任务状态：进入布店=走位到布店门口 → 降落检查 → 点入口 → 点老板 → 点「我想买点东西」打开商店对话框即成功，不购买装备；领取五环=走位到云游大师 → 点领取任务按钮 → 对话面板出现即成功，不点任何选项、不真正领取（领取对话框/活力值不足/今日两次已满任一对话框出现均算面板出现）。成功后对话框停留，请手动关闭。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">客栈链路</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-kezhan-awang" class="btn" onclick="verifyKezhanAwang()">找阿旺</button>
-                        <span class="verify-result" id="kezhan-awang-verify-result"></span>
-                    </div>
-                    <div class="group-hint">与实际流程一致、时序无额外延时：找阿旺=走位到大理寺墙外 → 定位阿旺（模板/OCR 名字兜底，未找到按 Alt+C 降落重试）→ 点击左侧走近 → 等寻路结束重新定位 → 点击交互点；大理寺墙外未找到时兜底走洛阳城阿旺出现点重找一轮。点击阿旺会真实推进任务对话（与任务流程同行为），对话框停留请手动关闭。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">名望链路</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-mingwang-claim" class="btn" onclick="verifyMingwangClaim()">测试名望领取</button>
-                        <span class="verify-result" id="mingwang-claim-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-mingwang-claim-task" class="btn" onclick="verifyMingwangClaimTask()">测试领取名望任务</button>
-                        <span class="verify-result" id="mingwang-claim-task-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-mingwang-mozu" class="btn" onclick="verifyMingwangClaimRace('魔族')">魔族领取（小地图快捷）</button>
-                        <span class="verify-result" id="mingwang-mozu-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-mingwang-xianzu" class="btn" onclick="verifyMingwangClaimRace('仙族')">仙族领取（小地图快捷）</button>
-                        <span class="verify-result" id="mingwang-xianzu-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-mingwang-guizu" class="btn" onclick="verifyMingwangClaimRace('鬼族')">鬼族领取（小地图快捷）</button>
-                        <span class="verify-result" id="mingwang-guizu-verify-result"></span>
-                    </div>
-                    <div class="group-hint">魔族领取（小地图快捷）/仙族领取（小地图快捷）/鬼族领取（小地图快捷）=仅走小地图快捷领取方式（不做种族判定、不走旧坐标寻路 + NPC 模板路线）：打开该种族地图小地图（已在该地图直接开）→ 勾选底部「任务」筛选 → 点击固定位置黄色任务 NPC 名（魔族 逆天魔 / 仙族 武尊神 / 鬼族 谛听，只点一次）→ 等待游戏自动寻路并在到达后自动打开对话框（鬼族谛听无对话框，到达即直接弹出领取面板）→ 点绿色选项「开启山河名望志」→ 打开山河名望面板后停止（不领取面板任务）。第一阶段链路（与任务流程一致、时序无额外延时）：点击 (1230,95) 开人物属性面板 → 识别种族（标题牌右侧 120px 条带，日志打印 OCR 文案与条带）→ 关面板 → 魔族前往大唐边境领取点（世界地图/小地图 985,384）→ 点击逆天魔 → 对话框选「开启山河名望志」→ 点击山河名望入口打开任务领取面板后停止（不在面板内领取任务）。测试领取名望任务=面板已打开则直接扫描任务栏（锚点下方 6 卡：3 列×2 行，190×154），按 高级>中级>初级 + 卡片顺序选第一个已实现任务（蛟魔复仇/沙海迷踪/蛟魔探秘/五庄封印/沙都修罗）并点击其接取按钮（真实领取；面板未打开时先走完整第一阶段链路），日志打印 6 卡级别/标题与匹配分数；领取后对话框模板门控命中即点屏幕中间关闭，残留山河名望面板右键标题牌关闭，任务追踪出现「山河名望」→ 复用 follow_task 跟踪至任务完成（任务对话按 DIALOG_OPTION_MAP 处理，如「黑水河深，不如蛟魔之心。」→「逆天魔大将派我前来」；沙海迷踪=「少侠准备好清理地图了吗？」→「我已经准备好了」后识别「开始」按钮 mingwang_chenjiuditu_kaishi 点击进入战斗，战斗结束即完成；净化水晶丛林=「糟糕，水晶丛林竟真被混沌缠上了，得赶快净化这些混沌！」→「马上净化水晶丛林上的混沌。」后识别「开始」按钮 mingwang_qingxishuijing_kaishi 点击进入战斗，战斗结束即完成；蛟魔探秘=「老头子我最喜欢的，就是在这里钓鱼了~」→「请将鱼竿借我一用！」后识别窗口标题 mingwang_diaochushuizhongguaiwu，复用 pochufengyin 点击冲刺连点闭环（mash：连点冲刺+维持泵点击率伺服（位置与持续点击率正相关，停手约 1 秒即回退），不按倒计时停手）；沙都修罗=追踪文案含「根据三张蟠桃园残像所示位置」时进入蟠桃园（世界地图点「蟠桃园」标签 shijie_pantaoyuan），按四个搜索点 (739,588)→(126,32) / (623,476)→(66,87) / (541,428)→(27,112) / (552,310)→(33,171) 依次寻路，先查 NPC 模板 mingwang_shaduxiuluo（阈值 0.79，命中直接点模板中心），未命中再 OCR 找「沙都修罗」（排除任务追踪同名文案），找到点击其上方 40px，四点均未找到限频重试）。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">300环物品（背包扫描）</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-bag-lianyaoshi13" class="btn" onclick="verifyBagItem('lianyaoshi13')">属性13的炼妖石</button>
-                        <span class="verify-result" id="bag-item-lianyaoshi13-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-bag-lianyaoshi9_12" class="btn" onclick="verifyBagItem('lianyaoshi9_12')">9-12属性的炼妖石</button>
-                        <span class="verify-result" id="bag-item-lianyaoshi9_12-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-bag-yimengfu13" class="btn" onclick="verifyBagItem('yimengfu13')">属性13的忆梦符</button>
-                        <span class="verify-result" id="bag-item-yimengfu13-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-bag-baobao1_2" class="btn" onclick="verifyBagItem('baobao1_2')">1级或2级宝宝装备</button>
-                        <span class="verify-result" id="bag-item-baobao1_2-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-bag-bianshenka" class="btn" onclick="verifyBagItem('bianshenka')">超级变身卡</button>
-                        <span class="verify-result" id="bag-item-bianshenka-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-bag-zhenshoudan" class="btn" onclick="verifyBagItem('zhenshoudan')">珍兽丹</button>
-                        <span class="verify-result" id="bag-item-zhenshoudan-result"></span>
-                    </div>
-                    <div class="group-hint">自动打开背包逐储物格扫描（按角色实际 4/5 格）：物品目录图标批量定位候选格 → 悬停读提示框复核，只识别、不打造、不给与，结束自动关背包。属性13/9-12 炼妖石取类别全部已登记候选（普通款读抗性行，聚灵台打造款读名称「属性N的」前缀）；属性13的忆梦符取全部同名条目；宝宝装备读「等级：N级」行复核 1-2 级；超级变身卡没有固定物品名/图标，全格悬停匹配「稀有…变身卡/属性卡」（空格与名称明确不是同类卡的已登记物品跳过悬停）；珍兽丹按图标+悬停名复核（数量角标模板阈值 0.69）。结果与逐项读取明细写入行尾与日志。超级变身卡没有图标模板，需逐格悬停，耗时较长（数十秒）。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">队伍</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-team-check" class="btn" onclick="verifyTeamCheck()">检查队伍信息</button>
-                        <span class="verify-result" id="team-check-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-team-create" class="btn" onclick="verifyTeamCreate()">创建队伍</button>
-                        <span class="verify-result" id="team-create-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-rejoin" class="btn" onclick="verifyRejoin()">测试归队</button>
-                        <span class="verify-result" id="rejoin-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-team-away" class="btn" onclick="verifyTeamAway()">检查队伍暂离</button>
-                        <span class="verify-result" id="team-away-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-team-kick-away" class="btn" onclick="verifyTeamKickAway()">请离暂离成员</button>
-                        <span class="verify-result" id="team-kick-away-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-group-rejoin" class="btn" onclick="verifyGroupRejoin()">组号自动归队</button>
-                        <span class="verify-result" id="group-rejoin-verify-result"></span>
-                    </div>
-                    <div class="group-hint">检查队伍信息=走真实队伍检查链路（与任务检查同一套逻辑）：打开队伍面板 → 队长判定（双模板比分数+复核）→ 5 固定区域成员扫描（空位模板截断、种族/等级逐区识别）→ 关闭面板，全程真实点击（组队按钮/面板/关闭按钮）。创建队伍=真实执行创建链路：组队菜单 → 队伍信息判定（已组队直接返回不操作）→ 点击「创建队伍」→ 校验队伍面板打开并关闭，未组队时会真实创建队伍（与任务「自动创建队伍」开关同一套链路，仅手动测试/确认识别用）。测试归队=读取当前位置判定是否在轮回司（打日志）→ 在轮回司则自动归队：开面板 → 身份判定 → 点「回归队伍」按钮传送回队长（按约定假设战斗已结束，不判战斗）。检查队伍暂离=开面板逐成员区域找「召回」标记（出现即该队员暂离），不改变队伍状态。请离暂离成员=真实执行请离链路：找召回标记 → 点选该成员卡 → 「请离队伍」按钮 → 请离并校验，会真实踢出队员（一次一名，仅手动测试/确认识别用）。组号自动归队=先检查暂离 → 暂离成员昵称与队员 Tab 标题角色名模糊匹配 → 匹配到则逐个切过去点「回归队伍」归队（需窗口内 ≥2 个已登录 Tab，开关状态不校验）。测试场景由用户手动操作，全程真实点击与真实切 Tab。任务运行中不可使用。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">飞行驭器</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-zuoqi-open" class="btn" onclick="verifyZuoqiOpen()">打开飞行驭器面板</button>
-                        <span class="verify-result" id="zuoqi-open-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-zuoqi-close" class="btn" onclick="verifyZuoqiClose()">关闭飞行驭器面板</button>
-                        <span class="verify-result" id="zuoqi-close-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-zuoqi-fly" class="btn" onclick="verifyZuoqiFly()">测试飞行</button>
-                        <span class="verify-result" id="zuoqi-fly-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-zuoqi-land" class="btn" onclick="verifyZuoqiLand()">测试降落</button>
-                        <span class="verify-result" id="zuoqi-land-verify-result"></span>
-                    </div>
-                    <div class="group-hint">打开=真实执行打开链路（仅非战斗可用，战斗中拒绝）：识别座骑按钮 zuoqi → 点击弹出菜单 → 点击「飞行驭器」菜单项 → 校验飞行驭器面板出现（面板已打开时复用不重复点击）。关闭=面板校验 → 点面板关闭按钮 → 校验面板消失；关闭按钮与队伍面板关闭按钮同款（实测互匹配 0.984），关闭前必须先校验飞行驭器面板打开，防止点到其他面板的同款按钮。测试飞行=面板打开/复用 → 面板内「飞行/降落」双模板比分数判飞行状态 → 未飞行点「飞行」按钮起飞 → 校验降落按钮出现（已在飞行中直接返回成功）；测试降落=镜像流程，飞行中点「降落」→ 校验飞行按钮出现。起飞/降落后面板保持打开，可连续测试。主进程无高性能开关，恒走识别路径（任务侧高性能模式用 Alt+U 直接打开，等效识别路径两步）。测试场景由用户手动操作，全程真实点击。任务运行中不可使用。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">清屏</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-clear-screen" class="btn" onclick="verifyClearScreen()">验证清屏</button>
-                        <span class="verify-result" id="clear-screen-verify-result"></span>
-                    </div>
-                    <div class="group-hint">执行真实清屏流程：激活游戏窗口 → 按 Alt+6 屏蔽非队伍玩家 → 按 Alt+5 屏蔽摊位（真实按键，可能短暂取消再开启），结束时两个屏蔽均处于开启态，与任务启动清屏结果一致。游戏窗口未在前台时跳过并提示。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">喊话</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-shout" class="btn" onclick="verifyShout('wubei')">测试五倍喊话</button>
-                        <span class="verify-result" id="shout-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-shout-xl" class="btn" onclick="verifyShout('xiuluo')">测试修罗喊话</button>
-                        <span class="verify-result" id="shout-xl-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-shout-zz" class="btn" onclick="verifyShout('zhongzu')">测试种族比武喊话</button>
-                        <span class="verify-result" id="shout-zz-verify-result"></span>
-                    </div>
-                    <div class="group-hint">向游戏聊天发送一次喊话验证 Enter→输入→Enter 链路：分别发送对应任务设置里保存的喊话内容（修罗的「{种族}」按必须种族实时替换）。发送后请查看游戏公屏是否出现消息。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">模板与坐标</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-jiguan" class="btn" onclick="verifyJiguan()">测试机关模板</button>
-                        <span class="verify-result" id="jiguan-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-edge-target" class="btn" onclick="verifyEdgeTarget()">边缘目标查找</button>
-                        <input id="edge-target-x" class="shout-input" type="number" min="0" max="9999" placeholder="目标X（可选）" style="width:104px;flex:none;">
-                        <input id="edge-target-y" class="shout-input" type="number" min="0" max="9999" placeholder="目标Y（可选）" style="width:104px;flex:none;">
-                        <span class="verify-result" id="edge-target-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-position" class="btn" onclick="verifyPosition()">获取当前坐标</button>
-                        <span class="verify-result" id="position-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-dialog-detect" class="btn" onclick="verifyDialogDetect()">测试对话框识别</button>
-                        <span class="verify-result" id="dialog-detect-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-apply-panel" class="btn" onclick="verifyApplyPanel()">测试申请加入</button>
-                        <span class="verify-result" id="apply-panel-verify-result"></span>
-                    </div>
-                    <div class="group-hint">机关模板：对当前游戏画面逐一测试黄/蓝/红三个机关模板，打印全帧最佳匹配度与位置日志（只读不点击），请将游戏画面停在封印机关场景再测试。边缘目标查找：单帧先查任务小牌模板（五倍白龙马任务按钮/修罗任务标记），都没有再 OCR 世界区名字并**汇总一行**打印识别到的名字（不逐行刷屏；另有修罗「xx修罗」后缀候选）；填了目标 X/Y（任务栏/领取对话框的坐标）时还会打印特殊地图坐标反查屏幕点（与任务兜底同一模型，名字被叠绘挡住时的落点，只打印不点击）——站在手动寻路到达的边缘目标旁点一次即可对照（只读不点击）。坐标：读取游戏左上角当前地图名与坐标并打印日志（只读）。对话框识别：单帧模板匹配判定对话框是否在场并计时、同时计时对话区 OCR——请分别在有对话框（如巫医/任务对话）和无对话框场景各点一次，对照日志中模板分数与两段耗时（方案验证：模板未命中即跳过对话 OCR）。申请加入：单帧匹配申请加入面板并识别申请人行（名字+等级+点击点坐标，只读）——请打开申请加入面板（有人申请时点组队按钮出现）再点，对照日志中识别出的申请人是否与面板一致。五项任务运行中也可使用。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">地图导航</div>
-                    <div class="verify-row">
-                        <span class="group-label">地图</span>
-                        <select id="map-nav-map" class="skill-select"></select>
-                    </div>
-                    <div class="verify-row">
-                        <span class="group-label">坐标</span>
-                        <input id="map-nav-x" class="shout-input" type="number" min="0" max="9999" placeholder="X" style="width:72px;flex:none;">
-                        <input id="map-nav-y" class="shout-input" type="number" min="0" max="9999" placeholder="Y" style="width:72px;flex:none;">
-                        <button id="btn-map-nav-run" class="btn" onclick="mapNavRun()">执行导航</button>
-                        <button id="btn-map-nav-cancel" class="btn" onclick="mapNavCancel()" disabled>中断寻路</button>
-                        <span class="verify-result" id="map-nav-result"></span>
-                    </div>
-                    <div class="group-hint">打开世界地图 → 城市标签（层级图再点层块；大雁塔走「寻路」面板搜索目的地→点黄色链接）→ 在地图上悬停读坐标标定像素换算 → 悬停校验后点击地图点寻路 → 等待 HUD 地名 + 坐标 ±10 到达（2026-11-20 实机验证机制，普通图/龙窟/凤巢/大雁塔均免采样）。会真实移动人物，本窗口任务运行中不可用（多开时其他窗口运行不影响）。执行中可点「中断寻路」（1-3 秒内停止自动操作并关闭地图；人物自身的自动寻路不会因此停止）。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">任务点位导航（坐标化测试）</div>
-                    <div class="verify-row">
-                        <button id="btn-site-nav-cancel" class="btn" onclick="siteNavCancel()" disabled>中断寻路</button>
-                        <span class="verify-result" id="site-nav-common-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-prewalk-btn" class="btn" onclick="siteNavRun('prewalk')">预走路点 · 灵兽村 (14,13)</button>
-                        <span class="verify-result" id="site-nav-prewalk-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-xiuluo_claim-btn" class="btn" onclick="siteNavRun('xiuluo_claim')">修罗领取 · 灵兽村 (120,88)</button>
-                        <span class="verify-result" id="site-nav-xiuluo_claim-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-xiuluo_wuyi-btn" class="btn" onclick="siteNavRun('xiuluo_wuyi')">修罗巫医 · 灵兽村 (111,72)</button>
-                        <span class="verify-result" id="site-nav-xiuluo_wuyi-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-wubei_claim-btn" class="btn" onclick="siteNavRun('wubei_claim')">五倍领取 · 宝象国 (91,84)</button>
-                        <span class="verify-result" id="site-nav-wubei_claim-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-wubei_wuyi-btn" class="btn" onclick="siteNavRun('wubei_wuyi')">五倍巫医 · 宝象国 (93,122)</button>
-                        <span class="verify-result" id="site-nav-wubei_wuyi-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-repair-btn" class="btn" onclick="siteNavRun('repair')">修理 · 洛阳城 (321,110)</button>
-                        <span class="verify-result" id="site-nav-repair-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-wuhuan_cloth-btn" class="btn" onclick="siteNavRun('wuhuan_cloth')">五环布店 · 长安城 (130,128)</button>
-                        <span class="verify-result" id="site-nav-wuhuan_cloth-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-wuhuan_yunyou-btn" class="btn" onclick="siteNavRun('wuhuan_yunyou')">五环云游大师 · 长安城 (95,175)</button>
-                        <span class="verify-result" id="site-nav-wuhuan_yunyou-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-shadu_1-btn" class="btn" onclick="siteNavRun('shadu_1')">沙都路点1 · 蟠桃园 (126,32)</button>
-                        <span class="verify-result" id="site-nav-shadu_1-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-shadu_2-btn" class="btn" onclick="siteNavRun('shadu_2')">沙都路点2 · 蟠桃园 (66,87)</button>
-                        <span class="verify-result" id="site-nav-shadu_2-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-shadu_3-btn" class="btn" onclick="siteNavRun('shadu_3')">沙都路点3 · 蟠桃园 (27,112)</button>
-                        <span class="verify-result" id="site-nav-shadu_3-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-shadu_4-btn" class="btn" onclick="siteNavRun('shadu_4')">沙都路点4 · 蟠桃园 (33,171)</button>
-                        <span class="verify-result" id="site-nav-shadu_4-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-shadu_5-btn" class="btn" onclick="siteNavRun('shadu_5')">沙都路点5 · 蟠桃园 (111,130)</button>
-                        <span class="verify-result" id="site-nav-shadu_5-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-shadu_6-btn" class="btn" onclick="siteNavRun('shadu_6')">沙都路点6 · 蟠桃园 (138,111)</button>
-                        <span class="verify-result" id="site-nav-shadu_6-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-kezhan_dali-btn" class="btn" onclick="siteNavRun('kezhan_dali')">客栈大理寺 · 洛阳城 (223,195)</button>
-                        <span class="verify-result" id="site-nav-kezhan_dali-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-kezhan_awang-btn" class="btn" onclick="siteNavRun('kezhan_awang')">客栈阿旺兜底 · 洛阳城 (180,208)</button>
-                        <span class="verify-result" id="site-nav-kezhan_awang-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-kezhan_biwu-btn" class="btn" onclick="siteNavRun('kezhan_biwu')">客栈比武场 · 洛阳城 (244,12)</button>
-                        <span class="verify-result" id="site-nav-kezhan_biwu-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-kezhan_inn-btn" class="btn" onclick="siteNavRun('kezhan_inn')">客栈入口(快送POI) · 洛阳城 (381,26)</button>
-                        <span class="verify-result" id="site-nav-kezhan_inn-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-zhongzu_claim-btn" class="btn" onclick="siteNavRun('zhongzu_claim')">种族领取 · 长安城 (285,160)</button>
-                        <span class="verify-result" id="site-nav-zhongzu_claim-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-xuanshu_task-btn" class="btn" onclick="siteNavRun('xuanshu_task')">玄枢任务点 · 洛阳城 (93,125)</button>
-                        <span class="verify-result" id="site-nav-xuanshu_task-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="site-nav-xuanshu_jiantianpan-btn" class="btn" onclick="siteNavRun('xuanshu_jiantianpan')">玄枢监天盘 · 火云戈壁 (180,86)</button>
-                        <span class="verify-result" id="site-nav-xuanshu_jiantianpan-result"></span>
-                    </div>
-                    <div class="group-hint">逐个验证任务点位改用地图坐标导航（与「地图导航」同一机制，共用中断按钮）：真实点击/移动人物，本窗口任务运行中不可用（多开时其他窗口运行不影响）。领取/快送 POI 点位用现固定像素的标定反算坐标（点击像素与现流程一致）；其余为任务常量里的目标坐标。黄字/POI 点位（修罗/五倍领取、客栈入口）请对照：人物是否走到位、是否触发自动任务对话框/快送对话框；纯地形点位（巫医/修理/五环/沙都/玄枢）到达即可。落点或行为不符合请反馈对应点位名。从灵兽村测「修理」会顺带验证预走路坐标化。「客栈入口」按钮走真实客栈链路：点击命中玩家路标/飞行旗时自动点「快送我去」，并按客栈内 24,7 附近确认到达。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">截屏通道</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-capture-diag" class="btn" onclick="verifyCaptureDiag()">开始诊断</button>
-                        <span class="verify-result" id="capture-diag-verify-result"></span>
-                    </div>
-                    <div class="group-hint">对比 PrintWindow(3)/PrintWindow(0)/窗口 BitBlt/全屏 BitBlt 四条截屏通道并记录环境事实（显卡/DWM/进程提权/兼容模式），逐行写入本地日志文件与面板日志抽屉，用于定位黑屏/识别全失效问题。只读不点击（任务未运行时额外尝试置前游戏窗口复测），约 10 秒。本窗口任务运行中也可诊断（跳过置前复测；多开时其他窗口运行不影响）。</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-child-windows" class="btn" onclick="verifyChildWindows()">子窗口枚举</button>
-                        <span class="verify-result" id="child-windows-verify-result"></span>
-                    </div>
-                    <div class="group-hint">枚举游戏主窗口下所有可见子窗口（hwnd/类名/矩形，只读）逐行写入日志——定位聊天输入框等子控件用，为静默文本输入通道排查提供依据。任务运行中也可使用。</div>
-                </div>
-                <div class="group-box">
-                    <div class="group-title">静默点击</div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-click" class="btn" onclick="verifySilentClick()">左键一次</button>
-                        <span class="verify-result" id="silent-click-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-click-right" class="btn" onclick="verifySilentClickRight()">右键一次</button>
-                        <span class="verify-result" id="silent-click-right-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-mp" class="btn" onclick="verifySilentMp()">静默回蓝</button>
-                        <span class="verify-result" id="silent-mp-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-hp" class="btn" onclick="verifySilentHp()">静默回血</button>
-                        <span class="verify-result" id="silent-hp-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-altc" class="btn" onclick="verifySilentKey('altc')">静默按键 Alt+C</button>
-                        <span class="verify-result" id="silent-key-altc-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-altu" class="btn" onclick="verifySilentKey('altu')">静默按键 Alt+U</button>
-                        <span class="verify-result" id="silent-key-altu-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-alte" class="btn" onclick="verifySilentKey('alte')">静默按键 Alt+E</button>
-                        <span class="verify-result" id="silent-key-alte-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-alt5" class="btn" onclick="verifySilentKey('alt5')">静默按键 Alt+5</button>
-                        <span class="verify-result" id="silent-key-alt5-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-alt6" class="btn" onclick="verifySilentKey('alt6')">静默按键 Alt+6</button>
-                        <span class="verify-result" id="silent-key-alt6-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-ctrltab" class="btn" onclick="verifySilentKey('ctrltab')">静默按键 Ctrl+Tab</button>
-                        <span class="verify-result" id="silent-key-ctrltab-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-enter" class="btn" onclick="verifySilentKey('enter')">静默按键 Enter</button>
-                        <span class="verify-result" id="silent-key-enter-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-ctrltabmain" class="btn" onclick="verifySilentKey('ctrltabmain')">静默按键 Ctrl+Tab→主窗口</button>
-                        <span class="verify-result" id="silent-key-ctrltabmain-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-key-enterchar" class="btn" onclick="verifySilentKey('enterchar')">静默按键 Enter+WM_CHAR</button>
-                        <span class="verify-result" id="silent-key-enterchar-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-paste" class="btn" onclick="verifySilentPaste()">静默粘贴 WM_PASTE</button>
-                        <span class="verify-result" id="silent-paste-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-unichar" class="btn" onclick="verifySilentUnichar()">静默字符 WM_UNICHAR</button>
-                        <span class="verify-result" id="silent-unichar-verify-result"></span>
-                    </div>
-                    <div class="verify-row">
-                        <button id="btn-verify-silent-char" class="btn" onclick="verifySilentChar()">静默字符 WM_CHAR</button>
-                        <span class="verify-result" id="silent-char-verify-result"></span>
-                    </div>
-                    <div class="group-hint">不移动物理鼠标、不激活游戏窗口，直接向游戏窗口投递一次消息点击（游戏画面中心），用于验证「游戏窗口不在前台」时能否后台点击——左键已实测有效，可行性确认后部分原走鼠标的点击可切换为静默点击。右键投递 WM_RBUTTONDOWN/UP（游戏世界右键会弹操作菜单，可直接观察）。点击后自动对比前后画面差异给出疑似生效/未生效，请同时观察游戏画面（左键看人物是否走向画面中心，右键看是否弹出操作菜单）做最终确认。静默回蓝=右键投递窗口坐标 (1316,105) 一次；静默回血=右键投递窗口坐标 (1316,87) 一次；均只投递不做判定，结果请自行观察血蓝条变化。静默按键=投递组合键消息一次（Alt 组合走 WM_SYSKEYDOWN/UP、Ctrl 组合走 WM_KEYDOWN/UP，实测：Alt+C/Alt+E/Alt+5/Alt+6 有效，Ctrl+Tab 与 Enter 无效），生效信号：Alt+C 人物降落/位置显示刷新、Alt+E 背包打开、Alt+5/Alt+6 屏蔽飘字提示、Alt+U 飞行驭器面板打开（高性能+静默任务的打开路径）、Ctrl+Tab 切换 Tab、Enter 聊天输入框开关。实测结论：Alt 组合/Enter+WM_CHAR/WM_CHAR 中文字符注入有效，Ctrl+Tab 无效（切 Tab 维持键盘门控），WM_PASTE/WM_UNICHAR 无效（子窗口枚举无标准 Edit 控件）。静默字符 WM_CHAR=投递「测」字符消息，请先手动点开游戏聊天输入框再测。请先把控制窗口移到游戏窗口上层遮挡（或切到其他窗口）再点击。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</div>
-                </div>
+            </div>
+            <div class="diag-sections">
+                <section class="diag-section" data-cat="task" aria-labelledby="diag-sec-task">
+                    <div class="diag-section-head">
+                        <span class="diag-section-title" id="diag-sec-task">任务链路</span>
+                        <span class="diag-section-count" data-count></span>
+                        <span class="diag-section-line" aria-hidden="true"></span>
+                    </div>
+                    <div class="tools-grid">
+                        <div class="group-box diag-card" data-cat="task" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">修罗链路</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo" class="btn" onclick="verifyXiuluoReturn()">验证回程</button>
+                            <span class="verify-result" id="verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-claim" class="btn" onclick="verifyXiuluoClaim()">验证领取</button>
+                            <span class="verify-result" id="claim-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-wuyi" class="btn" onclick="verifyXiuluoWuyi()">验证巫医</button>
+                            <span class="verify-result" id="wuyi-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-tab-wuyi" class="btn" onclick="verifyXiuluoTabWuyi()">验证组号巫医</button>
+                            <span class="verify-result" id="tab-wuyi-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-repair" class="btn" onclick="verifyXiuluoRepair()">验证修理</button>
+                            <span class="verify-result" id="repair-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-tab-repair" class="btn" onclick="verifyXiuluoTabRepair()">验证组号修理</button>
+                            <span class="verify-result" id="tab-repair-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-claim-silent" class="btn" onclick="verifyXiuluoClaimSilent()">静默修罗领取</button>
+                            <span class="verify-result" id="silent-claim-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-wuyi-silent" class="btn" onclick="verifyXiuluoWuyiSilent()">静默修罗巫医</button>
+                            <span class="verify-result" id="silent-wuyi-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-return-silent" class="btn" onclick="verifyXiuluoReturnSilent()">静默修罗回程</button>
+                            <span class="verify-result" id="silent-return-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-xiuluo-task-query" class="btn" onclick="verifyXiuluoTaskQuery()">查询修罗任务（任务栏识别）</button>
+                            <span class="verify-result" id="xiuluo-task-query-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">与实际流程一致、时序无额外延时，且都不改变任务状态：回程=定位回城符不点击；领取=点击领取按钮开对话框、选项仅定位不点击、点屏幕中间关闭；巫医=走位到 NPC、定位后点击打开对话框（医治选项由战斗线程处理）；组号巫医=巫医完整链路后逐个切换队员 Tab 点击其医治对话框并切回队长（需窗口内 ≥2 个已登录 Tab，开关状态不校验）；修理=走位到洛阳城修理 NPC、点击打开对话框（两套弹窗按文案→选项映射，选项由验证流程自行点击，与战斗线程等效）；组号修理=修理完整链路后逐个切换队员 Tab 点击其修理对话框并切回队长（需 ≥2 个已登录 Tab）。静默修罗领取/静默修罗巫医/静默修罗回程=与领取/巫医/回程验证同流程，但全程静默点击（不移动物理鼠标、不激活游戏窗口，游戏窗口可不前台），用于验证静默通道跑通完整链路。查询修罗任务=打开任务栏→展开「常规玩法」分组→选中「修罗任务」→读任务目的并识别（修罗恒单杀，轮次 1）→关闭任务栏，只识别不移动人物、不寻路；「任务提示」段是玩法说明，不参与识别返回。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="task" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">五倍（降魔任务）链路</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-wubei-claim" class="btn" onclick="verifyWubeiClaim()">验证领取任务</button>
+                            <span class="verify-result" id="wubei-claim-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-wubei-return" class="btn" onclick="verifyWubeiReturn()">验证回程</button>
+                            <span class="verify-result" id="wubei-return-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-wubei-wuyi" class="btn" onclick="verifyWubeiWuyi()">验证巫医</button>
+                            <span class="verify-result" id="wubei-wuyi-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-wubei-repair" class="btn" onclick="verifyWubeiRepair()">验证修理</button>
+                            <span class="verify-result" id="wubei-repair-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-wubei-tab-repair" class="btn" onclick="verifyWubeiTabRepair()">验证组号修理</button>
+                            <span class="verify-result" id="wubei-tab-repair-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-wubei-xj" class="btn" onclick="verifyWubeiXj()">测试白龙马模板</button>
+                            <span class="verify-result" id="wubei-xj-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-demon-nav-cancel" class="btn" onclick="demonNavCancel()" disabled>中断寻路</button>
+                            <span class="verify-result" id="demon-nav-common-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="demon-nav-kill-btn" class="btn" onclick="demonNavRun('kill')">五倍识别·三藏逢魔（击杀）→ 寻路</button>
+                            <span class="verify-result" id="demon-nav-kill-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="demon-nav-huangpao-btn" class="btn" onclick="demonNavRun('huangpao')">五倍识别·智斗黄袍（黄袍怪）→ 寻路</button>
+                            <span class="verify-result" id="demon-nav-huangpao-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="demon-nav-xianxing-btn" class="btn" onclick="demonNavRun('xianxing')">五倍识别·宝象迷情（显形镜 A/B）→ 寻路</button>
+                            <span class="verify-result" id="demon-nav-xianxing-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="demon-nav-reclaim-btn" class="btn" onclick="demonNavRun('reclaim')">五倍识别·殿前献艺（暗雷）→ 提示重领</button>
+                            <span class="verify-result" id="demon-nav-reclaim-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">与实际流程一致、时序无额外延时，且不改变任务状态：领取=走位到宝象国领取点 → 点击领取入口（领取任务按钮/降魔侍卫）打开对话框 → 选项「除魔卫国，义不容辞」仅定位不点击 → 点拒绝选项「事态严重，我等退散」关闭对话框；回程=定位回城符不点击（回城符模板待提供，缺失时报模板未提供）；巫医=走位到巫医 NPC、定位后点击打开对话框（医治选项由验证流程自行点击，与任务进程中战斗线程点击行为等效）；修理=走位到洛阳城修理 NPC、点击打开对话框（两套弹窗按文案→选项映射，选项由验证流程自行点击）；组号修理=修理完整链路后逐个切换队员 Tab 点击其修理对话框并切回队长（需 ≥2 个已登录 Tab）；白龙马模板=按任务流程实际点击候选（找全部候选→逐一真实点击→误点对话框自动关闭→开打对话出现即停止并停留，请手动关闭对话框）。**五倍识别·…**四行=五倍任务（降魔任务，同一玩法不同叫法）识别与寻路模拟：打开任务栏→识别当前五倍任务→关闭→按识别出的地图/坐标手动寻路（到达即算完成；显形镜依次 A、B；暗雷只提示需重领；任务类型与按钮不符时只提示、不移动人物），寻路共用「中断寻路」。本窗口任务运行中不可验证；多开时其他窗口运行不影响本窗口诊断。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="task" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">种族比武链路</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-zhongzu-claim" class="btn" onclick="verifyZhongzuClaim()">测试领取任务</button>
+                            <span class="verify-result" id="zhongzu-claim-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">与实际流程一致、时序无额外延时，且不改变任务状态：走位到长安领取点（286,159）→ 点击领取 NPC 打开对话框 → 绿色领取选项仅定位不点击（点击即领取）→ 点屏幕中间关闭对话框。不检查队伍、不领取任务（单人也可验证）。成功后对话框停留，请手动关闭。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="task" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">五环链路</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-wuhuan-cloth" class="btn" onclick="verifyWuhuanCloth()">测试进入布店</button>
+                            <span class="verify-result" id="wuhuan-cloth-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-wuhuan-claim" class="btn" onclick="verifyWuhuanClaim()">测试领取五环</button>
+                            <span class="verify-result" id="wuhuan-claim-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">与实际流程一致、时序无额外延时，且都不改变任务状态：进入布店=走位到布店门口 → 降落检查 → 点入口 → 点老板 → 点「我想买点东西」打开商店对话框即成功，不购买装备；领取五环=走位到云游大师 → 点领取任务按钮 → 对话面板出现即成功，不点任何选项、不真正领取（领取对话框/活力值不足/今日两次已满任一对话框出现均算面板出现）。成功后对话框停留，请手动关闭。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="task" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">客栈链路</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-kezhan-awang" class="btn" onclick="verifyKezhanAwang()">找阿旺</button>
+                            <span class="verify-result" id="kezhan-awang-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">与实际流程一致、时序无额外延时：找阿旺=走位到大理寺墙外 → 定位阿旺（模板/OCR 名字兜底，未找到按 Alt+C 降落重试）→ 点击左侧走近 → 等寻路结束重新定位 → 点击交互点；大理寺墙外未找到时兜底走洛阳城阿旺出现点重找一轮。点击阿旺会真实推进任务对话（与任务流程同行为），对话框停留请手动关闭。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="task" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">名望链路</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-mingwang-claim" class="btn" onclick="verifyMingwangClaim()">测试名望领取</button>
+                            <span class="verify-result" id="mingwang-claim-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-mingwang-claim-task" class="btn" onclick="verifyMingwangClaimTask()">测试领取名望任务</button>
+                            <span class="verify-result" id="mingwang-claim-task-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-mingwang-mozu" class="btn" onclick="verifyMingwangClaimRace('魔族')">魔族领取（小地图快捷）</button>
+                            <span class="verify-result" id="mingwang-mozu-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-mingwang-xianzu" class="btn" onclick="verifyMingwangClaimRace('仙族')">仙族领取（小地图快捷）</button>
+                            <span class="verify-result" id="mingwang-xianzu-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-mingwang-guizu" class="btn" onclick="verifyMingwangClaimRace('鬼族')">鬼族领取（小地图快捷）</button>
+                            <span class="verify-result" id="mingwang-guizu-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">魔族领取（小地图快捷）/仙族领取（小地图快捷）/鬼族领取（小地图快捷）=仅走小地图快捷领取方式（不做种族判定、不走旧坐标寻路 + NPC 模板路线）：打开该种族地图小地图（已在该地图直接开）→ 勾选底部「任务」筛选 → 点击固定位置黄色任务 NPC 名（魔族 逆天魔 / 仙族 武尊神 / 鬼族 谛听，只点一次）→ 等待游戏自动寻路并在到达后自动打开对话框（鬼族谛听无对话框，到达即直接弹出领取面板）→ 点绿色选项「开启山河名望志」→ 打开山河名望面板后停止（不领取面板任务）。第一阶段链路（与任务流程一致、时序无额外延时）：点击 (1230,95) 开人物属性面板 → 识别种族（标题牌右侧 120px 条带，日志打印 OCR 文案与条带）→ 关面板 → 魔族前往大唐边境领取点（世界地图/小地图 985,384）→ 点击逆天魔 → 对话框选「开启山河名望志」→ 点击山河名望入口打开任务领取面板后停止（不在面板内领取任务）。测试领取名望任务=面板已打开则直接扫描任务栏（锚点下方 6 卡：3 列×2 行，190×154），按 高级>中级>初级 + 卡片顺序选第一个已实现任务（蛟魔复仇/沙海迷踪/蛟魔探秘/五庄封印/沙都修罗）并点击其接取按钮（真实领取；面板未打开时先走完整第一阶段链路），日志打印 6 卡级别/标题与匹配分数；领取后对话框模板门控命中即点屏幕中间关闭，残留山河名望面板右键标题牌关闭，任务追踪出现「山河名望」→ 复用 follow_task 跟踪至任务完成（任务对话按 DIALOG_OPTION_MAP 处理，如「黑水河深，不如蛟魔之心。」→「逆天魔大将派我前来」；沙海迷踪=「少侠准备好清理地图了吗？」→「我已经准备好了」后识别「开始」按钮 mingwang_chenjiuditu_kaishi 点击进入战斗，战斗结束即完成；净化水晶丛林=「糟糕，水晶丛林竟真被混沌缠上了，得赶快净化这些混沌！」→「马上净化水晶丛林上的混沌。」后识别「开始」按钮 mingwang_qingxishuijing_kaishi 点击进入战斗，战斗结束即完成；蛟魔探秘=「老头子我最喜欢的，就是在这里钓鱼了~」→「请将鱼竿借我一用！」后识别窗口标题 mingwang_diaochushuizhongguaiwu，复用 pochufengyin 点击冲刺连点闭环（mash：连点冲刺+维持泵点击率伺服（位置与持续点击率正相关，停手约 1 秒即回退），不按倒计时停手）；沙都修罗=追踪文案含「根据三张蟠桃园残像所示位置」时进入蟠桃园（世界地图点「蟠桃园」标签 shijie_pantaoyuan），按四个搜索点 (739,588)→(126,32) / (623,476)→(66,87) / (541,428)→(27,112) / (552,310)→(33,171) 依次寻路，先查 NPC 模板 mingwang_shaduxiuluo（阈值 0.79，命中直接点模板中心），未命中再 OCR 找「沙都修罗」（排除任务追踪同名文案），找到点击其上方 40px，四点均未找到限频重试）。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                    </div>
+                </section>
+                <section class="diag-section" data-cat="team" aria-labelledby="diag-sec-team">
+                    <div class="diag-section-head">
+                        <span class="diag-section-title" id="diag-sec-team">队伍</span>
+                        <span class="diag-section-count" data-count></span>
+                        <span class="diag-section-line" aria-hidden="true"></span>
+                    </div>
+                    <div class="tools-grid">
+                        <div class="group-box diag-card" data-cat="team" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">队伍</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-team-check" class="btn" onclick="verifyTeamCheck()">检查队伍信息</button>
+                            <span class="verify-result" id="team-check-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-team-create" class="btn" onclick="verifyTeamCreate()">创建队伍</button>
+                            <span class="verify-result" id="team-create-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-rejoin" class="btn" onclick="verifyRejoin()">测试归队</button>
+                            <span class="verify-result" id="rejoin-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-team-away" class="btn" onclick="verifyTeamAway()">检查队伍暂离</button>
+                            <span class="verify-result" id="team-away-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-team-kick-away" class="btn" onclick="verifyTeamKickAway()">请离暂离成员</button>
+                            <span class="verify-result" id="team-kick-away-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-group-rejoin" class="btn" onclick="verifyGroupRejoin()">组号自动归队</button>
+                            <span class="verify-result" id="group-rejoin-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">检查队伍信息=走真实队伍检查链路（与任务检查同一套逻辑）：打开队伍面板 → 队长判定（双模板比分数+复核）→ 5 固定区域成员扫描（空位模板截断、种族/等级逐区识别）→ 关闭面板，全程真实点击（组队按钮/面板/关闭按钮）。创建队伍=真实执行创建链路：组队菜单 → 队伍信息判定（已组队直接返回不操作）→ 点击「创建队伍」→ 校验队伍面板打开并关闭，未组队时会真实创建队伍（与任务「自动创建队伍」开关同一套链路，仅手动测试/确认识别用）。测试归队=读取当前位置判定是否在轮回司（打日志）→ 在轮回司则自动归队：开面板 → 身份判定 → 点「回归队伍」按钮传送回队长（按约定假设战斗已结束，不判战斗）。检查队伍暂离=开面板逐成员区域找「召回」标记（出现即该队员暂离），不改变队伍状态。请离暂离成员=真实执行请离链路：找召回标记 → 点选该成员卡 → 「请离队伍」按钮 → 请离并校验，会真实踢出队员（一次一名，仅手动测试/确认识别用）。组号自动归队=先检查暂离 → 暂离成员昵称与队员 Tab 标题角色名模糊匹配 → 匹配到则逐个切过去点「回归队伍」归队（需窗口内 ≥2 个已登录 Tab，开关状态不校验）。测试场景由用户手动操作，全程真实点击与真实切 Tab。任务运行中不可使用。</p>
+                                </div>
+                            </details>
+                        </div>
+                    </div>
+                </section>
+                <section class="diag-section" data-cat="map" aria-labelledby="diag-sec-map">
+                    <div class="diag-section-head">
+                        <span class="diag-section-title" id="diag-sec-map">地图导航</span>
+                        <span class="diag-section-count" data-count></span>
+                        <span class="diag-section-line" aria-hidden="true"></span>
+                    </div>
+                    <div class="tools-grid">
+                        <div class="group-box diag-card" data-cat="map" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">地图导航</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <span class="group-label">地图</span>
+                            <select id="map-nav-map" class="skill-select"></select>
+                            </div>
+                            <div class="verify-row">
+                            <span class="group-label">坐标</span>
+                            <input id="map-nav-x" class="shout-input" type="number" min="0" max="9999" placeholder="X" style="width:72px;flex:none;">
+                            <input id="map-nav-y" class="shout-input" type="number" min="0" max="9999" placeholder="Y" style="width:72px;flex:none;">
+                            <button id="btn-map-nav-run" class="btn" onclick="mapNavRun()">执行导航</button>
+                            <button id="btn-map-nav-cancel" class="btn" onclick="mapNavCancel()" disabled>中断寻路</button>
+                            <span class="verify-result" id="map-nav-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">打开世界地图 → 城市标签（层级图再点层块；大雁塔走「寻路」面板搜索目的地→点黄色链接）→ 在地图上悬停读坐标标定像素换算 → 悬停校验后点击地图点寻路 → 等待 HUD 地名 + 坐标 ±10 到达（2026-11-20 实机验证机制，普通图/龙窟/凤巢/大雁塔均免采样）。会真实移动人物，本窗口任务运行中不可用（多开时其他窗口运行不影响）。执行中可点「中断寻路」（1-3 秒内停止自动操作并关闭地图；人物自身的自动寻路不会因此停止）。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="map" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">任务点位导航（坐标化测试）</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-site-nav-cancel" class="btn" onclick="siteNavCancel()" disabled>中断寻路</button>
+                            <span class="verify-result" id="site-nav-common-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-prewalk-btn" class="btn" onclick="siteNavRun('prewalk')">预走路点 · 灵兽村 (14,13)</button>
+                            <span class="verify-result" id="site-nav-prewalk-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-xiuluo_claim-btn" class="btn" onclick="siteNavRun('xiuluo_claim')">修罗领取 · 灵兽村 (120,88)</button>
+                            <span class="verify-result" id="site-nav-xiuluo_claim-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-xiuluo_wuyi-btn" class="btn" onclick="siteNavRun('xiuluo_wuyi')">修罗巫医 · 灵兽村 (111,72)</button>
+                            <span class="verify-result" id="site-nav-xiuluo_wuyi-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-wubei_claim-btn" class="btn" onclick="siteNavRun('wubei_claim')">五倍领取 · 宝象国 (91,84)</button>
+                            <span class="verify-result" id="site-nav-wubei_claim-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-wubei_wuyi-btn" class="btn" onclick="siteNavRun('wubei_wuyi')">五倍巫医 · 宝象国 (93,122)</button>
+                            <span class="verify-result" id="site-nav-wubei_wuyi-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-repair-btn" class="btn" onclick="siteNavRun('repair')">修理 · 洛阳城 (321,110)</button>
+                            <span class="verify-result" id="site-nav-repair-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-wuhuan_cloth-btn" class="btn" onclick="siteNavRun('wuhuan_cloth')">五环布店 · 长安城 (130,128)</button>
+                            <span class="verify-result" id="site-nav-wuhuan_cloth-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-wuhuan_yunyou-btn" class="btn" onclick="siteNavRun('wuhuan_yunyou')">五环云游大师 · 长安城 (95,175)</button>
+                            <span class="verify-result" id="site-nav-wuhuan_yunyou-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-shadu_1-btn" class="btn" onclick="siteNavRun('shadu_1')">沙都路点1 · 蟠桃园 (126,32)</button>
+                            <span class="verify-result" id="site-nav-shadu_1-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-shadu_2-btn" class="btn" onclick="siteNavRun('shadu_2')">沙都路点2 · 蟠桃园 (66,87)</button>
+                            <span class="verify-result" id="site-nav-shadu_2-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-shadu_3-btn" class="btn" onclick="siteNavRun('shadu_3')">沙都路点3 · 蟠桃园 (27,112)</button>
+                            <span class="verify-result" id="site-nav-shadu_3-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-shadu_4-btn" class="btn" onclick="siteNavRun('shadu_4')">沙都路点4 · 蟠桃园 (33,171)</button>
+                            <span class="verify-result" id="site-nav-shadu_4-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-shadu_5-btn" class="btn" onclick="siteNavRun('shadu_5')">沙都路点5 · 蟠桃园 (111,130)</button>
+                            <span class="verify-result" id="site-nav-shadu_5-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-shadu_6-btn" class="btn" onclick="siteNavRun('shadu_6')">沙都路点6 · 蟠桃园 (138,111)</button>
+                            <span class="verify-result" id="site-nav-shadu_6-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-kezhan_dali-btn" class="btn" onclick="siteNavRun('kezhan_dali')">客栈大理寺 · 洛阳城 (223,195)</button>
+                            <span class="verify-result" id="site-nav-kezhan_dali-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-kezhan_awang-btn" class="btn" onclick="siteNavRun('kezhan_awang')">客栈阿旺兜底 · 洛阳城 (180,208)</button>
+                            <span class="verify-result" id="site-nav-kezhan_awang-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-kezhan_biwu-btn" class="btn" onclick="siteNavRun('kezhan_biwu')">客栈比武场 · 洛阳城 (244,12)</button>
+                            <span class="verify-result" id="site-nav-kezhan_biwu-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-kezhan_inn-btn" class="btn" onclick="siteNavRun('kezhan_inn')">客栈入口(快送POI) · 洛阳城 (381,26)</button>
+                            <span class="verify-result" id="site-nav-kezhan_inn-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-zhongzu_claim-btn" class="btn" onclick="siteNavRun('zhongzu_claim')">种族领取 · 长安城 (285,160)</button>
+                            <span class="verify-result" id="site-nav-zhongzu_claim-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-xuanshu_task-btn" class="btn" onclick="siteNavRun('xuanshu_task')">玄枢任务点 · 洛阳城 (93,125)</button>
+                            <span class="verify-result" id="site-nav-xuanshu_task-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="site-nav-xuanshu_jiantianpan-btn" class="btn" onclick="siteNavRun('xuanshu_jiantianpan')">玄枢监天盘 · 火云戈壁 (180,86)</button>
+                            <span class="verify-result" id="site-nav-xuanshu_jiantianpan-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">逐个验证任务点位改用地图坐标导航（与「地图导航」同一机制，共用中断按钮）：真实点击/移动人物，本窗口任务运行中不可用（多开时其他窗口运行不影响）。领取/快送 POI 点位用现固定像素的标定反算坐标（点击像素与现流程一致）；其余为任务常量里的目标坐标。黄字/POI 点位（修罗/五倍领取、客栈入口）请对照：人物是否走到位、是否触发自动任务对话框/快送对话框；纯地形点位（巫医/修理/五环/沙都/玄枢）到达即可。落点或行为不符合请反馈对应点位名。从灵兽村测「修理」会顺带验证预走路坐标化。「客栈入口」按钮走真实客栈链路：点击命中玩家路标/飞行旗时自动点「快送我去」，并按客栈内 24,7 附近确认到达。</p>
+                                </div>
+                            </details>
+                        </div>
+                    </div>
+                </section>
+                <section class="diag-section" data-cat="inspect" aria-labelledby="diag-sec-inspect">
+                    <div class="diag-section-head">
+                        <span class="diag-section-title" id="diag-sec-inspect">识别与物品</span>
+                        <span class="diag-section-count" data-count></span>
+                        <span class="diag-section-line" aria-hidden="true"></span>
+                    </div>
+                    <div class="tools-grid">
+                        <div class="group-box diag-card" data-cat="inspect" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">300环物品（背包扫描）</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-bag-lianyaoshi13" class="btn" onclick="verifyBagItem('lianyaoshi13')">属性13的炼妖石</button>
+                            <span class="verify-result" id="bag-item-lianyaoshi13-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-bag-lianyaoshi9_12" class="btn" onclick="verifyBagItem('lianyaoshi9_12')">9-12属性的炼妖石</button>
+                            <span class="verify-result" id="bag-item-lianyaoshi9_12-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-bag-yimengfu13" class="btn" onclick="verifyBagItem('yimengfu13')">属性13的忆梦符</button>
+                            <span class="verify-result" id="bag-item-yimengfu13-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-bag-baobao1_2" class="btn" onclick="verifyBagItem('baobao1_2')">1级或2级宝宝装备</button>
+                            <span class="verify-result" id="bag-item-baobao1_2-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-bag-bianshenka" class="btn" onclick="verifyBagItem('bianshenka')">超级变身卡</button>
+                            <span class="verify-result" id="bag-item-bianshenka-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-bag-zhenshoudan" class="btn" onclick="verifyBagItem('zhenshoudan')">珍兽丹</button>
+                            <span class="verify-result" id="bag-item-zhenshoudan-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">自动打开背包逐储物格扫描（按角色实际 4/5 格）：物品目录图标批量定位候选格 → 悬停读提示框复核，只识别、不打造、不给与，结束自动关背包。属性13/9-12 炼妖石取类别全部已登记候选（普通款读抗性行，聚灵台打造款读名称「属性N的」前缀）；属性13的忆梦符取全部同名条目；宝宝装备读「等级：N级」行复核 1-2 级；超级变身卡没有固定物品名/图标，全格悬停匹配「稀有…变身卡/属性卡」（空格与名称明确不是同类卡的已登记物品跳过悬停）；珍兽丹按图标+悬停名复核（数量角标模板阈值 0.69）。结果与逐项读取明细写入行尾与日志。超级变身卡没有图标模板，需逐格悬停，耗时较长（数十秒）。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="inspect" data-risk="read" data-run="ok">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">模板与坐标</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-read">只读</span>
+                                    <span class="diag-badge run-ok">运行中可用</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-jiguan" class="btn" onclick="verifyJiguan()">测试机关模板</button>
+                            <span class="verify-result" id="jiguan-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-edge-target" class="btn" onclick="verifyEdgeTarget()">边缘目标查找</button>
+                            <input id="edge-target-x" class="shout-input" type="number" min="0" max="9999" placeholder="目标X（可选）" style="width:104px;flex:none;">
+                            <input id="edge-target-y" class="shout-input" type="number" min="0" max="9999" placeholder="目标Y（可选）" style="width:104px;flex:none;">
+                            <span class="verify-result" id="edge-target-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-position" class="btn" onclick="verifyPosition()">获取当前坐标</button>
+                            <span class="verify-result" id="position-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-dialog-detect" class="btn" onclick="verifyDialogDetect()">测试对话框识别</button>
+                            <span class="verify-result" id="dialog-detect-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-apply-panel" class="btn" onclick="verifyApplyPanel()">测试申请加入</button>
+                            <span class="verify-result" id="apply-panel-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">机关模板：对当前游戏画面逐一测试黄/蓝/红三个机关模板，打印全帧最佳匹配度与位置日志（只读不点击），请将游戏画面停在封印机关场景再测试。边缘目标查找：单帧先查任务小牌模板（五倍白龙马任务按钮/修罗任务标记），都没有再 OCR 世界区名字并**汇总一行**打印识别到的名字（不逐行刷屏；另有修罗「xx修罗」后缀候选）；填了目标 X/Y（任务栏/领取对话框的坐标）时还会打印特殊地图坐标反查屏幕点（与任务兜底同一模型，名字被叠绘挡住时的落点，只打印不点击）——站在手动寻路到达的边缘目标旁点一次即可对照（只读不点击）。坐标：读取游戏左上角当前地图名与坐标并打印日志（只读）。对话框识别：单帧模板匹配判定对话框是否在场并计时、同时计时对话区 OCR——请分别在有对话框（如巫医/任务对话）和无对话框场景各点一次，对照日志中模板分数与两段耗时（方案验证：模板未命中即跳过对话 OCR）。申请加入：单帧匹配申请加入面板并识别申请人行（名字+等级+点击点坐标，只读）——请打开申请加入面板（有人申请时点组队按钮出现）再点，对照日志中识别出的申请人是否与面板一致。五项任务运行中也可使用。</p>
+                                </div>
+                            </details>
+                        </div>
+                    </div>
+                </section>
+                <section class="diag-section" data-cat="channel" aria-labelledby="diag-sec-channel">
+                    <div class="diag-section-head">
+                        <span class="diag-section-title" id="diag-sec-channel">操作与通道</span>
+                        <span class="diag-section-count" data-count></span>
+                        <span class="diag-section-line" aria-hidden="true"></span>
+                    </div>
+                    <div class="tools-grid">
+                        <div class="group-box diag-card" data-cat="channel" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">飞行驭器</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-zuoqi-open" class="btn" onclick="verifyZuoqiOpen()">打开飞行驭器面板</button>
+                            <span class="verify-result" id="zuoqi-open-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-zuoqi-close" class="btn" onclick="verifyZuoqiClose()">关闭飞行驭器面板</button>
+                            <span class="verify-result" id="zuoqi-close-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-zuoqi-fly" class="btn" onclick="verifyZuoqiFly()">测试飞行</button>
+                            <span class="verify-result" id="zuoqi-fly-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-zuoqi-land" class="btn" onclick="verifyZuoqiLand()">测试降落</button>
+                            <span class="verify-result" id="zuoqi-land-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">打开=真实执行打开链路（仅非战斗可用，战斗中拒绝）：识别座骑按钮 zuoqi → 点击弹出菜单 → 点击「飞行驭器」菜单项 → 校验飞行驭器面板出现（面板已打开时复用不重复点击）。关闭=面板校验 → 点面板关闭按钮 → 校验面板消失；关闭按钮与队伍面板关闭按钮同款（实测互匹配 0.984），关闭前必须先校验飞行驭器面板打开，防止点到其他面板的同款按钮。测试飞行=面板打开/复用 → 面板内「飞行/降落」双模板比分数判飞行状态 → 未飞行点「飞行」按钮起飞 → 校验降落按钮出现（已在飞行中直接返回成功）；测试降落=镜像流程，飞行中点「降落」→ 校验飞行按钮出现。起飞/降落后面板保持打开，可连续测试。主进程无高性能开关，恒走识别路径（任务侧高性能模式用 Alt+U 直接打开，等效识别路径两步）。测试场景由用户手动操作，全程真实点击。任务运行中不可使用。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="channel" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">清屏</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-clear-screen" class="btn" onclick="verifyClearScreen()">验证清屏</button>
+                            <span class="verify-result" id="clear-screen-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">执行真实清屏流程：激活游戏窗口 → 按 Alt+6 屏蔽非队伍玩家 → 按 Alt+5 屏蔽摊位（真实按键，可能短暂取消再开启），结束时两个屏蔽均处于开启态，与任务启动清屏结果一致。游戏窗口未在前台时跳过并提示。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="channel" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">喊话</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-shout" class="btn" onclick="verifyShout('wubei')">测试五倍喊话</button>
+                            <span class="verify-result" id="shout-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-shout-xl" class="btn" onclick="verifyShout('xiuluo')">测试修罗喊话</button>
+                            <span class="verify-result" id="shout-xl-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-shout-zz" class="btn" onclick="verifyShout('zhongzu')">测试种族比武喊话</button>
+                            <span class="verify-result" id="shout-zz-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">向游戏聊天发送一次喊话验证 Enter→输入→Enter 链路：分别发送对应任务设置里保存的喊话内容（修罗的「{种族}」按必须种族实时替换）。发送后请查看游戏公屏是否出现消息。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="channel" data-risk="read" data-run="ok">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">截屏通道</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-read">只读</span>
+                                    <span class="diag-badge run-ok">运行中可用</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-capture-diag" class="btn" onclick="verifyCaptureDiag()">开始诊断</button>
+                            <span class="verify-result" id="capture-diag-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-child-windows" class="btn" onclick="verifyChildWindows()">子窗口枚举</button>
+                            <span class="verify-result" id="child-windows-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">对比 PrintWindow(3)/PrintWindow(0)/窗口 BitBlt/全屏 BitBlt 四条截屏通道并记录环境事实（显卡/DWM/进程提权/兼容模式），逐行写入本地日志文件与面板日志抽屉，用于定位黑屏/识别全失效问题。只读不点击（任务未运行时额外尝试置前游戏窗口复测），约 10 秒。本窗口任务运行中也可诊断（跳过置前复测；多开时其他窗口运行不影响）。</p>
+                                    <p class="group-hint">枚举游戏主窗口下所有可见子窗口（hwnd/类名/矩形，只读）逐行写入日志——定位聊天输入框等子控件用，为静默文本输入通道排查提供依据。任务运行中也可使用。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="channel" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">静默点击</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-click" class="btn" onclick="verifySilentClick()">左键一次</button>
+                            <span class="verify-result" id="silent-click-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-click-right" class="btn" onclick="verifySilentClickRight()">右键一次</button>
+                            <span class="verify-result" id="silent-click-right-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-mp" class="btn" onclick="verifySilentMp()">静默回蓝</button>
+                            <span class="verify-result" id="silent-mp-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-hp" class="btn" onclick="verifySilentHp()">静默回血</button>
+                            <span class="verify-result" id="silent-hp-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-altc" class="btn" onclick="verifySilentKey('altc')">静默按键 Alt+C</button>
+                            <span class="verify-result" id="silent-key-altc-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-altu" class="btn" onclick="verifySilentKey('altu')">静默按键 Alt+U</button>
+                            <span class="verify-result" id="silent-key-altu-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-alte" class="btn" onclick="verifySilentKey('alte')">静默按键 Alt+E</button>
+                            <span class="verify-result" id="silent-key-alte-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-alt5" class="btn" onclick="verifySilentKey('alt5')">静默按键 Alt+5</button>
+                            <span class="verify-result" id="silent-key-alt5-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-alt6" class="btn" onclick="verifySilentKey('alt6')">静默按键 Alt+6</button>
+                            <span class="verify-result" id="silent-key-alt6-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-ctrltab" class="btn" onclick="verifySilentKey('ctrltab')">静默按键 Ctrl+Tab</button>
+                            <span class="verify-result" id="silent-key-ctrltab-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-enter" class="btn" onclick="verifySilentKey('enter')">静默按键 Enter</button>
+                            <span class="verify-result" id="silent-key-enter-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-ctrltabmain" class="btn" onclick="verifySilentKey('ctrltabmain')">静默按键 Ctrl+Tab→主窗口</button>
+                            <span class="verify-result" id="silent-key-ctrltabmain-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-key-enterchar" class="btn" onclick="verifySilentKey('enterchar')">静默按键 Enter+WM_CHAR</button>
+                            <span class="verify-result" id="silent-key-enterchar-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-paste" class="btn" onclick="verifySilentPaste()">静默粘贴 WM_PASTE</button>
+                            <span class="verify-result" id="silent-paste-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-unichar" class="btn" onclick="verifySilentUnichar()">静默字符 WM_UNICHAR</button>
+                            <span class="verify-result" id="silent-unichar-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-silent-char" class="btn" onclick="verifySilentChar()">静默字符 WM_CHAR</button>
+                            <span class="verify-result" id="silent-char-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">不移动物理鼠标、不激活游戏窗口，直接向游戏窗口投递一次消息点击（游戏画面中心），用于验证「游戏窗口不在前台」时能否后台点击——左键已实测有效，可行性确认后部分原走鼠标的点击可切换为静默点击。右键投递 WM_RBUTTONDOWN/UP（游戏世界右键会弹操作菜单，可直接观察）。点击后自动对比前后画面差异给出疑似生效/未生效，请同时观察游戏画面（左键看人物是否走向画面中心，右键看是否弹出操作菜单）做最终确认。静默回蓝=右键投递窗口坐标 (1316,105) 一次；静默回血=右键投递窗口坐标 (1316,87) 一次；均只投递不做判定，结果请自行观察血蓝条变化。静默按键=投递组合键消息一次（Alt 组合走 WM_SYSKEYDOWN/UP、Ctrl 组合走 WM_KEYDOWN/UP，实测：Alt+C/Alt+E/Alt+5/Alt+6 有效，Ctrl+Tab 与 Enter 无效），生效信号：Alt+C 人物降落/位置显示刷新、Alt+E 背包打开、Alt+5/Alt+6 屏蔽飘字提示、Alt+U 飞行驭器面板打开（高性能+静默任务的打开路径）、Ctrl+Tab 切换 Tab、Enter 聊天输入框开关。实测结论：Alt 组合/Enter+WM_CHAR/WM_CHAR 中文字符注入有效，Ctrl+Tab 无效（切 Tab 维持键盘门控），WM_PASTE/WM_UNICHAR 无效（子窗口枚举无标准 Edit 控件）。静默字符 WM_CHAR=投递「测」字符消息，请先手动点开游戏聊天输入框再测。请先把控制窗口移到游戏窗口上层遮挡（或切到其他窗口）再点击。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
+                    </div>
+                </section>
+            </div>
+            <div class="diag-empty" id="diag-empty" hidden>
+                <div class="diag-empty-title">没有匹配的诊断工具</div>
+                <div class="diag-empty-hint">试试其他关键词，或清除筛选条件查看全部工具。</div>
+                <button type="button" id="diag-empty-reset" class="btn btn-sm">清除筛选</button>
             </div>
         </div>
     </div>
 </div>
 
 <script>
+    // 首帧恢复侧边栏折叠状态：Python prepare() 按已保存配置向 URL 追加
+    // #sidebar-collapsed，页面脚本一开始就套上折叠类，不等 onPythonReady/get_init_data
+    // 期间的桥接往返，避免启动时先展开再折叠的闪动。
+    if (location.hash === '#sidebar-collapsed') {
+        document.body.classList.add('sidebar-collapsed');
+        const _initSidebar = document.querySelector('.sidebar');
+        if (_initSidebar) _initSidebar.classList.add('collapsed');
+        const _initToggle = document.getElementById('sidebar-toggle');
+        if (_initToggle) {
+            _initToggle.title = '展开侧边栏';
+            _initToggle.setAttribute('aria-label', '展开侧边栏');
+            _initToggle.setAttribute('aria-expanded', 'false');
+        }
+    }
+
     /* ================= 全局状态 ================= */
     let running = false;
     let switching = false;  // 启停请求在途标记（防连点）
@@ -3101,27 +3777,16 @@
     const clearScreen = document.getElementById('clear-screen');
     const silentMode = document.getElementById('silent-mode');
     const kickedDetect = document.getElementById('kicked-detect');
-    // 自动收尾（运行页入口 + 状态条 + 设置弹窗：退出游戏 / 关机，一次性）
+    // 自动收尾（运行页胶囊入口 + 一屏弹窗：生效状态条 + 只读配置回显 + 底部启用/取消）
     const autoFinishOpenBtn = document.getElementById('auto-finish-open');
     const autoFinishOpenText = document.getElementById('auto-finish-open-text');
-    const autoFinishStrip = document.getElementById('auto-finish-strip');
-    const autoFinishStripDot = document.getElementById('auto-finish-strip-dot');
-    const autoFinishStripText = document.getElementById('auto-finish-strip-text');
-    const autoFinishStripCount = document.getElementById('auto-finish-strip-count');
-    const autoFinishStripNum = document.getElementById('auto-finish-strip-num');
-    const autoFinishStripBar = document.getElementById('auto-finish-strip-bar');
-    const autoFinishStripBarFill = document.getElementById('auto-finish-strip-bar-fill');
-    const autoFinishStripCancel = document.getElementById('auto-finish-strip-cancel');
-    const autoFinishStripDismiss = document.getElementById('auto-finish-strip-dismiss');
     const autoFinishModal = document.getElementById('auto-finish-modal');
     const autoFinishDialog = document.getElementById('auto-finish-dialog');
     const autoFinishEditEl = document.getElementById('auto-finish-edit');
-    const autoFinishLiveEl = document.getElementById('auto-finish-live');
-    const autoFinishEditFoot = document.getElementById('auto-finish-edit-foot');
-    const autoFinishLiveFoot = document.getElementById('auto-finish-live-foot');
-    const autoFinishLiveDot = document.getElementById('auto-finish-live-dot');
-    const autoFinishLiveTitle = document.getElementById('auto-finish-live-title');
-    const autoFinishLiveSub = document.getElementById('auto-finish-live-sub');
+    const autoFinishStatusEl = document.getElementById('auto-finish-status');
+    const autoFinishStatusDot = document.getElementById('auto-finish-status-dot');
+    const autoFinishStatusTitle = document.getElementById('auto-finish-status-title');
+    const autoFinishStatusSub = document.getElementById('auto-finish-status-sub');
     const autoFinishCountEl = document.getElementById('auto-finish-count');
     const autoFinishCountNum = document.getElementById('auto-finish-count-num');
     const autoFinishBarEl = document.getElementById('auto-finish-bar');
@@ -3141,12 +3806,17 @@
     let autoFinishDraft = { action: 'shutdown', trigger: 'complete', time: '23:00' };
     let autoFinishDraftReady = false;
     let autoFinishServerError = '';
+    let autoFinishNotice = '';
     let autoFinishBusy = false;
     let autoFinishCountdownEnd = null;
     let autoFinishModalOpen = false;
     let autoFinishReturnFocus = null;
-    let autoFinishDismissedNote = '';
-    let autoFinishPrevNote = '';
+    // 多开管理弹窗（顶栏多开状态 / Tab 条「管理」按钮打开）
+    const manageModal = document.getElementById('manage-modal');
+    const manageDialog = document.getElementById('manage-dialog');
+    const manageCloseBtn = document.getElementById('manage-close');
+    let manageModalOpen = false;
+    let manageReturnFocus = null;
     const autoFamen = document.getElementById('auto-famen');
     const autoFamenRow = document.getElementById('auto-famen-row');
     const xiuluoWuyiIntervalEl = document.getElementById('xiuluo-wuyi-interval');
@@ -3349,6 +4019,9 @@
     const schemeImportConfirmText = document.getElementById('scheme-import-confirm-text');
     const licText = document.getElementById('lic-text');
     const appVersionEl = document.getElementById('app-version');
+    const appSidebar = document.querySelector('.sidebar');
+    const sidebarToggle = document.getElementById('sidebar-toggle');
+    const windowPinBtn = document.getElementById('window-pin');
     const aboutVersionEl = document.getElementById('about-version');
     // 软件更新（系统页「关于」）
     const updateStatusEl = document.getElementById('update-status');
@@ -3458,6 +4131,14 @@
 
     /* ================= 页面导航（侧边栏） ================= */
     document.querySelectorAll('.nav-item').forEach(item => {
+        // 折叠后只留图标：data-tip 供折叠态自绘 tooltip（::after 即显），
+        // aria-label 供读屏；不用原生 title 避免与自绘提示重复出现。
+        const labelEl = item.querySelector('span');
+        const label = labelEl ? labelEl.textContent.replace(/\s+/g, '') : '';
+        if (label) {
+            item.dataset.tip = label;
+            if (!item.getAttribute('aria-label')) item.setAttribute('aria-label', label);
+        }
         item.addEventListener('click', () => switchPage(item.dataset.page));
     });
     function switchPage(name) {
@@ -3467,8 +4148,7 @@
             showLicenseToast('请先激活授权');
             return;
         }
-        // 多开管理是多开 Tab 条下的二级页：侧边栏仍高亮「运行」
-        const navName = name === 'manage' ? 'dash' : name;
+        const navName = name;
         document.querySelectorAll('.nav-item').forEach(n =>
             n.classList.toggle('active', n.dataset.page === navName));
         document.querySelectorAll('.page').forEach(p =>
@@ -3488,7 +4168,6 @@
             applyLogHeight(logHeightCurrent(), false);
             applyLogLayout();
         }
-        if (name === 'manage') pollFleetTick();
         if (name === 'stats') refreshStats();
         if (name === 'message') refreshMessagePage();
         if (name === 'group') groupLoadLastScan();
@@ -3625,7 +4304,7 @@
         if (row.other_instance) return '另一实例运行中';
         if (row.running) return '运行中';
         if (row.role_running) return '同角色已在运行';
-        if (fleetState && fleetState.starting) return '全部启动进行中';
+        if (fleetState && fleetState.starting) return '启动进行中';
         return '';
     }
 
@@ -4047,8 +4726,8 @@
         pollFleetTick(true);  // 勾选/反选后 Tab 条即时联动（增/减 Tab）
     }
 
-    /* 多开管理行点击 = 切换该窗口的绑定勾选（页面只负责绑定，不切选中窗口；
-       选中窗口请点顶部 Tab）。 */
+    /* 多开管理行点击 = 切换该窗口的绑定勾选（弹窗只负责绑定，不切选中窗口；
+       选中窗口请点顶栏窗口 Tab）。 */
     function toggleFleetRow(el) {
         const cb = el.querySelector('.fleet-check');
         if (!cb || cb.disabled) return;
@@ -4056,12 +4735,69 @@
         toggleFleetEnabled(cb);
     }
 
+    /* ================= 多开管理弹窗 ================= */
+    function openManageModal() {
+        if (licenseLocked) {
+            setGateMsg('请先激活授权', 'error');
+            if (gateKeyInput) gateKeyInput.focus();
+            showLicenseToast('请先激活授权');
+            return;
+        }
+        if (!manageModal) return;
+        manageReturnFocus = document.activeElement;
+        manageModalOpen = true;
+        manageModal.hidden = false;
+        if (fleetState) renderFleet(fleetState);
+        pollFleetTick(true);
+        setTimeout(function () {
+            try { (manageCloseBtn || manageDialog || manageModal).focus(); } catch (e) {}
+        }, 0);
+    }
+    function closeManageModal() {
+        if (!manageModal || !manageModalOpen) return;
+        manageModalOpen = false;
+        manageModal.hidden = true;
+        const target = manageReturnFocus;
+        manageReturnFocus = null;
+        if (target && target.focus) {
+            try { target.focus(); } catch (e) {}
+        }
+    }
+    function manageBackdropClick(ev) {
+        if (ev && ev.target === manageModal) closeManageModal();
+    }
+    document.addEventListener('keydown', function (ev) {
+        if (!manageModalOpen) return;
+        if (ev.key === 'Escape') {
+            ev.preventDefault();
+            closeManageModal();
+            return;
+        }
+        if (ev.key === 'Tab' && manageDialog) {
+            // 标准模态行为：焦点留在弹窗内
+            const items = Array.from(manageDialog.querySelectorAll(
+                'button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
+                'a[href], [tabindex]:not([tabindex="-1"])'));
+            if (!items.length) return;
+            const first = items[0];
+            const last = items[items.length - 1];
+            const active = document.activeElement;
+            if (ev.shiftKey && (active === first || !manageDialog.contains(active))) {
+                ev.preventDefault();
+                last.focus();
+            } else if (!ev.shiftKey && (active === last || !manageDialog.contains(active))) {
+                ev.preventDefault();
+                first.focus();
+            }
+        }
+    });
+
     async function pollFleetTick(force) {
         if (document.visibilityState === 'hidden') return;
-        // 性能规则：非看板/多开管理页不周期枚举窗口/读角色文件；启停由
+        // 性能规则：非看板/多开管理弹窗不周期枚举窗口/读角色文件；启停由
         // onFleetStatus/syncStatus 事件即时驱动，切回看板由 switchPage 补拉。
         // force=true 用于一次性事件（切窗口/启停），跨页也要立即刷新 Tab 高亮。
-        if (!force && !pageIsActive('page-dash') && !pageIsActive('page-manage')) return;
+        if (!force && !pageIsActive('page-dash') && !manageModalOpen) return;
         try {
             const s = await callPython('get_fleet_state');
             if (!s || !Array.isArray(s.rows)) return;
@@ -4689,15 +5425,15 @@
 
     /* ================= 启动/停止 ================= */
     function update() {
-        // 顶栏主按钮 = 全部启动/全部停止；老板键只停不起（仅停止文案带键名）
+        // 顶栏主按钮 = 启动/停止（作用于全部已勾选/运行窗口）；老板键只停不起（仅停止文案带键名）
         const hotkeySuffix = bossHotkey ? '(' + bossHotkey.toUpperCase() + ')' : '';
         const starting = !!(fleetState && fleetState.starting);
         if (starting) {
             btnStart.innerText = '启动中...';
         } else {
             btnStart.innerText = running
-                ? ('全部停止' + hotkeySuffix)
-                : '全部启动';
+                ? ('停止' + hotkeySuffix)
+                : '启动';
         }
         btnStart.classList.toggle('running', running && !starting);
         // 未激活/过期/撤销/设备不匹配：启动按钮禁用；运行中保留「停止」
@@ -4928,6 +5664,172 @@
         }
         if (action !== 'cancel') schemeMsg(r.msg, true);
         if (r.schemes) renderSchemes(r.schemes);
+    }
+
+    /* ================= 自绘标题栏（无边框窗口） ================= */
+    // 拖动区仅标题栏（按钮除外）：拖动跟随、双击最大化、右边缘拖到屏幕上沿/
+    // 左右沿触发最大化或半屏贴靠（Windows Aero Snap 语义）、右键系统窗口菜单。
+    // 移动走 pywebview 内部同步通道（pywebviewMoveWindow，与 pywebview 自带
+    // drag-region 同一分支），减去窗口外框 padding 的视口偏移，避免拖动起始跳 5px。
+    window.setWindowFramePad = function (px) {
+        const v = parseFloat(px);
+        if (isFinite(v) && v >= 0) window.__ascFramePadCss = v;
+    };
+    window.setWindowTitle = function (title) {
+        const el = document.getElementById('titlebar-title');
+        if (el) el.textContent = title || '';
+    };
+    function setWindowMaximized(max) {
+        max = !!max;
+        document.body.classList.toggle('win-maximized', max);
+        const btn = document.getElementById('win-max');
+        if (btn) {
+            const label = max ? '还原' : '最大化';
+            btn.title = label;
+            btn.setAttribute('aria-label', label);
+        }
+    }
+    async function winMinimize() {
+        try { await callPython('window_minimize'); } catch (e) {}
+    }
+    async function winToggleMaximize() {
+        try {
+            const r = await callPython('window_toggle_maximize');
+            if (r && typeof r.maximized === 'boolean') setWindowMaximized(r.maximized);
+        } catch (e) {}
+    }
+    async function winClose() {
+        try { await callPython('window_hide_to_tray'); } catch (e) {}
+    }
+    (function initWindowChromeDrag() {
+        const INTERACTIVE = 'button, input, select, textarea, a, [onclick], [role="button"], ' +
+            '.win-tab, .fleet-status, .tabs-manage, .nav-item, .join-group-btn';
+        function dragTarget(target) {
+            if (!target || !target.closest) return false;
+            if (target.closest(INTERACTIVE)) return false;
+            return !!target.closest('.titlebar');
+        }
+        function framePad() {
+            const v = parseFloat(window.__ascFramePadCss);
+            return isFinite(v) && v >= 0 ? v : 5;
+        }
+        function moveWindowTo(x, y) {
+            try {
+                if (window.pywebview && window.pywebview._jsApiCallback) {
+                    window.pywebview._jsApiCallback('pywebviewMoveWindow', [x, y], 'move');
+                    return;
+                }
+            } catch (e) {}
+            try { callPython('window_move', Math.round(x), Math.round(y)); } catch (e) {}
+        }
+        let dragging = false;
+        let moved = false;
+        let startClientX = 0;
+        let startClientY = 0;
+        let startScreenX = 0;
+        let startScreenY = 0;
+        function snapOnRelease(sx, sy) {
+            if (!moved) return;
+            const availL = Number.isFinite(window.screen.availLeft) ? window.screen.availLeft : 0;
+            const availT = Number.isFinite(window.screen.availTop) ? window.screen.availTop : 0;
+            const availW = window.screen.availWidth || 0;
+            if (sy <= availT + 2) { winToggleMaximize(); return; }
+            if (availW <= 0) return;
+            if (sx <= availL + 2) {
+                try { callPython('window_snap', 'left'); } catch (e) {}
+            } else if (sx >= availL + availW - 2) {
+                try { callPython('window_snap', 'right'); } catch (e) {}
+            }
+        }
+        function onMove(ev) {
+            if (!dragging) return;
+            if (Math.abs(ev.screenX - startScreenX) > 3 ||
+                Math.abs(ev.screenY - startScreenY) > 3) moved = true;
+            const pad = framePad();
+            moveWindowTo(ev.screenX - startClientX - pad,
+                         ev.screenY - startClientY - pad);
+        }
+        function onUp(ev) {
+            if (!dragging) return;
+            dragging = false;
+            document.body.classList.remove('win-dragging');
+            window.removeEventListener('mousemove', onMove, true);
+            window.removeEventListener('mouseup', onUp, true);
+            snapOnRelease(ev.screenX, ev.screenY);
+        }
+        function onDown(ev) {
+            if (ev.button !== 0 || ev.detail > 1) return;
+            if (!dragTarget(ev.target)) return;
+            if (document.body.classList.contains('win-maximized')) return;
+            startClientX = ev.clientX;
+            startClientY = ev.clientY;
+            startScreenX = ev.screenX;
+            startScreenY = ev.screenY;
+            moved = false;
+            dragging = true;
+            document.body.classList.add('win-dragging');
+            window.addEventListener('mousemove', onMove, true);
+            window.addEventListener('mouseup', onUp, true);
+            ev.preventDefault();
+        }
+        document.addEventListener('mousedown', onDown);
+        document.addEventListener('dblclick', function (ev) {
+            if (!dragTarget(ev.target)) return;
+            winToggleMaximize();
+        });
+        document.addEventListener('contextmenu', function (ev) {
+            if (!ev.target || !ev.target.closest) return;
+            if (!dragTarget(ev.target)) return;
+            ev.preventDefault();
+            try { callPython('window_system_menu'); } catch (e) {}
+        });
+    })();
+
+    /* ================= 侧边栏折叠 ================= */
+    // 折叠为 56px 图标栏（保留图标/激活态/底部群组图标，标签走原生 title 提示）；
+    // 状态为全局 UI 偏好（config.json ui_sidebar_collapsed，不进配置方案），首屏恢复。
+    function applySidebarCollapsed(collapsed, persist) {
+        collapsed = !!collapsed;
+        if (appSidebar) appSidebar.classList.toggle('collapsed', collapsed);
+        document.body.classList.toggle('sidebar-collapsed', collapsed);
+        if (sidebarToggle) {
+            const label = collapsed ? '展开侧边栏' : '折叠侧边栏';
+            sidebarToggle.title = label;
+            sidebarToggle.setAttribute('aria-label', label);
+            sidebarToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        }
+        if (persist) {
+            try {
+                const pending = callPython('save_ui_sidebar_collapsed', collapsed);
+                if (pending && pending.catch) pending.catch(function () {});
+            } catch (e) {}
+        }
+    }
+    function toggleSidebar() {
+        applySidebarCollapsed(
+            !(appSidebar && appSidebar.classList.contains('collapsed')), true);
+    }
+
+    /* ================= 钉在前台（窗口置顶） ================= */
+    // 标题栏图钉按钮：切换主窗口 TopMost（Python window_set_pinned，表单线程设置），
+    // 状态持久化为全局 UI 偏好 ui_always_on_top（不进配置方案），下次启动 prepare() 直接以置顶创建窗口。
+    function applyWindowPinned(pinned) {
+        pinned = !!pinned;
+        document.body.classList.toggle('win-pinned', pinned);
+        if (windowPinBtn) {
+            const label = pinned ? '取消钉在前台' : '钉在前台';
+            windowPinBtn.title = label;
+            windowPinBtn.setAttribute('aria-label', label);
+            windowPinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+            windowPinBtn.classList.toggle('on', pinned);
+        }
+    }
+    async function toggleAlwaysOnTop() {
+        const want = !(windowPinBtn && windowPinBtn.classList.contains('on'));
+        try {
+            const r = await callPython('window_set_pinned', want);
+            if (r && typeof r.pinned === 'boolean') applyWindowPinned(r.pinned);
+        } catch (e) {}
     }
 
     /* ================= 主题切换 ================= */
@@ -5191,7 +6093,7 @@
     setInterval(pollProgressTick, 2500);   // 看板进度 2.5s
     setInterval(pollGroupTick, 5000);      // 组号入口 5s
     setInterval(pollAutoFinishTick, 2000);  // 自动收尾状态/倒计时 2s（看板页激活时）
-    setInterval(refreshAutoFinishTicker, 1000);  // 自动收尾倒计时/相对时间 1s（仅看板卡片）
+    setInterval(refreshAutoFinishTicker, 1000);  // 自动收尾倒计时/相对时间 1s（胶囊 + 弹窗）
     // 从托盘/最小化恢复可见：立即补一次当前页数据（隐藏期间轮询停摆）
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') return;
@@ -6036,7 +6938,7 @@
         openExternal(a.getAttribute('href') || '');
     });
 
-    /* ================= 自动收尾（运行页入口 + 状态条 + 设置弹窗：退出游戏 / 关机） ================= */
+    /* ================= 自动收尾（运行页胶囊入口 + 设置弹窗：退出游戏 / 关机） ================= */
     function _autoFinishTwo(n) { return String(n).padStart(2, '0'); }
     function _autoFinishNowText() {
         const d = new Date();
@@ -6108,23 +7010,61 @@
             sub: '等待全部运行窗口任务自然结束（手动停止不算），随后倒计时 60 秒关机',
         };
     }
-    function _autoFinishStripText(state) {
+    function _autoFinishEntryLabel(state) {
         const phase = state.phase || 'idle';
         const actionLabel = _autoFinishActionLabel(state.action);
         if (phase === 'armed') {
             if (state.trigger === 'timer') {
-                const remain = state.timer_at
-                    ? ' · 距现在 ' + _autoFinishRemainText(state.timer_at * 1000 - Date.now())
-                    : '';
-                return '今天 ' + (state.time || '') + ' 将自动' + actionLabel + remain;
+                return '自动收尾 · ' + (state.time || '') + ' ' + actionLabel;
             }
-            return state.action === 'exit_game'
-                ? '当前窗口任务完成后将自动退出游戏'
-                : '全部运行窗口任务完成后将自动关机';
+            return '自动收尾 · 任务完成后' + actionLabel;
         }
-        if (phase === 'prep') return state.status_text || '正在执行收尾前置…';
-        if (phase === 'countdown') return '即将关闭电脑';
-        return state.status_text || '关机倒计时结束，电脑即将关闭';
+        if (phase === 'prep') return '自动收尾 · 执行中';
+        if (phase === 'countdown') {
+            return '自动收尾 · ' + _autoFinishCountdownLeft() + ' 秒关机';
+        }
+        if (phase === 'done') return '自动收尾 · 已完成';
+        const note = state.note || '';
+        if (!note || note === '未启用') return '自动收尾';
+        if (/失败|异常|未完全/.test(note)) return '自动收尾 · 上次失败';
+        if (note.indexOf('已退出游戏') === 0) return '自动收尾 · 已退出游戏';
+        if (note.indexOf('倒计时结束') >= 0) return '自动收尾 · 已完成';
+        if (note.indexOf('定时') >= 0 && note.indexOf('已过') >= 0) {
+            return '自动收尾 · 定时已过期';
+        }
+        return '自动收尾 · 上次结果';
+    }
+    function _autoFinishEntryTitle(state) {
+        const phase = state.phase || 'idle';
+        const note = state.note || '';
+        if (phase === 'armed') {
+            const texts = _autoFinishArmedTexts(state);
+            return texts.title + '\n' + texts.sub + '\n点击打开弹窗查看或取消';
+        }
+        if (phase === 'prep') {
+            return (state.status_text || '正在执行收尾前置…') + '\n点击打开弹窗查看';
+        }
+        if (phase === 'countdown') return '即将关闭电脑：点击打开弹窗可取消关机';
+        if (phase === 'done') {
+            return (state.status_text || '关机倒计时结束，电脑即将关闭') + '\n点击打开弹窗查看';
+        }
+        if (note && note !== '未启用') {
+            return '自动收尾 · 上次结果：' + note + '\n点击打开弹窗查看或重新启用';
+        }
+        return '自动收尾：任务完成后或定时执行退出游戏 / 关机';
+    }
+    function renderAutoFinishEntry(state) {
+        if (!autoFinishOpenBtn || !autoFinishOpenText) return;
+        const phase = state.phase || 'idle';
+        const label = _autoFinishEntryLabel(state);
+        if (autoFinishOpenText.innerText !== label) autoFinishOpenText.innerText = label;
+        const title = _autoFinishEntryTitle(state);
+        if (autoFinishOpenBtn.title !== title) autoFinishOpenBtn.title = title;
+        const cls = 'af-entry'
+            + ((phase === 'armed' || phase === 'prep') ? ' on' : '')
+            + ((phase === 'countdown' || phase === 'done') ? ' critical' : '');
+        if (autoFinishOpenBtn.className !== cls) autoFinishOpenBtn.className = cls;
+        autoFinishOpenBtn.setAttribute('aria-label', label + '，点击打开自动收尾设置');
     }
     function _autoFinishCountdownLeft() {
         if (autoFinishCountdownEnd != null) {
@@ -6138,15 +7078,14 @@
     function _setAutoFinishCountdownUi() {
         const left = _autoFinishCountdownLeft();
         if (autoFinishCountNum) autoFinishCountNum.textContent = String(left);
-        if (autoFinishStripNum) autoFinishStripNum.textContent = String(left);
         const pct = Math.max(0, Math.min(100, left / 60 * 100)) + '%';
         if (autoFinishBarFill) autoFinishBarFill.style.width = pct;
-        if (autoFinishStripBarFill) autoFinishStripBarFill.style.width = pct;
     }
     function renderAutoFinishEdit() {
         const state = autoFinishState || { phase: 'idle' };
         const phase = state.phase || 'idle';
-        const busy = phase !== 'idle' || autoFinishBusy;
+        const active = phase !== 'idle';
+        const busy = active || autoFinishBusy;
         autoFinishSegBtns.forEach(btn => {
             const isAction = btn.dataset.action;
             const isTrigger = btn.dataset.trigger;
@@ -6169,7 +7108,7 @@
                 autoFinishTimeEl.value = autoFinishDraft.time;
             }
             autoFinishTimeEl.disabled = busy;
-            const invalid = isTimer && !validation.ok && !autoFinishServerError;
+            const invalid = !active && isTimer && !validation.ok && !autoFinishServerError;
             autoFinishTimeEl.classList.toggle('invalid', invalid);
             autoFinishTimeEl.setAttribute('aria-invalid', invalid ? 'true' : 'false');
         }
@@ -6184,7 +7123,7 @@
             if (autoFinishRelEl.innerText !== rel) autoFinishRelEl.innerText = rel;
         }
         const errorNow = autoFinishServerError
-            || (isTimer && !validation.ok ? validation.error : '');
+            || (!active && isTimer && !validation.ok ? validation.error : '');
         if (autoFinishArmBtn) {
             autoFinishArmBtn.disabled = busy || autoFinishBusy || !!errorNow;
             autoFinishArmBtn.title = errorNow || '启用后一次性生效，触发或取消后自动解除';
@@ -6196,11 +7135,16 @@
             let text = '';
             let cls = '';
             let isError = false;
+            let isNotice = false;
             if (errorNow) {
                 text = errorNow;
                 cls = 'error';
                 isError = true;
-            } else if (state.note && state.note !== '未启用') {
+            } else if (!active && autoFinishNotice) {
+                text = autoFinishNotice;
+                cls = 'ok';
+                isNotice = true;
+            } else if (!active && state.note && state.note !== '未启用') {
                 text = '上次结果：' + state.note;
                 cls = /失败|异常|未完全/.test(state.note) ? 'error' : 'armed';
                 isError = cls === 'error';
@@ -6211,17 +7155,26 @@
                 if (autoFinishMsgEl.getAttribute('role') !== 'alert') {
                     autoFinishMsgEl.setAttribute('role', 'alert');
                 }
+            } else if (isNotice) {
+                if (autoFinishMsgEl.getAttribute('role') !== 'status') {
+                    autoFinishMsgEl.setAttribute('role', 'status');
+                }
             } else if (autoFinishMsgEl.hasAttribute('role')) {
                 autoFinishMsgEl.removeAttribute('role');
             }
         }
     }
-    function renderAutoFinishLive(state) {
-        const phase = state.phase || 'armed';
+    function renderAutoFinishStatus(state) {
+        if (!autoFinishStatusEl) return;
+        const phase = state.phase || 'idle';
+        const show = phase !== 'idle';
+        autoFinishStatusEl.hidden = !show;
+        if (!show) return;
+        autoFinishStatusEl.dataset.phase = phase;
         let title = '';
         let sub = '';
         let titleCritical = false;
-        let dotCls = 'af-live-dot';
+        let dotCls = 'af-status-dot';
         if (phase === 'armed') {
             const texts = _autoFinishArmedTexts(state);
             title = texts.title;
@@ -6234,21 +7187,22 @@
         } else if (phase === 'countdown') {
             title = '即将关闭电脑';
             titleCritical = true;
-            sub = '点击右侧「取消关机」可立即中止';
+            sub = '点击下方「取消关机」可立即中止';
             dotCls += ' critical';
         } else {
             title = state.status_text || '关机倒计时结束，电脑即将关闭';
             titleCritical = true;
-            sub = '';
             dotCls += ' critical static';
         }
-        if (autoFinishLiveDot) autoFinishLiveDot.className = dotCls;
-        if (autoFinishLiveTitle) {
-            if (autoFinishLiveTitle.innerText !== title) autoFinishLiveTitle.innerText = title;
-            autoFinishLiveTitle.className = 'af-live-title' + (titleCritical ? ' critical' : '');
+        if (autoFinishStatusDot) autoFinishStatusDot.className = dotCls;
+        if (autoFinishStatusTitle) {
+            if (autoFinishStatusTitle.innerText !== title) {
+                autoFinishStatusTitle.innerText = title;
+            }
+            autoFinishStatusTitle.className = 'af-status-title' + (titleCritical ? ' critical' : '');
         }
-        if (autoFinishLiveSub) {
-            if (autoFinishLiveSub.innerText !== sub) autoFinishLiveSub.innerText = sub;
+        if (autoFinishStatusSub) {
+            if (autoFinishStatusSub.innerText !== sub) autoFinishStatusSub.innerText = sub;
         }
         if (autoFinishCountEl) autoFinishCountEl.hidden = phase !== 'countdown';
         if (autoFinishBarEl) {
@@ -6256,78 +7210,10 @@
             autoFinishBarEl.classList.toggle('indeterminate', phase === 'prep');
         }
         if (phase === 'countdown') _setAutoFinishCountdownUi();
-        if (autoFinishCancelBtn) {
-            const showCancel = phase === 'armed' || phase === 'countdown';
-            autoFinishCancelBtn.hidden = !showCancel;
-            autoFinishCancelBtn.disabled = autoFinishBusy;
-            autoFinishCancelBtn.innerText = phase === 'countdown' ? '取消关机' : '取消';
-            autoFinishCancelBtn.classList.toggle('danger', phase === 'countdown');
-        }
-    }
-    function renderAutoFinishStrip(state) {
-        if (!autoFinishStrip) return;
-        const phase = state.phase || 'idle';
-        const note = state.note || '';
-        let show = phase !== 'idle';
-        let text = '';
-        let dotCls = 'af-live-dot';
-        let barMode = '';
-        let showCancel = false;
-        let showDismiss = false;
-        if (phase === 'armed') {
-            text = _autoFinishStripText(state);
-            dotCls += ' armed';
-            showCancel = true;
-        } else if (phase === 'prep') {
-            text = _autoFinishStripText(state);
-            dotCls += ' armed';
-            barMode = 'indeterminate';
-        } else if (phase === 'countdown') {
-            text = _autoFinishStripText(state);
-            dotCls += ' critical';
-            barMode = 'progress';
-            showCancel = true;
-        } else if (phase === 'done') {
-            text = _autoFinishStripText(state);
-            dotCls += ' critical static';
-        } else {
-            const visibleNote = note && note !== '未启用'
-                && note !== autoFinishDismissedNote;
-            if (visibleNote) {
-                show = true;
-                text = note;
-                dotCls += ' idle';
-                showDismiss = true;
-            }
-        }
-        autoFinishStrip.hidden = !show;
-        if (!show) return;
-        autoFinishStrip.dataset.phase = phase;
-        if (autoFinishStripDot) autoFinishStripDot.className = dotCls;
-        if (autoFinishStripText && autoFinishStripText.innerText !== text) {
-            autoFinishStripText.innerText = text;
-        }
-        if (autoFinishStripCount) autoFinishStripCount.hidden = phase !== 'countdown';
-        if (autoFinishStripCancel) {
-            autoFinishStripCancel.hidden = !showCancel;
-            autoFinishStripCancel.innerText = phase === 'countdown' ? '取消关机' : '取消';
-            autoFinishStripCancel.classList.toggle('danger', phase === 'countdown');
-        }
-        if (autoFinishStripDismiss) autoFinishStripDismiss.hidden = !showDismiss;
-        if (autoFinishStripBar) {
-            autoFinishStripBar.hidden = !barMode;
-            autoFinishStripBar.classList.toggle('indeterminate', barMode === 'indeterminate');
-        }
-        if (phase === 'countdown') _setAutoFinishCountdownUi();
     }
     function renderAutoFinish(state, forceDraft) {
         if (!state) return;
         const phase = state.phase || 'idle';
-        const note = state.note || '';
-        if (note !== autoFinishPrevNote) {
-            autoFinishDismissedNote = '';
-            autoFinishPrevNote = note;
-        }
         const shouldSync = !!forceDraft || !autoFinishDraftReady
             || phase !== 'idle' || phase !== autoFinishPrevPhase;
         autoFinishState = state;
@@ -6335,40 +7221,33 @@
             syncAutoFinishDraftFromState(state);
             autoFinishServerError = '';
         }
+        if (phase !== 'idle') autoFinishNotice = '';
         autoFinishPrevPhase = phase;
         autoFinishCountdownEnd = phase === 'countdown'
             ? Date.now() + Math.max(0, state.countdown_left || 0) * 1000
             : null;
-        // 运行页入口按钮
-        if (autoFinishOpenBtn && autoFinishOpenText) {
-            const labelMap = {
-                idle: '自动收尾', armed: '自动收尾 · 已启用', prep: '自动收尾 · 执行中',
-                countdown: '自动收尾 · 倒计时', done: '自动收尾 · 已完成',
-            };
-            autoFinishOpenText.innerText = labelMap[phase] || '自动收尾';
-            autoFinishOpenBtn.className = 'af-entry'
-                + ((phase === 'armed' || phase === 'prep') ? ' on' : '')
-                + ((phase === 'countdown' || phase === 'done') ? ' critical' : '');
+        // 运行页胶囊入口（状态/倒计时全部收敛在胶囊内，点击打开弹窗）
+        renderAutoFinishEntry(state);
+        renderAutoFinishStatus(state);
+        // 弹窗统一一屏：配置表单常显（生效中只读回显），底部按状态切换 启用 / 取消
+        const isIdle = phase === 'idle';
+        if (autoFinishEditEl) autoFinishEditEl.classList.toggle('locked', !isIdle);
+        if (autoFinishArmBtn) autoFinishArmBtn.hidden = !isIdle;
+        if (autoFinishCancelBtn) {
+            const canCancel = phase === 'armed' || phase === 'countdown';
+            autoFinishCancelBtn.hidden = !canCancel;
+            autoFinishCancelBtn.disabled = autoFinishBusy;
+            autoFinishCancelBtn.innerText = phase === 'countdown' ? '取消关机' : '取消自动收尾';
+            autoFinishCancelBtn.classList.toggle('danger', phase === 'countdown');
         }
-        renderAutoFinishStrip(state);
-        if (phase === 'idle') {
-            if (autoFinishEditEl) autoFinishEditEl.hidden = false;
-            if (autoFinishLiveEl) autoFinishLiveEl.hidden = true;
-            if (autoFinishEditFoot) autoFinishEditFoot.hidden = false;
-            if (autoFinishLiveFoot) autoFinishLiveFoot.hidden = true;
-            renderAutoFinishEdit();
-        } else {
-            if (autoFinishEditEl) autoFinishEditEl.hidden = true;
-            if (autoFinishLiveEl) autoFinishLiveEl.hidden = false;
-            if (autoFinishEditFoot) autoFinishEditFoot.hidden = true;
-            if (autoFinishLiveFoot) autoFinishLiveFoot.hidden = false;
-            renderAutoFinishLive(state);
-        }
+        renderAutoFinishEdit();
     }
     function openAutoFinishDialog() {
         if (!autoFinishModal) return;
         autoFinishReturnFocus = document.activeElement;
         autoFinishModalOpen = true;
+        autoFinishNotice = '';
+        autoFinishServerError = '';
         autoFinishModal.hidden = false;
         if (autoFinishState) renderAutoFinish(autoFinishState, false);
         const busyPhase = (autoFinishState && (autoFinishState.phase || 'idle') !== 'idle');
@@ -6384,6 +7263,7 @@
     function closeAutoFinishDialog() {
         if (!autoFinishModal || !autoFinishModalOpen) return;
         autoFinishModalOpen = false;
+        autoFinishNotice = '';
         autoFinishModal.hidden = true;
         const target = autoFinishReturnFocus || autoFinishOpenBtn;
         autoFinishReturnFocus = null;
@@ -6394,20 +7274,24 @@
     function autoFinishBackdropClick(ev) {
         if (ev && ev.target === autoFinishModal) closeAutoFinishDialog();
     }
-    function dismissAutoFinishNote() {
-        autoFinishDismissedNote = (autoFinishState && autoFinishState.note) || '';
-        if (autoFinishState) renderAutoFinishStrip(autoFinishState);
-    }
+    document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && autoFinishModalOpen) {
+            ev.preventDefault();
+            closeAutoFinishDialog();
+        }
+    });
     function setAutoFinishAction(action) {
         if (!autoFinishState || (autoFinishState.phase || 'idle') !== 'idle') return;
         autoFinishDraft.action = action === 'exit_game' ? 'exit_game' : 'shutdown';
         autoFinishServerError = '';
+        autoFinishNotice = '';
         renderAutoFinishEdit();
     }
     function setAutoFinishTrigger(trigger) {
         if (!autoFinishState || (autoFinishState.phase || 'idle') !== 'idle') return;
         autoFinishDraft.trigger = trigger === 'timer' ? 'timer' : 'complete';
         autoFinishServerError = '';
+        autoFinishNotice = '';
         renderAutoFinishEdit();
     }
     function onAutoFinishTimeChanged() {
@@ -6415,6 +7299,7 @@
         if ((autoFinishState.phase || 'idle') !== 'idle') return;
         autoFinishDraft.time = autoFinishTimeEl.value || '';
         autoFinishServerError = '';
+        autoFinishNotice = '';
         renderAutoFinishEdit();
     }
     function refreshAutoFinishTicker() {
@@ -6425,20 +7310,17 @@
                 renderAutoFinishEdit();
             }
         } else if (phase === 'armed' && autoFinishState.trigger === 'timer') {
-            renderAutoFinishStrip(autoFinishState);
-            if (autoFinishModalOpen) {
-                const texts = _autoFinishArmedTexts(autoFinishState);
-                if (autoFinishLiveSub && autoFinishLiveSub.innerText !== texts.sub) {
-                    autoFinishLiveSub.innerText = texts.sub;
-                }
-            }
+            renderAutoFinishEntry(autoFinishState);
+            if (autoFinishModalOpen) renderAutoFinishStatus(autoFinishState);
         } else if (phase === 'countdown') {
             _setAutoFinishCountdownUi();
+            renderAutoFinishEntry(autoFinishState);
         }
     }
     async function armAutoFinish() {
         if (autoFinishBusy || !autoFinishState) return;
         autoFinishServerError = '';
+        autoFinishNotice = '';
         const v = validateAutoFinishDraft();
         if (!v.ok) { renderAutoFinishEdit(); return; }
         autoFinishBusy = true;
@@ -6467,24 +7349,29 @@
         if (autoFinishBusy) return;
         autoFinishBusy = true;
         if (autoFinishCancelBtn) autoFinishCancelBtn.disabled = true;
-        if (autoFinishStripCancel) autoFinishStripCancel.disabled = true;
         try {
             const r = await callPython('cancel_auto_shutdown');
             autoFinishBusy = false;
-            if (autoFinishStripCancel) autoFinishStripCancel.disabled = false;
             if (r && r.state) {
                 autoFinishServerError = '';
-                renderAutoFinish(r.state, true);
-                closeAutoFinishDialog();
-                if (r.status !== 'success') {
+                if (r.status === 'success') {
+                    // 取消即回落到配置态（弹窗不关、不留“已取消”状态），只做一行操作确认
+                    autoFinishNotice = (r.msg || '已取消') + '，可重新设置';
+                } else {
                     addPanelLogs(['[自动收尾] ' + (r.msg || '取消失败')]);
                 }
+                renderAutoFinish(r.state, true);
+                const focusTarget = autoFinishEditEl
+                    ? autoFinishEditEl.querySelector('.af-tile[aria-pressed="true"]')
+                    : null;
+                setTimeout(function () {
+                    try { (focusTarget || autoFinishDialog).focus(); } catch (e) {}
+                }, 0);
                 return;
             }
             autoFinishServerError = (r && r.msg) || '取消失败';
         } catch (e) {
             autoFinishBusy = false;
-            if (autoFinishStripCancel) autoFinishStripCancel.disabled = false;
             autoFinishServerError = '取消失败';
         }
         addPanelLogs(['[自动收尾] ' + (autoFinishServerError || '取消失败')]);
@@ -6506,6 +7393,8 @@
         const info = await callPython('get_init_data');
         if (!info) return;
         applyTheme(info.theme === 'light' ? 'light' : 'dark');
+        applySidebarCollapsed(!!info.sidebar_collapsed, false);
+        applyWindowPinned(!!info.always_on_top);
         if (info.schemes) renderSchemes(info.schemes);  // 当前窗口方案下拉
         if (info.role) currentRoleId = info.role;  // 本包数据的角色基线
         bossHotkey = info.boss_hotkey || '';  // 老板键名（按钮文案提示）
@@ -7782,6 +8671,123 @@
         fleetSig = '';
         pollFleetTick(true);
     };
+
+    /* ================= 诊断页：工具搜索 / 分类筛选 / 说明折叠（2026-12-18 重设计） ================= */
+    (function initDiagTools() {
+        const page = document.getElementById('page-diag');
+        if (!page) return;
+        const cards = [...page.querySelectorAll('.diag-card')];
+        const sections = [...page.querySelectorAll('.diag-section')];
+        const searchInput = document.getElementById('diag-search');
+        const clearBtn = document.getElementById('diag-search-clear');
+        const chips = [...page.querySelectorAll('.diag-chip')];
+        const empty = document.getElementById('diag-empty');
+        const emptyReset = document.getElementById('diag-empty-reset');
+        const helpToggle = document.getElementById('diag-help-toggle');
+        const summaryEl = document.getElementById('diag-summary');
+        const helps = [...page.querySelectorAll('.diag-help')];
+        let activeCat = 'all';
+        let query = '';
+        let searchTimer = null;
+
+        // 卡片工具数 / 分区数 / 总计（按按钮计，含输入的共用行也只算按钮）
+        cards.forEach(card => {
+            card._diagTools = card.querySelectorAll('.verify-row button').length;
+            card._diagText = card.textContent.toLowerCase();
+            const countEl = card.querySelector('.diag-card-count');
+            if (countEl) countEl.textContent = card._diagTools + ' 项';
+        });
+        const totalTools = cards.reduce((n, c) => n + c._diagTools, 0);
+        if (summaryEl) summaryEl.textContent = `共 ${cards.length} 组 · ${totalTools} 项工具`;
+
+        function applyFilter() {
+            const q = query.trim().toLowerCase();
+            let visibleTotal = 0;
+            sections.forEach(sec => {
+                let secTools = 0;
+                let secCards = 0;
+                sec.querySelectorAll('.diag-card').forEach(card => {
+                    const show = (activeCat === 'all' || card.dataset.cat === activeCat)
+                        && (!q || card._diagText.includes(q));
+                    card.hidden = !show;
+                    if (show) { secCards += 1; secTools += card._diagTools; }
+                });
+                sec.hidden = secCards === 0;
+                const countEl = sec.querySelector('.diag-section-count');
+                if (countEl) countEl.textContent = `${secCards} 组 · ${secTools} 项`;
+                visibleTotal += secCards;
+            });
+            if (empty) empty.hidden = visibleTotal > 0;
+        }
+
+        function setCategory(cat) {
+            activeCat = cat;
+            chips.forEach(chip => {
+                const on = chip.dataset.cat === cat;
+                chip.classList.toggle('on', on);
+                chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+            });
+        }
+
+        function clearSearch() {
+            searchInput.value = '';
+            query = '';
+            clearBtn.hidden = true;
+            clearTimeout(searchTimer);
+            applyFilter();
+        }
+
+        if (searchInput) {
+            searchInput.addEventListener('input', () => {
+                query = searchInput.value;
+                if (clearBtn) clearBtn.hidden = !query;
+                clearTimeout(searchTimer);
+                searchTimer = setTimeout(applyFilter, 80);  // 防抖：输入中文时不逐键重排
+            });
+            searchInput.addEventListener('keydown', e => {
+                if (e.key === 'Escape' && searchInput.value) {
+                    e.preventDefault();
+                    clearSearch();
+                }
+            });
+        }
+        if (clearBtn) {
+            clearBtn.addEventListener('click', () => {
+                clearSearch();
+                if (searchInput) searchInput.focus();
+            });
+        }
+        chips.forEach(chip => chip.addEventListener('click', () => {
+            setCategory(chip.dataset.cat || 'all');
+            applyFilter();
+        }));
+        if (emptyReset) {
+            emptyReset.addEventListener('click', () => {
+                clearSearch();
+                setCategory('all');
+                applyFilter();
+                if (searchInput) searchInput.focus();
+            });
+        }
+
+        function syncHelpToggle() {
+            if (!helpToggle) return;
+            const allOpen = helps.length > 0 && helps.every(d => d.open);
+            helpToggle.setAttribute('aria-pressed', allOpen ? 'true' : 'false');
+            helpToggle.textContent = allOpen ? '收起全部说明' : '展开全部说明';
+        }
+        if (helpToggle) {
+            helpToggle.addEventListener('click', () => {
+                const open = !helps.every(d => d.open);
+                helps.forEach(d => { d.open = open; });
+                syncHelpToggle();
+            });
+        }
+        helps.forEach(d => d.addEventListener('toggle', syncHelpToggle));
+
+        applyFilter();
+        syncHelpToggle();
+    })();
 
     /* ================= 验证/测试（诊断页；与旧版行为一致） ================= */
 

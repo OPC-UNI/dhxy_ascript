@@ -42,6 +42,10 @@ _DEBUG_UI_KEY = "debug_ui_unlocked"
 # UI 主题（浅色/深色，KeyValue 持久化；首次默认浅色）
 _UI_THEME_KEY = "ui_theme"
 UI_THEMES = ("dark", "light")
+# 左侧导航栏折叠状态（全局 UI 偏好，KeyValue 持久化；不进配置方案；默认展开）
+_UI_SIDEBAR_COLLAPSED_KEY = "ui_sidebar_collapsed"
+# 钉在前台（主窗口置顶；全局 UI 偏好，KeyValue 持久化；不进配置方案；默认关闭）
+_UI_ALWAYS_ON_TOP_KEY = "ui_always_on_top"
 
 
 def load_ui_theme():
@@ -55,6 +59,28 @@ def save_ui_theme(theme):
     if theme not in UI_THEMES:
         return {"status": "error", "msg": "INVALID_THEME"}
     _kv_save(_UI_THEME_KEY, theme)
+    return {"status": "success"}
+
+
+def load_ui_sidebar_collapsed():
+    """读取侧边栏折叠状态（首次默认展开）。"""
+    return bool(KeyValue.get(_UI_SIDEBAR_COLLAPSED_KEY, False))
+
+
+def save_ui_sidebar_collapsed(collapsed):
+    """保存侧边栏折叠状态，返回操作结果（全局 UI 偏好，不进配置方案）。"""
+    _kv_save(_UI_SIDEBAR_COLLAPSED_KEY, _as_bool(collapsed))
+    return {"status": "success"}
+
+
+def load_ui_always_on_top():
+    """读取「钉在前台」（主窗口置顶）状态（首次默认关闭）。"""
+    return bool(KeyValue.get(_UI_ALWAYS_ON_TOP_KEY, False))
+
+
+def save_ui_always_on_top(pinned):
+    """保存「钉在前台」状态，返回操作结果（全局 UI 偏好，不进配置方案）。"""
+    _kv_save(_UI_ALWAYS_ON_TOP_KEY, _as_bool(pinned))
     return {"status": "success"}
 
 

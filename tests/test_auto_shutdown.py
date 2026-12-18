@@ -250,6 +250,9 @@ def test_cancel_armed_and_countdown_disarms(monkeypatch):
     r0 = ctl.cancel()
     assert r0["status"] == "success" and commands == []
     assert r0["state"]["phase"] == "idle"
+    # 取消不留“已取消”结果态：note 为空，状态文案回到未启用
+    assert r0["state"]["note"] == ""
+    assert r0["state"]["status_text"] == "未启用"
     assert store[settings.AUTO_SHUTDOWN_KEY]["enabled"] is False
 
     settings.save_auto_shutdown(enabled=True, action="shutdown",
@@ -263,6 +266,7 @@ def test_cancel_armed_and_countdown_disarms(monkeypatch):
     assert commands == [["/a"]]
     assert res["state"]["phase"] == "idle"
     assert res["state"]["can_cancel"] is False
+    assert res["state"]["note"] == ""
     assert [e[0] for e in host.events] == ["shutdown_cancel"]
     assert ctl.cancel()["status"] == "error"
 

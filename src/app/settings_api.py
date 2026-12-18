@@ -82,6 +82,10 @@ class SettingsApiMixin(ControlHost):
         """主题切换：保存浅色/深色选择。"""
         return settings_module.save_ui_theme(theme)
 
+    def save_ui_sidebar_collapsed(self, collapsed):
+        """侧边栏折叠状态：保存展开/折叠选择（全局 UI 偏好，不进配置方案）。"""
+        return settings_module.save_ui_sidebar_collapsed(collapsed)
+
     def save_use_sheyaoxiang(self, on):
         """摄妖香开关变更：保存开关状态。"""
         return settings_module.save_use_sheyaoxiang(on)
