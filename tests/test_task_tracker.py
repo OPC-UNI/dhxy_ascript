@@ -97,8 +97,52 @@ def _make_frame(seed):
     return Image.fromarray(arr)
 
 
-def test_gate_rate_cap_reuses_despite_change(monkeypatch):
-    """节奏上限：2s 内像素变化也复用（世界像素/面板动画不击穿门）。"""
+def test_zoom_cache_reuses_by_panel_pixels_across_frames(monkeypatch):
+    """面板任务块像素未变（TrackGate 复用面板 OCR 结论窗口内的新帧对象）
+    复用同一次 2x OCR；面板像素变了才重新识别；日志统一只打一条
+    （2026-12-18：漏检时每轮询重复 2x OCR 与双日志源重复打日志）。
+    按像素而非 items 身份缓存——follow 每轮询合并新 items 列表。"""
+    monkeypatch.setattr(task_tracker, "_ZOOM_CACHE_REF", None)
+    monkeypatch.setattr(task_tracker, "_ZOOM_CACHE_ITEMS", [])
+    monkeypatch.setattr(task_tracker, "_ZOOM_CACHE_REGION", None)
+    monkeypatch.setattr(task_tracker, "_ZOOM_CACHE_CROP", None)
+    monkeypatch.setattr(task_tracker, "_ZOOM_LOG_AT", 0.0)
+    calls = []
+    zitems = [("去找长安城东李冰", [20, 250, 200, 270], 1.0)]
+
+    def fake_zoom(img_np):
+        calls.append(1)
+        return list(zitems)
+
+    monkeypatch.setattr(task_tracker, "ocr_task_block_zoom", fake_zoom)
+    monkeypatch.setattr(task_tracker, "task_block_region",
+                        lambda img_np, fallback=None: (0, 0, 4, 4))
+    logs = []
+    monkeypatch.setattr(task_tracker, "log",
+                        lambda msg, level="INFO": logs.append((msg, level)))
+    img1 = np.zeros((10, 10, 3), np.uint8)
+    img2 = img1.copy()          # 新帧对象、面板像素相同 → 复用
+    img3 = img1.copy()
+    img3[1, 1] = 200            # 面板像素变化 → 重新 2x 识别
+    assert task_tracker.ocr_task_block_zoom_cached(
+        img1, log_prefix="[测试] ") == zitems
+    assert task_tracker.ocr_task_block_zoom_cached(
+        img2, log_prefix="[测试] ") == zitems
+    assert calls == [1]
+    # 同一帧对象重复调用走对象身份快路径，不重跑
+    assert task_tracker.ocr_task_block_zoom_cached(
+        img2, log_prefix="[测试] ") == zitems
+    assert calls == [1]
+    assert task_tracker.ocr_task_block_zoom_cached(
+        img3, log_prefix="[测试] ") == zitems
+    assert calls == [1, 1]
+    # 日志在共享缓存内统一 10s 节流：两次真实 OCR 同秒只打一条
+    assert len(logs) == 1 and "[测试] 追踪面板 OCR 漏检" in logs[0][0]
+
+
+def test_gate_rate_cap_and_uncapped_claim_mode(monkeypatch):
+    """节奏上限：2s 内像素变化也复用（世界像素/面板动画不击穿门）；
+    领取校验用门（min_interval=0）：像素变化立即重开，检测不延迟。"""
     calls = {"n": 0}
     fake_now = [time.time()]
 
@@ -116,24 +160,11 @@ def test_gate_rate_cap_reuses_despite_change(monkeypatch):
     fake_now[0] += task_tracker.TRACK_GATE_MIN_INTERVAL + 0.5
     gate.ocr(_make_frame(20))  # 越过节奏上限且像素仍与上次 OCR 不同 → 新 OCR
     assert calls["n"] == 2
-
-
-def test_gate_uncapped_claim_mode(monkeypatch):
-    """领取校验用门（min_interval=0）：像素变化立即重开，检测不延迟。"""
-    calls = {"n": 0}
-    fake_now = [time.time()]
-
-    def fake(img, region=None):
-        calls["n"] += 1
-        return list(FAKE), np.zeros_like(np.asarray(img))
-
-    monkeypatch.setattr(game_map, "ocr_region", fake)
-    monkeypatch.setattr(time, "time", lambda: fake_now[0])
-    gate = task_tracker.TrackGate(min_interval=0.0)
-    gate.ocr(_make_frame(10))
+    gate2 = task_tracker.TrackGate(min_interval=0.0)
+    gate2.ocr(_make_frame(10))
     fake_now[0] += 0.5
-    gate.ocr(_make_frame(20))  # 不限频：像素变化 → 立即新 OCR
-    assert calls["n"] == 2
+    gate2.ocr(_make_frame(20))  # 不限频：像素变化 → 立即新 OCR
+    assert calls["n"] == 4
 
 
 def _walk_gate_ocrs(monkeypatch):

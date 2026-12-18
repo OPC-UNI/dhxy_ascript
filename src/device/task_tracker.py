@@ -344,6 +344,26 @@ def ocr_track_enhanced(img_np, title_rect=None):
             for txt, rect, score in items]
 
 
+def _task_block_crop(img_np, fallback=None):
+    """任务块裁剪区域与像素：(region, crop)；无区域/空区域返回 (None, None)。
+
+    region 为 task_block_region 结果按帧边界裁剪后的 (l,t,r,b)，crop 为
+    对应像素视图（不复制）；task_block_region 动态定位、模板未命中回退
+    fallback。
+    """
+    region = task_block_region(img_np) if fallback is None \
+        else task_block_region(img_np, fallback)
+    if region is None:
+        return None, None
+    l, t, r, b = region
+    h, w = img_np.shape[:2]
+    l, t = max(0, l), max(0, t)
+    r, b = min(w, r), min(h, b)
+    if r <= l or b <= t:
+        return None, None
+    return (l, t, r, b), img_np[t:b, l:r]
+
+
 def ocr_task_block_zoom(img_np, fallback=None):
     """任务块 2x 放大重识别（面板低对比/纹理背景漏检兜底），返回全帧坐标 items。
 
@@ -362,45 +382,75 @@ def ocr_task_block_zoom(img_np, fallback=None):
     仅作按需兜底（正常帧走 ocr_follow）：调用方每帧最多重识别一次。
     """
     img_np = np.asarray(img_np)
-    region = task_block_region(img_np, fallback)
-    if region is None:
+    region, crop = _task_block_crop(img_np, fallback)
+    if crop is None:
         return []
     l, t, r, b = region
-    h, w = img_np.shape[:2]
-    l, t = max(0, l), max(0, t)
-    r, b = min(w, r), min(h, b)
-    if r <= l or b <= t:
-        return []
-    crop = Image.fromarray(img_np[t:b, l:r]).resize(
+    zoom_in = Image.fromarray(crop).resize(
         ((r - l) * 2, (b - t) * 2), Image.LANCZOS)
-    items, _ = game_map.ocr_zoom(crop)
+    items, _ = game_map.ocr_zoom(zoom_in)
     return [(txt, [l + rect[0] // 2, t + rect[1] // 2,
                    l + rect[2] // 2, t + rect[3] // 2], score)
             for txt, rect, score in items]
 
 
-_ZOOM_CACHE_REF = None      # 上次 2x 重识别的帧对象（身份比较）
+_ZOOM_CACHE_REF = None      # 上次 2x 重识别的帧对象（同帧多处调用命中）
 _ZOOM_CACHE_ITEMS = []
+_ZOOM_CACHE_REGION = None   # 上次 2x 识别的任务块区域 (l,t,r,b)
+_ZOOM_CACHE_CROP = None     # 上次 2x 识别的面板裁剪像素副本（跨轮询判据）
+_ZOOM_LOG_AT = 0.0          # 统一日志 10s 节流（仅实际执行 OCR 时打）
 
 
-def ocr_task_block_zoom_cached(img_np):
-    """任务块 2x 重识别的同帧缓存（跨模块/跨回调共用一次 OCR）。
+def ocr_task_block_zoom_cached(img_np, log_prefix=""):
+    """任务块 2x 重识别的同帧/跨轮询缓存（跨模块/跨回调共用一次 OCR）。
 
     2026-12-15 统一：follow 引擎的正文不可读兜底与 wuhuan/sanbaihuan 的
     任务级签名键兜底可能对同一帧先后调用；按帧对象身份缓存后只付一次
-    ~0.17s 的 2x OCR。follow 每轮询新建帧数组，不会误用旧结论（缓存
-    持有上一帧引用，地址复用也不会造成假命中）。异常按无结果处理。
+    ~0.17s 的 2x OCR。异常按无结果处理。
+
+    2026-12-18 跨轮询复用：TrackGate 在 min_interval/像素相等窗口内复用
+    面板 OCR 结论，follow 每轮询新建 img_np（paste_track 新帧），旧缓存
+    只按帧身份命中——漏检持续时每轮询（0.2s/0.5s）都重跑一次 2x OCR。
+    改为按「任务块区域 + 裁剪像素」复用：面板内容未变（区域与像素和
+    上次 2x 识别完全相同，OCR 确定性同结果）直接复用，面板像素变化
+    （任务推进/面板漂移/背景动画穿帮）才重新识别。不能用 items 对象
+    身份作跨轮询键：follow 每轮询合并新列表（extras 链共享帧缓存以
+    id(items) 作轮询键，保持对象身份跨轮询复用会让 wubei/kezhan 等
+    共享帧缓存误判同轮询而读到陈旧帧与位置，2026-12-18 显形镜行走中
+    误判站定反复点寻路链接教训）。日志统一在此 10s 节流打一条（仅实际
+    执行 OCR 时），各调用方不再各自打重复日志。
     """
-    global _ZOOM_CACHE_REF, _ZOOM_CACHE_ITEMS
+    global _ZOOM_CACHE_REF, _ZOOM_CACHE_ITEMS, _ZOOM_CACHE_REGION, \
+        _ZOOM_CACHE_CROP, _ZOOM_LOG_AT
     if img_np is None:
         return []
     if img_np is _ZOOM_CACHE_REF:
+        return _ZOOM_CACHE_ITEMS
+    img_np = np.asarray(img_np)
+    region, crop = _task_block_crop(img_np)
+    if crop is None:
+        _ZOOM_CACHE_REF = img_np
+        _ZOOM_CACHE_ITEMS = []
+        _ZOOM_CACHE_REGION = None
+        _ZOOM_CACHE_CROP = None
+        return _ZOOM_CACHE_ITEMS
+    if _ZOOM_CACHE_CROP is not None and _ZOOM_CACHE_REGION == region \
+            and _ZOOM_CACHE_CROP.shape == crop.shape \
+            and np.array_equal(_ZOOM_CACHE_CROP, crop):
+        # 面板任务块像素与上次 2x 识别完全相同 → OCR 结果必然相同
+        _ZOOM_CACHE_REF = img_np  # 同帧后续调用走对象身份快路径
         return _ZOOM_CACHE_ITEMS
     try:
         _ZOOM_CACHE_ITEMS = ocr_task_block_zoom(img_np)
     except Exception:
         _ZOOM_CACHE_ITEMS = []
     _ZOOM_CACHE_REF = img_np
+    _ZOOM_CACHE_REGION = region
+    _ZOOM_CACHE_CROP = crop.copy()
+    if _ZOOM_CACHE_ITEMS and time.time() - _ZOOM_LOG_AT >= 10.0:
+        _ZOOM_LOG_AT = time.time()
+        log(f"{log_prefix}追踪面板 OCR 漏检，任务块 2x 重识别恢复读取"
+            f"（{len(_ZOOM_CACHE_ITEMS)} 行）", "INFO")
     return _ZOOM_CACHE_ITEMS
 
 

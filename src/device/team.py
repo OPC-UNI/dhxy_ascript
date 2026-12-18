@@ -1499,7 +1499,10 @@ def check_team_min(win, min_members=None, allow_kick=False,
     组号暂离队员归队仍照常，只是不再请离超时成员）。
     kick_timeout：暂离超时阈值（秒），None 用默认 5 分钟；修罗设置
     页可配（任务流程按设置传入）。
-    min_members: 人数下限（含自己），None 不检查
+    min_members: 人数下限（含自己，按在场人数计），None 不检查。暂离
+    （召回标记）成员不计入在场人数——游戏按在线/在场人数判定领取资格
+    （2026-12-18 教训：离线队员占第 5 区域被计为 5/5 误判 ready，领取
+    被拒「队伍不足 5 人」循环空转）
     返回 (状态, 描述, 成员列表)；状态：ready 可领取 / wait 队长但人数
     不足 / not_leader 非队长或队长无法判定。
     """
@@ -1551,26 +1554,31 @@ def check_team_min(win, min_members=None, allow_kick=False,
     # 人数与成员信息同帧完成（5 固定区域扫描，首空位截断；面板数据
     # 渲染滞后时内部重截一帧兜底）——不重复开关面板、不取消选中
     ok, members, count = _analyze_panel_frame(win, img)
-    if allow_kick and away_handling and ok:
-        # todo2 暂离处理：组号队员归队 pass +（开关允许时）超时请离。
-        # 面板保持打开按名字记账连踢（从后往前），踢人后重扫成员——
-        # 人数判定用最新值（请离后区域平移）
-        kicked, kick_info = _auto_kick_overdue(
-            win, KICK_AWAY_TIMEOUT if kick_timeout is None else kick_timeout,
-            allow_kick=kick_overdue)
-        if kicked:
-            log(f"[组队] {kick_info}", "SYS")
-        elif kick_info:
-            log(f"[组队] 超时请离未完成: {kick_info}", "WARN")
-        if kicked:
-            img2 = win.capture(force_activate=False)
-            if img2 is None:
-                close_team_panel(win)
-                return "wait", f"{kick_info}（请离后截图失败）", members
-            ok, members, count = _analyze_panel_frame(win, img2)
-            if not ok:
-                close_team_panel(win)
-                return "wait", "成员识别失败（请离后面板数据未渲染）", members
+    away_scan = None
+    if away_handling and ok:
+        if allow_kick:
+            # todo2 暂离处理：组号队员归队 pass +（开关允许时）超时请离。
+            # 面板保持打开按名字记账连踢（从后往前），踢人后重扫成员——
+            # 人数判定用最新值（请离后区域平移）。返回的末次扫描暂离
+            # 列表反映请离后状态，供下方扣除在场人数
+            kicked, kick_info, away_scan = _auto_kick_overdue(
+                win, KICK_AWAY_TIMEOUT if kick_timeout is None else kick_timeout,
+                allow_kick=kick_overdue)
+            if kicked:
+                log(f"[组队] {kick_info}", "SYS")
+            elif kick_info:
+                log(f"[组队] 超时请离未完成: {kick_info}", "WARN")
+            if kicked:
+                img2 = win.capture(force_activate=False)
+                if img2 is None:
+                    close_team_panel(win)
+                    return "wait", f"{kick_info}（请离后截图失败）", members
+                ok, members, count = _analyze_panel_frame(win, img2)
+                if not ok:
+                    close_team_panel(win)
+                    return "wait", "成员识别失败（请离后面板数据未渲染）", members
+        else:
+            away_scan, _reason = _away_member_indices(img)
     close_team_panel(win)
     if not ok:
         return "wait", "成员识别失败（面板数据未渲染）", members
@@ -1582,11 +1590,24 @@ def check_team_min(win, min_members=None, allow_kick=False,
         elif lv:
             member_parts.append(f"? {lv}")
     member_txt = "、".join(member_parts) or "未识别到成员"
-    if min_members is not None and count < min_members:
-        log(f"[组队] 队伍不满足条件: 人数不足（{count}/{min_members}）"
-            f"（当前 {count} 人: {member_txt}）", "WARN")
-        return "wait", f"队伍人数不足（{count}/{min_members}，当前: {member_txt}）", members
-    return "ready", f"队伍满足人数要求（{count} 人: {member_txt}）", members
+    # 暂离（召回标记）成员不计入在场人数：游戏按在线/在场人数判定领取
+    # 资格（2026-12-18 教训：第 5 区域离线队员仍被计为 5/5，检查误判
+    # ready，监控循环「队伍已补齐」与领取被拒空转）。第 1 区域队长不扣
+    away_members = [a for a in (away_scan or []) if 0 < a[0] < count]
+    away_txt = "、".join(
+        f"第 {i + 1} 名" + (f"「{name}」" if name else "")
+        + (f"({race})" if race else "")
+        for i, name, race in away_members)
+    away_note = (f"，其中 {len(away_members)} 人暂离: {away_txt}"
+                 if away_members else "")
+    present = count - len(away_members)
+    if min_members is not None and present < min_members:
+        log(f"[组队] 队伍不满足条件: 人数不足（{present}/{min_members}）"
+            f"（当前 {count} 人: {member_txt}{away_note}）", "WARN")
+        return "wait", (f"队伍人数不足（{present}/{min_members}，当前: "
+                        f"{member_txt}{away_note}）"), members
+    return "ready", (f"队伍满足人数要求（{present} 人: {member_txt}"
+                     f"{away_note}）"), members
 
 
 def diagnose_team_check(win):
@@ -2202,7 +2223,9 @@ def _auto_kick_overdue(win, timeout=KICK_AWAY_TIMEOUT, allow_kick=True):
     allow_kick=False：只做组号暂离队员归队（修罗设置关闭「暂离超时
     自动请离」），不记账、不请离。
     timeout：超时阈值（秒），由任务设置传入（修罗可配，默认 5 分钟）。
-    返回 (已请离数, 描述)；无超时且无异常返回 (0, "")。
+    返回 (已请离数, 描述, 末次扫描暂离列表或None)；无超时且无异常返回
+    (0, "", 末次扫描暂离列表)。末次扫描列表反映请离/归队后的最新面板
+    状态，调用方据此扣除在场人数（暂离成员不计入人数下限）。
     """
     kicked = 0
     parts = []
@@ -2210,17 +2233,18 @@ def _auto_kick_overdue(win, timeout=KICK_AWAY_TIMEOUT, allow_kick=True):
         img = win.capture(force_activate=False)
         if img is None:
             return kicked, ("截图失败" if not kicked
-                            else f"已请离 {'、'.join(parts)}；后续截图失败")
+                            else f"已请离 {'、'.join(parts)}；后续截图失败"), None
         away, reason = _away_member_indices(img)
         if away is None:
-            return kicked, (reason or "召回扫描失败") \
-                if not kicked else f"已请离 {'、'.join(parts)}；重扫失败: {reason}"
+            return kicked, ((reason or "召回扫描失败") if not kicked
+                            else f"已请离 {'、'.join(parts)}；重扫失败: {reason}"), None
         if allow_kick:
             _track_away(away, timeout)
         # todo3 组号处理：暂离队员若是本组号的队员 Tab，切到该 Tab 替其
         # 点「回归队伍」归队（归队成功者离开暂离名单，账本自然移除）；
         # 匹配到的自家队员 Tab 不参与超时请离（归队优先，踢了要重加）
         matched_tabs = set()
+        rejoined = 0
         try:
             from . import tab_group  # 函数内导入：tab_group 顶层不依赖 team
             if tab_group.active():
@@ -2228,8 +2252,19 @@ def _auto_kick_overdue(win, timeout=KICK_AWAY_TIMEOUT, allow_kick=True):
                     win, [n for _i, n, _r in away if n])
                 if pass_info:
                     log(f"[组队] {pass_info}", "SYS" if done else "WARN")
+                rejoined = done
         except Exception as e:
             log(f"[组队] 组号归队 pass 异常: {e}", "WARN")
+        if rejoined:
+            # 归队成功后面板重渲染：重截重扫（旧帧暂离标记已失效），
+            # 返回给调用方的暂离列表须为最新状态
+            img = win.capture(force_activate=False)
+            if img is not None:
+                away2, _reason2 = _away_member_indices(img)
+                if away2 is not None:
+                    away = away2
+                    if allow_kick:
+                        _track_away(away, timeout)
         if not allow_kick:
             break  # 请离开关关闭：组号归队已执行，本轮结束
         overdue = [o for o in _overdue_away(away, timeout)
@@ -2240,7 +2275,7 @@ def _auto_kick_overdue(win, timeout=KICK_AWAY_TIMEOUT, allow_kick=True):
         ok, info = _kick_one(win, idx, name, race, away)
         if not ok:
             return kicked, (info if not kicked
-                            else f"已请离 {'、'.join(parts)}；继续请离失败: {info}")
+                            else f"已请离 {'、'.join(parts)}；继续请离失败: {info}"), away
         kicked += 1
         # 移出账本：按复合身份匹配键（账本键 = (种族, 名字)，不能按
         # 名字裸 pop——名字相同种族不同是不同账目）
@@ -2250,8 +2285,8 @@ def _auto_kick_overdue(win, timeout=KICK_AWAY_TIMEOUT, allow_kick=True):
         parts.append(f"「{name}」")
         log(f"[组队] 暂离成员「{name}」超过 {int(timeout)}s 未归队，已请离", "SYS")
     if kicked:
-        return kicked, f"已请离超时暂离成员: {'、'.join(parts)}"
-    return 0, ""
+        return kicked, f"已请离超时暂离成员: {'、'.join(parts)}", away
+    return 0, "", away
 
 
 # ---- 待接入识别方式的操作 ----

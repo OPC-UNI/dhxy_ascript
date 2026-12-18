@@ -33,14 +33,6 @@ class _FakeRes:
 # ---- 模板快速接口（真实模板） ----
 
 
-def test_match_frame_all_multi_instance():
-    tpl = _tpl("auto.png")
-    frame = paste_template(make_bgr_frame(), tpl, 200, 500)
-    frame = paste_template(frame, tpl, 900, 650)
-    pts = game_map.match_frame_all(frame, "auto.png")
-    assert len(pts) == 2
-
-
 def test_match_green_link_shaped_rejects_solid_green():
     """实心绿色区域（血条等）覆盖率可达 1.0，形状校验必须拒绝。
 

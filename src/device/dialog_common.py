@@ -1220,7 +1220,10 @@ class StoryDialogDismisser:
     ⑤ 对话区无独立绿字选项行（带选项的对话不点）；行内绿色高亮
        （物品名/人名链接与白色正文同一行，如魔王重聚传音石台词）
        不算选项，照常推进（2026-11-15 实机卡死教训，见
-       green_option_row_present）；
+       green_option_row_present）。OCR 行判据之外叠加纯像素判据
+       green_option_row_present_px：OCR 漏读选项行（只读到说话人名）
+       时仍能识别选项对话框，防误点屏把选项对话框关掉（2026-12-18
+       客栈灵龟封印选项对话框实机教训）；
     ⑥ 连续 2 轮询命中（单帧可能是渲染过渡），点击间隔 ≥1s（多屏对话
        逐页推进，防连点）；**换页放行**：上一页点屏快照与当前帧对话
        文字区不同 = 新一页已渲染、上次点击已被对话框消费，跳过 2 轮
@@ -1306,8 +1309,16 @@ class StoryDialogDismisser:
         if dialog_frame_score(img_np) < DIALOG_FRAME_THRESHOLD:
             self._reset_dialog()
             return False
-        if green_option_row_present(img_np, region_items):
-            self._reset_dialog()  # 有绿字选项：不是无选项剧情对话
+        if green_option_row_present(img_np, region_items) \
+                or green_option_row_present_px(np.asarray(img_np)):
+            # 有绿字选项：不是无选项剧情对话。OCR 行判定之外补纯像素判定
+            # （2026-12-18 客栈 13:07:55 实机：灵龟封印选项对话框「消耗灵气，
+            # 破除封印」OCR 只读出说话人「长相思」一行，选项行漏检 → 被
+            # 当成无选项剧情对话点屏幕中间（点选项对话框正文不被消费，
+            # 穿透世界取消寻路、选项对话框被关掉）；任务卡在「根据逍遥散仙
+            # 所示前去破除封印」空等 300s 才重走。像素判据零 OCR 依赖，
+            # 选项行只要渲染出来就能拦住点屏）
+            self._reset_dialog()
             return False
         # 换页快速放行（2026-11-28）：上次点屏时的文字区快照与本帧不同
         # = 新一页已渲染，上次点击已被对话框消费——不必再等 2 轮确认
@@ -1654,7 +1665,8 @@ def clean_task_leftovers(win, prefix="", extra_cleaners=()):
             region_items = [it for it in items
                             if it[2] >= 0.55 and it[1][0] >= dl
                             and it[1][1] >= dt]
-            if green_option_row_present(img_np, region_items):
+            if green_option_row_present(img_np, region_items) \
+                    or green_option_row_present_px(np.asarray(img_np)):
                 option_stuck += 1
                 txt = "/".join(str(it[0])[:16] for it in region_items[:3])
                 last_note = f"残留选项对话框（{txt}），不自动选择"

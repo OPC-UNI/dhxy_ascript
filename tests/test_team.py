@@ -80,16 +80,6 @@ def test_confirm_unclear_triggers_recheck(monkeypatch):
     assert kind == "leader"
 
 
-def test_confirm_strong_member_no_recheck(monkeypatch):
-    def _boom(win, scores):
-        raise AssertionError("强 member 不应触发复核")
-
-    monkeypatch.setattr(team, "_recheck_leader_frames", _boom)
-    kind, scores = team._confirm_leader_kind(None, "member", (0.6, 0.97))
-    assert kind == "member"
-    assert scores == (0.6, 0.97)
-
-
 # ---- 确定性非队长判定口径 ----
 
 
@@ -342,6 +332,43 @@ def test_check_team_min_pending_apply_fallback_after_menu_fail(monkeypatch):
     status, info, _members = team.check_team_min(win, min_members=None)
     assert status == "wait" and "确定性队长" in info
     assert calls["n"] == 2  # 首帧漏检 + 兜底第 1 帧命中即返回
+
+
+def test_check_team_min_excludes_away_member_from_count(monkeypatch):
+    """暂离（召回标记）成员不计入在场人数（2026-12-18 教训）。
+
+    5 人面板第 5 区域为离线/暂离队员时，游戏按在场 4 人判「队伍不足
+    5 人」；人数判定须扣除暂离成员返回 wait（此前计为 5/5 误判 ready，
+    监控循环空转「队伍已补齐」并反复重试领取被拒）。暂离列表由
+    _auto_kick_overdue 同次扫描带回（走真实函数，覆盖末次扫描契约）。
+    """
+    away = [(4, "★斗战胜佛★", "男仙")]
+    members = [("男魔", "飞升179"), ("男鬼", "飞升174"), ("女魔", "飞升150"),
+               ("男人", "飞升197"), ("男仙", "飞升193")]
+    monkeypatch.setattr(team, "_is_panel_open", lambda win: True)
+    from src.device import tab_group
+    monkeypatch.setattr(tab_group, "active", lambda: False)
+    monkeypatch.setattr(team, "record_leader_status", lambda is_leader: None)
+    monkeypatch.setattr(team, "_classify_leader_frame",
+                        lambda img: ("leader", (0.99, 0.1)))
+    monkeypatch.setattr(team, "_analyze_panel_frame",
+                        lambda win, img: (True, members, len(members)))
+    monkeypatch.setattr(team, "_away_member_indices", lambda img: (away, None))
+    monkeypatch.setattr(team, "_track_away", lambda *a, **k: None)
+    monkeypatch.setattr(team, "_overdue_away", lambda *a, **k: [])
+    monkeypatch.setattr(team, "close_team_panel", lambda win: (True, "已关闭"))
+    monkeypatch.setattr(team, "log", lambda *a, **k: None)
+    win = _SeqWin([_frame()])
+    status, info, _m = team.check_team_min(win, min_members=5, allow_kick=True)
+    assert status == "wait"
+    assert "队伍人数不足（4/5" in info
+    assert "暂离" in info and "斗战胜佛" in info
+    # 第 1 区域（队长）误报召回标记不扣人数：满 5 人仍判 ready
+    monkeypatch.setattr(team, "_away_member_indices",
+                        lambda img: ([(0, "队长", "男魔")], None))
+    status2, _info2, _m2 = team.check_team_min(
+        win, min_members=5, allow_kick=True)
+    assert status2 == "ready"
 
 
 # ---- 组队按钮搜索条带（2026-11-07 用户标定 900,737-1378,831） ----

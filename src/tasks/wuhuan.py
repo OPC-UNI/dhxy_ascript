@@ -127,6 +127,13 @@ INTRO_DIALOG_TEXT = "快去帮助他吧"
 # （pending_gone，2026-12-09 用户规则：任务消失且回去领取时即可判定
 # 一次完成；距首次消失已过 8s 补查窗口 + 轮次间隔，不会误计瞬时抖动）
 _congrats_seen_this_follow = False
+# 完成恭喜对话框首句公共前缀（单次「恭喜你完成了一次五环任务…」与每日
+# 「恭喜你完成了今天五环任务」均以此开头）：2026-12-18 实机 OCR 只读出
+# 「恭喜你完成了」（后半句漏读/渲染未全），旧逻辑两个完整标记都不命中 →
+# 落到剧情兜底被当无选项剧情点掉，后续补查漏检并误报「未出现完成恭喜
+# 对话框」。命中前缀即完成类对话框，严禁当剧情对话点屏（剧情兜底
+# known_texts 也并入该前缀作双保险）。
+CONGRATS_PREFIX_TEXT = "恭喜你完成了"
 # ---- 无选项剧情对话点屏推进（2026-11-10 CPU 高峰实测） ----
 # 五环途中的 NPC 剧情台词（如「我被人骗了…20万两银子…」）是标准对话框、
 # 无绿字选项；wuhuan 的 follow 传 skip_texts={} 禁用了通用点屏推进（防
@@ -141,7 +148,9 @@ _give_expected_until = 0.0   # 给与面板预期截止（此窗口内不做剧�
 _last_give_try = 0.0         # 提交装备上次尝试时间（瞬态失败限频，见
                              # GIVE_RETRY_INTERVAL）
 _story_dismisser = StoryDialogDismisser(
-    known_texts=DIALOG_OPTION_MAP,  # 已知选项对话：选项未渲染时只等待
+    # 已知选项对话：选项未渲染时只等待；完成恭喜前缀并入已知文案——
+    # 即使部分识别也绝不被剧情兜底点屏推进（2026-12-18 实机教训）
+    known_texts=tuple(DIALOG_OPTION_MAP) + (CONGRATS_PREFIX_TEXT,),
     allow_dismiss=lambda: time.time() >= _give_expected_until)
 GIVE_ICON = "give_title.png"          # 给与面板标志（横幅「给与」静态标题区，32x114）
 GIVE_BTN_ICON = "give_btn.png"                      # 给与按钮（28.png，OCR 读作「给子」）
@@ -540,6 +549,11 @@ def _wait_completion_dialog(win, timeout=8.0):
                 and not _dialog_text_present(items, CONGRATS_MARK_TEXT):
             return "daily"
         if _dialog_text_present(items, CONGRATS_MARK_TEXT):
+            return "single"
+        if _dialog_text_present(items, CONGRATS_PREFIX_TEXT):
+            # 部分识别（仅读出首句「恭喜你完成了」，2026-12-18 实机）：
+            # 无法区分单次/每日，按单次完成返回（计数正确；每日完成由
+            # 下一轮每日上限/每日完成对话框按游戏口径兜底）
             return "single"
         time.sleep(1.5)
     return None
@@ -1239,6 +1253,18 @@ def _handle_submit_dialog(win, items, img_np):
     if _dialog_text_present(items, COMPLETE_DIALOG_TEXT):
         log(f"[五环] 检测到「{COMPLETE_DIALOG_TEXT}」，今日五环任务已完成", "SYS")
         raise DailyComplete()
+    if _dialog_text_present(items, CONGRATS_PREFIX_TEXT):
+        # 部分识别（2026-12-18 实机：每日完成恭喜只读出首句「恭喜你
+        # 完成了」）：完成类对话框必须按完成信号处理并点屏关闭，不能
+        # 落到下方剧情兜底点掉（点掉后补查落空会误报未出现完成对话框）。
+        # 无法区分单次/每日按单次完成计入；若为每日完成，后续每日上限/
+        # 每日完成对话框流程仍按游戏口径回补并结束。
+        if not _congrats_seen_this_follow:
+            _congrats_seen_this_follow = True
+            log(f"[五环] 检测到完成恭喜对话框（部分识别「{CONGRATS_PREFIX_TEXT}」），"
+                f"本轮完成", "SYS")
+        _click_screen_center(win, times=1, prefix="五环")
+        return True
     # 任务开场白对话（到达 NPC 自动弹出，无选项）：点屏幕中间推进一次
     # （多页对话由下一轮询自愈）。必须先于跟踪绿字处理——开场白与追踪
     # 面板变化常同窗口期出现，不处理会对着打开中的对话框点任务绿字
@@ -1302,11 +1328,9 @@ def _do_give(win):
     return True  # 面板仍在，下次轮询从阶段二继续
 
 
-# 任务块 2x 放大重识别缓存（同一帧的签名/进度键/点击回调共用一次 OCR，
-# 按帧对象身份缓存——follow 每轮询新建帧数组，不会复用旧结论）
-_zoom_cache_ref = None
-_zoom_cache_items = []
-_zoom_cache_log_at = 0.0
+# 任务块 2x 放大重识别（面板 OCR 漏检兜底）：共享缓存在
+# task_tracker.ocr_task_block_zoom_cached（按帧对象 + 任务块裁剪像素
+# 复用，日志统一在缓存内按 10s 节流打一条，此处不重复打）。
 
 
 def _wuhuan_zoom_items(img_np):
@@ -1317,25 +1341,18 @@ def _wuhuan_zoom_items(img_np):
     子目标行整行丢失——文本签名/进度键恒空，follow 不点链接，领取后
     空等 45~160s（两个账号当天均复现）。任务块 2x 放大 + ocr_zoom
     同帧读全（实现与实测见 task_tracker.ocr_task_block_zoom）。
-    同一帧缓存结果：签名与进度键同轮询调用只付一次 OCR（~0.17s）。
+    共享缓存按任务块裁剪像素复用：面板像素未变的多个新帧只做一次
+    2x OCR（~0.17s）。
     不可用/异常返回 []（调用方按原语义退化为「内容不可读」）。
     """
-    global _zoom_cache_ref, _zoom_cache_items, _zoom_cache_log_at
     if img_np is None:
         return []
-    if img_np is _zoom_cache_ref:
-        return _zoom_cache_items
     try:
-        _zoom_cache_items = task_tracker.ocr_task_block_zoom_cached(img_np)
+        return task_tracker.ocr_task_block_zoom_cached(
+            img_np, log_prefix="[五环] ")
     except Exception as e:
         log(f"[五环] 任务块放大重识别异常: {e}", "WARN")
-        _zoom_cache_items = []
-    _zoom_cache_ref = img_np
-    if _zoom_cache_items and time.time() - _zoom_cache_log_at >= 10.0:
-        _zoom_cache_log_at = time.time()
-        log("[五环] 追踪面板 OCR 漏检，任务块 2x 重识别恢复读取"
-            f"（{len(_zoom_cache_items)} 行）", "INFO")
-    return _zoom_cache_items
+        return []
 
 
 def _wuhuan_progress_key(items, img_np):

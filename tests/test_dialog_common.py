@@ -62,7 +62,13 @@ def test_story_dismiss_static_polls_then_click(monkeypatch):
 
 
 def test_story_dismiss_skips_green_option(monkeypatch):
-    """对话区有整行绿字选项（有待点的对话）不点屏。"""
+    """对话区有整行绿字选项（有待点的对话）不点屏。
+
+    2026-12-18 客栈灵龟封印选项对话框：OCR 只读出说话人名「长相思」，
+    选项行漏检——纯像素绿字选项行判据（green_option_row_present_px）
+    必须兜住，否则被当成无选项剧情对话点屏幕中间（选项对话框正文
+    不被消费，穿透世界取消寻路，选项被关掉、任务卡住 300s）。
+    """
     from src.device import task_tracker
     gate, clicks, frame = _dismiss_env(monkeypatch,
                                        green=task_tracker.is_green_text)
@@ -71,6 +77,18 @@ def test_story_dismiss_skips_green_option(monkeypatch):
     for _ in range(3):
         assert gate.try_dismiss(None, _STORY, frame) is False
     assert clicks == []
+
+    # OCR 漏读选项行（items 只有说话人名一行、不绿），但像素上选项行在场
+    l, t, _r, _b = dialog_common.DIALOG_BOX_REGION
+    gate2, clicks2, frame2 = _dismiss_env(
+        monkeypatch, green=task_tracker.is_green_text)
+    gate2._walking = lambda *a, **k: False     # 站定（旧逻辑会点屏幕中间）
+    _paint_rect(frame2, [l + 20, t + 50, l + 220, t + 70],
+                (60, 220, 60), 2000)          # 10 行整行绿字选项
+    speaker = [("长相思", [l + 20, t + 10, l + 90, t + 28], 0.99)]
+    for _ in range(3):
+        assert gate2.try_dismiss(None, speaker, frame2) is False
+    assert clicks2 == []
 
 
 def test_story_dismiss_skips_known_text(monkeypatch):

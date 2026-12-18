@@ -339,6 +339,45 @@ def test_story_dialog_no_click_with_green_option(monkeypatch):
     assert clicks == []
 
 
+def test_partial_congrats_dialog_counted_not_dismissed(monkeypatch):
+    """2026-12-18 实机：完成恭喜对话框 OCR 只读出首句「恭喜你完成了」时
+    必须按完成计入并点屏关闭，不得落到剧情兜底点屏（旧实现被当无选项
+    剧情推进，导致补查漏检并误报「未出现完成恭喜对话框」）。"""
+    items = [("恭喜你完成了", [430, 380, 640, 410], 0.95)]
+    monkeypatch.setattr(wuhuan, "_congrats_seen_this_follow", False)
+    clicks = []
+    monkeypatch.setattr(wuhuan, "_click_screen_center",
+                        lambda win, times=1, prefix="": clicks.append(times))
+    monkeypatch.setattr(wuhuan, "_dismiss_story_dialog",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("完成恭喜对话框不得走剧情点屏")))
+    assert wuhuan._handle_submit_dialog(object(), items, None) is True
+    assert wuhuan._congrats_seen_this_follow is True
+    assert clicks == [1]
+    # 补查窗口同样识别部分文案（返回单次完成，交给补查计入流程）
+    class _Clock:
+        t = 0.0
+
+        def time(self):
+            return self.t
+
+        def sleep(self, sec):
+            self.t += sec
+
+    clock = _Clock()
+    monkeypatch.setattr(wuhuan.time, "time", clock.time)
+    monkeypatch.setattr(wuhuan.time, "sleep", clock.sleep)
+    monkeypatch.setattr(wuhuan, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(wuhuan.game_map, "ocr_region",
+                        lambda img, region: (items, None))
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return object()
+
+    assert wuhuan._wait_completion_dialog(_Win(), timeout=5.0) == "single"
+
+
 def test_combat_fail_wuyi_navigates_and_clicks_npc(monkeypatch):
     """连续战败处理：坐标寻路到洛阳城 (325,104)、点击巫医 NPC、
     等战斗线程点「全部医治和修复」（用户 2026-12-15 规则；共享

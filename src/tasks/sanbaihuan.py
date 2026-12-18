@@ -1039,11 +1039,9 @@ def _stable_give_target(items, text):
     return ""
 
 
-# 任务块 2x 放大重识别缓存（同一帧的签名调用共用一次 OCR，
-# 按帧对象身份缓存——follow 每轮询新建帧数组，不会复用旧结论）
-_SIG_ZOOM_REF = None
-_SIG_ZOOM_ITEMS = []
-_SIG_ZOOM_LOG_AT = 0.0
+# 任务块 2x 放大重识别（面板 OCR 漏检兜底）：共享缓存在
+# task_tracker.ocr_task_block_zoom_cached（按帧对象 + 任务块裁剪像素
+# 复用，日志统一在缓存内按 10s 节流打一条，此处不重复打）。
 
 
 def _task_block_zoom_items(img_np):
@@ -1055,25 +1053,18 @@ def _task_block_zoom_items(img_np):
     目标），follow 外层空签名分支静默等待不点链接，人物原地站定
     >3 分钟（follow 超时 1800s 才结束）。任务块 2x 放大 + ocr_zoom
     同帧读全 4 行（置信度 0.98~1.0，见 task_tracker.ocr_task_block_zoom）。
-    同一帧缓存结果：签名等多处调用只付一次 OCR（~0.17s）。
+    共享缓存按任务块裁剪像素复用：面板像素未变的多个新帧只做一次
+    2x OCR（~0.17s）。
     不可用/异常返回 []（调用方按原语义退化为「内容不可读」）。
     """
-    global _SIG_ZOOM_REF, _SIG_ZOOM_ITEMS, _SIG_ZOOM_LOG_AT
     if img_np is None:
         return []
-    if img_np is _SIG_ZOOM_REF:
-        return _SIG_ZOOM_ITEMS
     try:
-        _SIG_ZOOM_ITEMS = task_tracker.ocr_task_block_zoom_cached(img_np)
+        return task_tracker.ocr_task_block_zoom_cached(
+            img_np, log_prefix=TAG)
     except Exception as e:
         log(f"{TAG}任务块放大重识别异常: {e}", "WARN")
-        _SIG_ZOOM_ITEMS = []
-    _SIG_ZOOM_REF = img_np
-    if _SIG_ZOOM_ITEMS and time.time() - _SIG_ZOOM_LOG_AT >= 10.0:
-        _SIG_ZOOM_LOG_AT = time.time()
-        log(f"{TAG}追踪面板 OCR 漏检，任务块 2x 重识别恢复读取"
-            f"（{len(_SIG_ZOOM_ITEMS)} 行）", "INFO")
-    return _SIG_ZOOM_ITEMS
+        return []
 
 
 def _track_sig_key(items, img_np):

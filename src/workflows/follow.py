@@ -154,6 +154,14 @@ STALL_RECHECK_MAX = 3               # 每轮跟踪最多补点次数（耗尽仍
 STALL_VERIFY_AFTER = 15.0           # 像素判移动持续该秒数后开始坐标复核
 STALL_VERIFY_INTERVAL = 1.2         # 连续两次坐标读数最小间隔（秒，坐标刷新周期）
 STALL_VERIFY_BACKOFF = 5.0          # 已确认移动/已确认站定后的复核间隔（秒）
+# 像素「静止」采信门槛：背景动画场景下 PositionStillness 会偶发 1~2 帧
+# 像素相同（返回 0.5~1s 的仍>0 值），旧 _StillProbe 任一帧 still>0 就清
+# _moving_since → 坐标复核永远等不到连续 verify_after 秒的「移动」，看门狗
+# 延迟 1~2 分钟才触发（2026-12-18 客栈 蓬莱·瀛洲：13:07:57 站定到 13:09:51
+# 才报「寻路停滞 16s」，3 次补点额度只用了 1 次就耗到 300s 超时）。短于该
+# 门槛的像素静止不采信、不清移动计时；真正静止场景仍在 3s 后按静止时长
+# 正常累计（6s 查对话框、15s 补点，时点不变）。
+STALL_PIXEL_STATIC_MIN = 3.0
 BATTLE_RECLICK_VERIFY_AFTER = 3.0   # 战后补点站定复核窗口（秒，宽限 8s 内出结论）
 # 战斗结束后的寻路恢复补点（battle_resume_reclick，五环 2026-11-14 用户
 # 规则）：点任务链接发起的自动寻路会被战斗打断——正常情况战斗胜利后
@@ -325,6 +333,10 @@ class _StillProbe:
         """返回连续静止秒数（像素静止优先；长时像素移动时坐标复核）。"""
         now = time.time() if now is None else now
         still = self._still.seconds(img)
+        if 0 < still < STALL_PIXEL_STATIC_MIN:
+            # 背景动画闪烁的短暂像素静止（见 STALL_PIXEL_STATIC_MIN）：
+            # 不采信、不清移动计时，按「移动」路径继续等待坐标复核
+            still = 0.0
         if still > 0:
             self._moving_since = None
             self._standing_since = None
@@ -1157,21 +1169,20 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
     # 签名退化为标题，任务私有 signature_key 返回 ""（空签名分支不点击
     # 也不作变化信号），人物原地站定。这里统一兜底：任务正文读不出或
     # 签名为空时，同一帧用 task_tracker.ocr_task_block_zoom 重读一次
-    # （按帧对象缓存，~0.17s），成功则以重识别行替换原任务块行——签名、
-    # 进度键、pre_click 解析与点击定位共用完整正文。任务模块不再需要
-    # 各自实现 zoom 回退。
-    zoom_log_at = {"t": 0.0}
-
+    # （按任务块像素缓存，~0.17s），成功则以重识别行替换原任务块行——
+    # 签名、进度键、pre_click 解析与点击定位共用完整正文。任务模块不再
+    # 需要各自实现 zoom 回退。
     def _zoom_items(img_np):
-        """同帧任务块 2x 重识别（懒执行、按帧对象身份缓存）。"""
+        """同帧/同面板像素 2x 重识别（懒执行、按任务块像素缓存）。
+
+        共享缓存按「帧对象 + 任务块裁剪像素」复用：TrackGate 复用面板
+        OCR 结论窗口内多个新帧（面板像素未变）只做一次 2x OCR；日志
+        统一在共享缓存内 10s 节流打一条。
+        """
         if img_np is None:
             return []
-        items_z = task_tracker.ocr_task_block_zoom_cached(img_np)
-        if items_z and time.time() - zoom_log_at["t"] >= 10.0:
-            zoom_log_at["t"] = time.time()
-            log(f"[{prefix}] 追踪面板 OCR 漏检，任务块 2x 重识别恢复读取"
-                f"（{len(items_z)} 行）", "INFO")
-        return items_z
+        return task_tracker.ocr_task_block_zoom_cached(
+            img_np, log_prefix=f"[{prefix}] ")
 
     def _raw_sig(items, img_np, task):
         """当前帧的任务文本签名（signature_key 优先，默认标题+首行）。"""
@@ -1837,6 +1848,14 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     dialog_items, img_np = game_map.ocr_region(
                         img_np_poll, task_tracker.DIALOG_REGION)
                 track_gate.paste_track(img_np_poll, img_np)
+                # 每轮询合并出新列表：extras 链共享帧缓存以 id(items) 作
+                # 「本轮询」键（wubei 显形镜/kezhan/mingwang/sanbaihuan 等，
+                # 见性能规则 1）——TrackGate 复用窗口内 track_items 是
+                # 同一对象，若直接透传会让缓存跨轮询误判为同一次轮询、
+                # 复用陈旧帧与位置（2026-12-18 显形镜行走中被判站定反复
+                # 点寻路链接/半路用镜教训）。仅帧全等复用的 last_poll_items
+                # 分支沿用旧对象（像素全等，缓存复用正确）。2x 兜底缓存
+                # 已按任务块像素复用，不依赖 items 对象身份。
                 items = sorted(track_items + dialog_items, key=lambda x: x[1][1])
                 last_poll_items = (items, img_np)
                 last_poll_img = img_np_poll

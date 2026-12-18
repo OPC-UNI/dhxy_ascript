@@ -320,6 +320,18 @@ def test_known_dialog_table_skips_xinghun_arrive_when_task_active(monkeypatch):
     assert mingwang._click_known_dialog_option(
         object(), [arrive, option], frame) is True
     assert clicked == ["星魂归位！"]
+    # 魔王重聚·魔王二大王交付传音石（2026-12-18 实机 OCR：开场与
+    # 大大王/盘丝娘不同，实际为「老牛派过来的？稀客啊！」）
+    clicked.clear()
+    delivery = [
+        ("魔王二大王", [446, 350, 539, 370], 1.0),
+        ("老牛派过来的？稀客啊！", [437, 381, 598, 401], 1.0),
+        ("这是牛魔王遣我送来的传音石。", [436, 401, 641, 421], 1.0),
+        ("取消", [437, 419, 469, 437], 1.0),
+    ]
+    assert mingwang._click_known_dialog_option(
+        object(), delivery, frame) is True
+    assert clicked == ["这是牛魔王遣我送来的传音石。"]
 
 
 def _patch_cards_with(monkeypatch, overrides):

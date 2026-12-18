@@ -177,11 +177,15 @@ def test_still_probe_real_walking_never_confirms_standing(monkeypatch):
 
 
 def test_stall_watchdog_recovers_with_animated_position_hud(monkeypatch):
-    """位置区背景动画让像素恒判移动时，看门狗仍确认站定并补点任务链接。
+    """位置区背景动画（含闪烁帧）让像素恒判移动时，看门狗仍确认站定并补点。
 
     2026-12-15 实机：玄枢轶闻无对话框原地站定 2~2.5 分钟、五环龙宫
     站定 10 分钟无动作——旧 PositionStillness 对半透明位置标签背后的
-    动画恒返回 0，看门狗永不触发。
+    动画恒返回 0，看门狗永不触发。2026-12-18 客栈 蓬莱·瀛洲再实测：
+    背景动画偶发一两帧像素相同，PositionStillness 返回 0.5s 仍>0 的
+    「静止」，旧 _StillProbe 任一帧仍>0 就清移动计时 → 坐标复核永远
+    等不到连续 15s，13:07:57 站定到 13:09:51 才报停滞（延迟 114s，
+    3 次补点额度只用了 1 次就耗到 300s 超时）。每 4 帧插入一帧静止。
     """
     from src.device import dialog_common
     clock = _Clock()
@@ -237,7 +241,10 @@ def test_stall_watchdog_recovers_with_animated_position_hud(monkeypatch):
     class _AnimatedWin:
         def capture(self, force_activate=False):
             state["n"] += 1
-            return _animated_frame(state["n"])
+            # 背景动画闪烁：每 4 帧重复上一帧（单次 0.5s 像素静止帧，
+            # 模拟蓬莱·瀛洲半透明位置标签背后云/雾动画的偶发静帧）
+            idx = state["n"] - state["n"] // 4
+            return _animated_frame(idx)
 
     ok, info = fw.follow_task(
         _AnimatedWin(), "玄枢轶闻", timeout=25, prefix="玄枢轶闻",
@@ -407,5 +414,90 @@ def test_follow_read_fallback_zoom_recovers_signature(monkeypatch):
         stall_recheck=False)
     assert not ok and "第 1 轮" in info
     assert any("正到处找" in t for t, _r, _s in seen["items"])
+
+
+def test_inner_poll_items_identity_fresh_for_extras(monkeypatch):
+    """行走中面板 OCR 结论复用窗口内，extras 收到的 items 每轮询仍须是
+    新对象（性能规则 1：extras 链共享帧缓存以 id(items) 作「本轮询」键）。
+
+    2026-12-18 实机：行走中 TrackGate 复用同一面板 OCR 结论对象
+    （track_items 跨轮询同一对象），follow 旧改写直接把它透传给 extras，
+    wubei 显形镜 _xj_frame/_xj_pos 缓存把跨轮询误判为同轮询——全屏帧与
+    位置读数冻结数秒，被当作站定（地图门否决反复点寻路链接/半路用镜）。
+    """
+    from src.device import dialog_common
+    clock = _Clock()
+    monkeypatch.setattr(fw, "time", clock)
+    monkeypatch.setattr(dialog_common, "time", clock)
+    monkeypatch.setattr(fw.app_utils, "raise_if_aborted", lambda: None)
+    monkeypatch.setattr(fw.app_utils, "mark_track_walk", lambda: None)
+    monkeypatch.setattr(fw.app_utils, "track_walk_idle_seconds",
+                        lambda: 999.0)
+    monkeypatch.setattr(fw.debug_overlay, "set_phase", lambda *a: None)
+    monkeypatch.setattr(fw.tab_group, "pass_active", False)
+    monkeypatch.setattr(fw.tab_group, "active", lambda: False)
+    monkeypatch.setattr(fw.tab_group, "on_leader_screen", lambda win: True)
+    monkeypatch.setattr(fw, "battle_watch_in_battle", lambda: False)
+    monkeypatch.setattr(fw, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(fw, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(fw, "log", lambda *a, **k: None)
+    monkeypatch.setattr(fw, "_maybe_sheyaoxiang", lambda win: None)
+    monkeypatch.setattr(fw, "abort_if_kicked", lambda *a, **k: False)
+    monkeypatch.setattr(fw.game_map, "ocr_region",
+                        lambda img, region:
+                        ([], np.zeros((831, 1378, 3), np.uint8)))
+    title = ("测试[测试任务]", [20, 230, 190, 254], 0.99)
+    monkeypatch.setattr(fw.task_tracker, "ocr_follow",
+                        lambda img: ([title],
+                                     np.zeros((831, 1378, 3), np.uint8)))
+    task = {"title": "测试[测试任务]",
+            "lines": [("前往某处找甲", [23, 252, 219, 269], 0.99)],
+            "text": "测试前往某处找甲"}
+    monkeypatch.setattr(fw.task_tracker, "group_tasks",
+                        lambda items, xmax: list(items))
+    monkeypatch.setattr(fw.task_tracker, "find_task",
+                        lambda tasks, title_: task if tasks else None)
+    monkeypatch.setattr(fw.task_tracker, "panel_row_xmax", lambda img: 400)
+    monkeypatch.setattr(fw.task_tracker, "task_signature",
+                        lambda t: "测试|前往某处找甲")
+    # TrackGate 在行走中复用面板 OCR 结论：恒返回同一 items 对象
+    panel_items = [title, task["lines"][0]]
+
+    class _Gate:
+        def __init__(self, *a, **k):
+            pass
+
+        def ocr(self, img, **kwargs):
+            return panel_items
+
+        def paste_track(self, img, img_np):
+            pass
+
+    monkeypatch.setattr(fw.task_tracker, "TrackGate", _Gate)
+    clicks = []
+    monkeypatch.setattr(fw.task_tracker, "track_task",
+                        lambda *a, **k: clicks.append(1) or (True, "已点击"))
+    seen_ids = []
+
+    def _extras(win, items, img_np):
+        seen_ids.append(id(items))
+        return True  # 本帧已处理：短路线内层轮询
+
+    state = {"n": 0}
+
+    class _WalkingWin:
+        def capture(self, force_activate=False):
+            state["n"] += 1
+            return _animated_frame(state["n"])
+
+    ok, info = fw.follow_task(
+        _WalkingWin(), "测试任务", timeout=2.0, prefix="测试",
+        extra_dialog_handler=_extras, dialog_option_map={},
+        dialog_option_index_map={}, known_green_options=(), skip_texts={},
+        story_dialog_dismiss=False, dialog_tpl_gate=False,
+        walk_track_skip=True, stall_recheck=False)
+    assert not ok and "超时" in info and len(clicks) == 1
+    assert len(seen_ids) >= 3
+    assert len(set(seen_ids)) == len(seen_ids)
 
 
