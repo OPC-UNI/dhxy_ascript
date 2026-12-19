@@ -132,7 +132,7 @@ class FleetApiMixin(ControlHost):
                     if r.get("can_start")]
             if not rows:
                 return {"status": "error",
-                        "msg": "没有已勾选且已登录的窗口（新窗口默认不勾选，请先加入多开）"}
+                        "msg": "没有已加入多开且已登录的窗口（新窗口默认不加入，请在多开管理中勾选）"}
             # 静默是多窗口并行硬前提（2026-11-22 用户确认）：任一参与角色
             # 关闭静默时，仅允许单窗口运行。
             running_roles = set(self._tm.running_roles())
@@ -205,7 +205,7 @@ class FleetApiMixin(ControlHost):
             if gen is not None and gen != getattr(self, "_fleet_start_gen", gen):
                 return {"status": "error", "msg": "启动已取消"}
             if rid not in window_registry.enabled_roles():
-                return {"status": "error", "msg": "该窗口未勾选参与多开"}
+                return {"status": "error", "msg": "该窗口未加入多开"}
             target = window_registry.resolve_target(rid, hwnd)
             if target is None:
                 return {"status": "error",

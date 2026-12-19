@@ -66,7 +66,7 @@ _PYPROJ_RE = re.compile(rb'^version\s*=\s*"([^"]+)"', re.M)
 RUNTIME_SUSPECT = {
     "task_stats.json", "debug_overlay_state.json",
     "debug_overlay_helper_exit.txt", "config.json", "path_cache.json",
-    "schemes.json", "first_frame.png", "tmp_err_img.png", "tmp_team_err.png",
+    "schemes.json", "first_frame.png", "tmp_err_img.png",
 }
 RUNTIME_SUSPECT_PARTS = (".npz", "capture_diag_", "qi_debug", "logs/")
 

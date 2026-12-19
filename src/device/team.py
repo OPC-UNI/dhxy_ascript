@@ -1136,7 +1136,7 @@ def _analyze_panel_frame(win, img):
 
     面板数据渲染滞后（空位模板判定有人但 OCR 空/空位后有内容）时按
     _SCAN_RETRY_INTERVALS 重截再扫；仍失败返回已得部分结果并打
-    可疑原因日志、存现场帧 tmp_team_err.png 供人工排查。
+    可疑原因日志。
     """
     members, count, ok, reason = _scan_panel_img(img)
     for interval in _SCAN_RETRY_INTERVALS:
@@ -1149,13 +1149,7 @@ def _analyze_panel_frame(win, img):
         members, count, ok, reason = _scan_panel_img(img2)
     if not ok:
         log(f"[组队] 成员扫描可疑: {reason}（重截 {len(_SCAN_RETRY_INTERVALS)} 次"
-            f"仍不明确，现场帧已存 tmp_team_err.png）", "WARN")
-        try:
-            img2 = win.capture(force_activate=False)
-            if img2 is not None:
-                img2.save("tmp_team_err.png")
-        except Exception:
-            pass
+            f"仍不明确）", "WARN")
     return ok, members, count
 
 

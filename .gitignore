@@ -34,7 +34,6 @@ app_pkg/
 pylibs_pkg/
 release_pkg/
 tmp_err_img.png
-tmp_team_err.png
 
 # 启动自检黑帧现场（截屏全黑时保存，供人工排查）
 first_frame.png

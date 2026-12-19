@@ -202,14 +202,21 @@ def save_kicked_detect(on):
     return {"status": "success"}
 
 
-# ---- 自动收尾（退出游戏 / 关机；全局设置，config.json，不进配置方案；一次性） ----
-# 操作 action：exit_game（只停止任务并退出游戏）| shutdown（关机前置 + 关机）。
+# ---- 自动收尾（退出游戏 / 关机；按窗口配置，config.json，不进配置方案；一次性） ----
+# 配置存 config.json 的 auto_shutdown_windows：{角色ID: 配置}（每个窗口独立
+# 设置/触发/取消；"应用到所有窗口"由控制器把同一配置写到全部参与窗口）。
+# 旧版单份配置键 auto_shutdown 在首次读取时迁移到当前角色名下。
+# 操作 action：exit_game（停止任务并退出游戏）| shutdown（关机前置 + 关机）。
 # 触发 trigger：timer（定时：今天晚于当前时间的 HH:MM，过期时刻保存直接拒绝）|
-# complete（所有运行窗口任务都自然结束）。一次只武装一个操作，触发或显式取消
-# 后本次解除（enabled=False），需要重新启用。
+# complete（任务完成：退出游戏看目标窗口，关机看全部运行窗口）。
+# 触发或显式取消后该窗口本次解除（enabled=False），需要重新启用。
 # timer_at 是启用定时触发时算出的今天绝对时间戳（跨重启保留）；非定时/停用
 # 清空。程序未运行期间错过的定时在启动时解除（见 app.auto_shutdown）。
-AUTO_SHUTDOWN_KEY = "auto_shutdown"
+# label 是保存时的窗口显示名（日志/其他窗口已启用提示用）；exit_game 启用时
+# 绑定目标窗口：target_role / target_label / target_hwnd。
+AUTO_SHUTDOWN_KEY = "auto_shutdown_windows"
+AUTO_SHUTDOWN_LEGACY_KEY = "auto_shutdown"
+AUTO_SHUTDOWN_GLOBAL_ROLE = "_global"  # 未选中任何游戏窗口时的全局回退键（仅关机）
 AUTO_SHUTDOWN_ACTIONS = ("shutdown", "exit_game")
 AUTO_SHUTDOWN_TRIGGERS = ("timer", "complete")
 AUTO_SHUTDOWN_DEFAULT_ACTION = "shutdown"
@@ -235,9 +242,16 @@ def shutdown_timestamp_today(hhmm, now=None):
     return now_dt.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
 
 
-def load_auto_shutdown():
-    """读取自动收尾配置（归一化；非定时触发/未启用时 timer_at 为 None）。"""
-    raw = KeyValue.get(AUTO_SHUTDOWN_KEY, None)
+def _default_auto_shutdown_entry():
+    return {"enabled": False, "action": AUTO_SHUTDOWN_DEFAULT_ACTION,
+            "trigger": AUTO_SHUTDOWN_DEFAULT_TRIGGER,
+            "time": AUTO_SHUTDOWN_DEFAULT_TIME, "timer_at": None,
+            "label": "", "target_role": "", "target_label": "",
+            "target_hwnd": 0}
+
+
+def _norm_auto_shutdown_entry(raw, role=""):
+    """归一化单个窗口的自动收尾配置。"""
     raw = raw if isinstance(raw, dict) else {}
     enabled = _as_bool(raw.get("enabled", False))
     action = raw.get("action")
@@ -255,16 +269,72 @@ def load_auto_shutdown():
         timer_at = None
     if not enabled or trigger != "timer":
         timer_at = None
+    label = str(raw.get("label") or raw.get("target_label") or "")
+    target_role = str(raw.get("target_role") or "")
+    target_label = str(raw.get("target_label") or "")
+    try:
+        target_hwnd = int(raw.get("target_hwnd") or 0)
+    except (TypeError, ValueError):
+        target_hwnd = 0
+    if not enabled or action != "exit_game":
+        target_role, target_label, target_hwnd = "", "", 0
+    elif not target_role and role and role != AUTO_SHUTDOWN_GLOBAL_ROLE:
+        target_role = role
     return {"enabled": enabled, "action": action, "trigger": trigger,
-            "time": time_str, "timer_at": timer_at}
+            "time": time_str, "timer_at": timer_at, "label": label,
+            "target_role": target_role, "target_label": target_label,
+            "target_hwnd": target_hwnd}
+
+
+def load_auto_shutdown_windows():
+    """读取全部窗口的自动收尾配置：{role_id: cfg}（含未启用记录用于回显）。
+
+    旧版单份配置（auto_shutdown 为单个 dict）首次读取时迁移到当前角色
+    （无角色时落到全局键），之后不再读取旧键。
+    """
+    raw = KeyValue.get(AUTO_SHUTDOWN_KEY, None)
+    windows = {}
+    if isinstance(raw, dict):
+        for role, entry in raw.items():
+            rid = str(role or "")
+            if not rid or not isinstance(entry, dict):
+                continue
+            windows[rid] = _norm_auto_shutdown_entry(entry, rid)
+    if not windows:
+        legacy = KeyValue.get(AUTO_SHUTDOWN_LEGACY_KEY, None)
+        if isinstance(legacy, dict) and any(
+                k in legacy for k in ("enabled", "action", "trigger")):
+            rid = str(legacy.get("target_role")
+                      or user_data.current_role_id()
+                      or AUTO_SHUTDOWN_GLOBAL_ROLE)
+            windows[rid] = _norm_auto_shutdown_entry(legacy, rid)
+            _kv_save(AUTO_SHUTDOWN_KEY, windows)
+    return windows
+
+
+def load_auto_shutdown(role=None):
+    """读取指定窗口（默认当前角色）的自动收尾配置；无记录返回默认值。"""
+    rid = str(role or user_data.current_role_id()
+              or AUTO_SHUTDOWN_GLOBAL_ROLE)
+    windows = load_auto_shutdown_windows()
+    if rid in windows:
+        return dict(windows[rid])
+    return _default_auto_shutdown_entry()
 
 
 def save_auto_shutdown(enabled=None, action=None, trigger=None,
-                       time_str=None, now=None):
-    """保存自动收尾配置：启用 + 定时触发时要求 HH:MM 为今天晚于当前的时刻
-    （已过直接拒绝，不滚到明天），timer_at 取今天该时刻；停用/任务完成触发
-    清空 timer_at。返回 {"status", ...}。"""
-    cur = load_auto_shutdown()
+                       time_str=None, now=None, target_role=None,
+                       target_label=None, target_hwnd=None, label=None,
+                       role=None):
+    """保存某个窗口的自动收尾配置（role 缺省为当前角色/全局键）。
+
+    启用 + 定时触发时要求 HH:MM 为今天晚于当前的时刻（已过直接拒绝）；
+    停用/任务完成触发清空 timer_at。退出游戏启用时必须带目标窗口身份
+    （角色 ID 或句柄），目标随配置持久化。返回 {"status", ...}。"""
+    rid = str(role or target_role or user_data.current_role_id()
+              or AUTO_SHUTDOWN_GLOBAL_ROLE)
+    windows = load_auto_shutdown_windows()
+    cur = windows.get(rid) or _default_auto_shutdown_entry()
     enabled = cur["enabled"] if enabled is None else _as_bool(enabled)
     action = cur["action"] if action is None else str(action)
     if action not in AUTO_SHUTDOWN_ACTIONS:
@@ -278,6 +348,28 @@ def save_auto_shutdown(enabled=None, action=None, trigger=None,
         if trigger == "timer":
             return {"status": "error", "msg": "定时时刻格式无效（需 HH:MM）"}
         norm_time = cur["time"]  # 非定时触发时忽略空/非法时间，保留旧值
+    label = cur["label"] if label is None else str(label)
+    target_role = cur["target_role"] if target_role is None else str(target_role)
+    target_label = cur["target_label"] if target_label is None else str(target_label)
+    if target_hwnd is None:
+        target_hwnd = cur["target_hwnd"]
+    else:
+        try:
+            target_hwnd = int(target_hwnd or 0)
+        except (TypeError, ValueError):
+            target_hwnd = 0
+    if not enabled or action != "exit_game":
+        target_role, target_label, target_hwnd = "", "", 0
+    elif not (target_role or target_hwnd):
+        if rid and rid != AUTO_SHUTDOWN_GLOBAL_ROLE:
+            target_role = rid
+        else:
+            return {"status": "error",
+                    "msg": "未选中游戏窗口，无法设置退出游戏，请先选择窗口"}
+    if action == "exit_game" and not target_label and target_role:
+        target_label = label
+    if not label and action == "exit_game":
+        label = target_label
     timer_at = None
     now_ts = time.time() if now is None else float(now)
     if enabled and trigger == "timer":
@@ -289,9 +381,12 @@ def save_auto_shutdown(enabled=None, action=None, trigger=None,
                            f"请选择今天更晚的时刻"}
         timer_at = target
     cfg = {"enabled": bool(enabled), "action": action, "trigger": trigger,
-           "time": norm_time, "timer_at": timer_at}
-    _kv_save(AUTO_SHUTDOWN_KEY, cfg)
-    return {"status": "success", **cfg}
+           "time": norm_time, "timer_at": timer_at, "label": label,
+           "target_role": target_role, "target_label": target_label,
+           "target_hwnd": target_hwnd}
+    windows[rid] = cfg
+    _kv_save(AUTO_SHUTDOWN_KEY, windows)
+    return {"status": "success", "role": rid, **cfg}
 
 
 # ---- 软件更新（系统页「关于」；config.json 持久化，覆盖升级保留） ----

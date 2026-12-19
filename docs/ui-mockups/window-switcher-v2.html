@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>窗口名录 · 方案 A 设计稿</title>
+<style>
+    /* 实机尺寸 720×560，沿用 control_window.html 的 design tokens 与水墨语言
+       （印章 / 宣纸 / 竹青 / 楷体题签 / Consolas 数字） */
+    * { box-sizing: border-box; }
+    :root {
+        --bg: #0E1411; --panel: #161D18; --panel2: #1D261F;
+        --border: #2B352E; --border2: #3A463E;
+        --text: #D8DED8; --text-dim: #8B948C;
+        --accent: #2FBF71; --accent-dim: #1F8A53;
+        --gold: #C9A15C; --danger: #E5484D; --danger-text: #F2777A;
+        --seal: #C0392B; --seal-text: #E57466; --team: #5C9BD1; --seal-ink: #0E1411;
+        --progress-tint: rgba(47, 191, 113, 0.12);
+        --tb-hover: rgba(255, 255, 255, 0.08);
+        --shadow: rgba(0, 0, 0, 0.5);
+        --shadow-soft: rgba(0, 0, 0, 0.28);
+    }
+    .light {
+        --bg: #F4F1E8; --panel: #FBF9F2; --panel2: #F0EDE0;
+        --border: #E2DCC9; --border2: #CFC8B0;
+        --text: #2E2B23; --text-dim: #6E6A5C;
+        --accent: #177A46; --accent-dim: #1E8F57;
+        --gold: #8A6A2E; --danger: #C23B33; --danger-text: #C23B33;
+        --seal: #B3352F; --seal-text: #B3352F; --team: #3A6EA5; --seal-ink: #FFFFFF;
+        --progress-tint: rgba(23, 122, 70, 0.10);
+        --tb-hover: rgba(0, 0, 0, 0.06);
+        --shadow: rgba(0, 0, 0, 0.18);
+        --shadow-soft: rgba(0, 0, 0, 0.08);
+    }
+    body {
+        margin: 0; padding: 20px 24px;
+        background: #26272b; color: #ddd;
+        font-family: "微软雅黑"; font-size: 13px;
+    }
+    .note { width: 720px; margin: 0 0 16px 2px; font: 12px/1.6 "微软雅黑"; color: #9ba0a8; }
+    .shot { width: 720px; margin: 0 0 24px; }
+    .shot-label { font: 12px/1.5 "微软雅黑"; color: #b9bdc4; margin: 0 0 7px 2px; }
+    .shot-label b { color: #e8e2d4; font-weight: 600; }
+    .frame {
+        width: 720px; height: 560px; overflow: hidden; position: relative;
+        display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+        border: 1px solid #3b3d43; border-radius: 4px;
+    }
+    .frame *, .frame *::before, .frame *::after { box-sizing: border-box; }
+    .frame ::-webkit-scrollbar { width: 5px; height: 5px; }
+    .frame ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 3px; }
+
+    /* ---- 自绘标题栏 ---- */
+    .titlebar {
+        height: 32px; min-height: 32px; flex-shrink: 0;
+        display: flex; align-items: stretch; gap: 6px; padding-left: 6px;
+        background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .tb-toggle {
+        width: 28px; height: 26px; align-self: center; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        color: var(--text-dim);
+    }
+    .tb-toggle svg { width: 16px; height: 16px; display: block; }
+    .tb-icon {
+        width: 16px; height: 16px; align-self: center; flex-shrink: 0;
+        border-radius: 3px; background: var(--seal); color: #fff;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-family: KaiTi, STKaiti, "楷体", serif; font-size: 11px;
+    }
+    .tb-title {
+        flex: 1; min-width: 0; align-self: center;
+        font-size: 12px; color: var(--text);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .tb-pin {
+        width: 30px; height: 26px; align-self: center; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        color: var(--text-dim);
+    }
+    .tb-pin svg { width: 15px; height: 15px; display: block; }
+    .win-ctrl { display: flex; align-items: center; align-self: center; gap: 2px; flex-shrink: 0; margin-left: auto; }
+    .win-btn {
+        width: 30px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
+        color: var(--text); font-size: 13px; line-height: 1;
+    }
+    .win-btn.close { font-size: 14px; }
+
+    /* ---- 整体布局 ---- */
+    .app { display: flex; width: 100%; flex: 1; min-height: 0; }
+    .sidebar {
+        width: 148px; min-width: 148px; flex-shrink: 0;
+        background: var(--panel); border-right: 1px solid var(--border);
+        display: flex; flex-direction: column;
+    }
+    .brand { height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+    .brand-seal {
+        width: 30px; height: 30px; flex-shrink: 0; border-radius: 5px;
+        background: var(--seal); color: #fff;
+        display: flex; align-items: center; justify-content: center;
+        font-family: KaiTi, STKaiti, "楷体", serif; font-size: 19px;
+        transform: rotate(-3deg);
+    }
+    .brand-text { display: flex; flex-direction: column; line-height: 1.25; }
+    .brand-name { font-family: KaiTi, STKaiti, "楷体", serif; font-size: 16px; }
+    .brand-sub { font-size: 10px; color: var(--text-dim); }
+    .nav-items { flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; }
+    .nav-item {
+        display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+        border-radius: 6px; color: var(--text-dim); font-size: 13px;
+    }
+    .nav-item svg { width: 17px; height: 17px; flex-shrink: 0; }
+    .nav-item.active { color: var(--accent); background: var(--progress-tint); }
+    .side-footer {
+        height: 66px; flex-shrink: 0; padding: 0 12px; border-top: 1px solid var(--border);
+        font-size: 11px; color: var(--text-dim); display: flex; flex-direction: column;
+        justify-content: center; gap: 6px;
+    }
+    .side-row { display: flex; align-items: center; justify-content: space-between; }
+    .join-group svg { width: 15px; height: 15px; color: var(--text-dim); }
+
+    /* ---- 主列 / 顶栏 ---- */
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+    .top-bar {
+        height: 52px; min-height: 52px; flex-shrink: 0;
+        display: flex; align-items: center; gap: 8px; padding: 0 12px;
+        background: var(--panel); border-bottom: 1px solid var(--border);
+        user-select: none;
+    }
+    .top-spacer { flex: 1; }
+    .btn-primary {
+        min-width: 108px; height: 34px; padding: 0 16px; border-radius: 7px;
+        border: 1px solid var(--danger); background: var(--danger); color: #fff;
+        font-size: 14px; font-weight: bold; letter-spacing: 2px;
+        font-family: "微软雅黑"; cursor: pointer;
+    }
+    .btn-primary.start { border-color: var(--accent); background: var(--accent); color: #06200F; }
+    .light .btn-primary.start { color: #fff; }
+    .tabs-manage {
+        display: inline-flex; align-items: center; justify-content: center;
+        flex-shrink: 0; width: 24px; height: 24px; border-radius: 5px;
+        border: 1px solid var(--border2); background: var(--panel2);
+        color: var(--text-dim);
+    }
+    .tabs-manage svg { width: 14px; height: 14px; display: block; }
+
+    /* 状态点：运行=竹青实心；待命=空心墨环；错误=朱红实心 */
+    .dot {
+        width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+        background: transparent; border: 1.5px solid var(--border2);
+    }
+    .dot.running { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 3px var(--progress-tint); }
+    .dot.error { background: var(--danger); border-color: var(--danger); }
+
+    /* 阶段徽章（沿用现有 .phase-chip） */
+    .phase-chip {
+        display: inline-flex; align-items: center; flex-shrink: 0; white-space: nowrap;
+        padding: 0 7px; height: 18px; border-radius: 9px; font-size: 10px;
+        border: 1px solid var(--border2); color: var(--text-dim); background: var(--panel2);
+    }
+    .phase-chip.battle { color: var(--seal); border-color: var(--seal); background: transparent; }
+    .phase-chip.run { color: var(--accent); border-color: var(--accent); background: var(--progress-tint); }
+    .phase-chip.idle { color: var(--text-dim); border-color: var(--border2); background: transparent; }
+
+    /* ================================================================
+       窗口切换器（顶栏）
+       ================================================================ */
+    /* 翻页器：‹ [题签] › 三段一体，1px 描边 + 细分隔线 */
+    .pager {
+        display: inline-flex; align-items: stretch; height: 32px; flex-shrink: 1;
+        min-width: 0; border: 1px solid var(--border2); border-radius: 7px;
+        background: var(--panel2); overflow: hidden;
+        transition: border-color .16s ease;
+    }
+    .pager.open { border-color: var(--accent); }
+    .pager-btn {
+        width: 26px; padding: 0; flex-shrink: 0; border: none; background: transparent;
+        color: var(--text-dim); cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center;
+        transition: color .15s ease;
+    }
+    .pager-btn svg { width: 13px; height: 13px; display: block; }
+    .pager-btn:hover { color: var(--text); box-shadow: inset 0 0 0 999px var(--tb-hover); }
+    .pager-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+    .pager-main {
+        display: flex; align-items: center; gap: 6px; min-width: 0;
+        padding: 0 8px 0 10px; border: none; background: transparent;
+        border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+        font-family: "微软雅黑"; cursor: pointer;
+        transition: background .15s ease;
+    }
+    .pager-main:hover { box-shadow: inset 0 0 0 999px var(--tb-hover); }
+    .pager-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .pager.open .pager-main { background: var(--progress-tint); box-shadow: none; }
+    .pager-server {
+        font-size: 11px; color: var(--text-dim); white-space: nowrap; flex-shrink: 0;
+        margin-right: -2px;
+    }
+    .pager-role {
+        font-family: KaiTi, STKaiti, "楷体", serif; font-size: 16px; line-height: 1;
+        color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        min-width: 0; padding-bottom: 1px;
+    }
+    .pager-prog { font: 11px Consolas, monospace; color: var(--accent); flex-shrink: 0; }
+    .pager-main.idle .pager-prog { color: var(--text-dim); }
+    .pager-caret {
+        width: 10px; height: 10px; flex-shrink: 0; color: var(--text-dim);
+        transition: transform .16s cubic-bezier(.2,.7,.3,1), color .16s ease;
+    }
+    .pager.open .pager-caret { transform: rotate(180deg); color: var(--accent); }
+    .pager-pos { font: 11px Consolas, monospace; color: var(--text-dim); flex-shrink: 0; margin-left: 2px; }
+    @media (max-width: 640px) { .frame .pager-server { display: none; } }
+    .pager-pos b { font-weight: 400; color: var(--text); }
+
+    /* 窗口名录：宣纸卡片 + 楷体标题 + 账册式双行条目 */
+    .roster {
+        position: absolute; left: 12px; top: 52px; width: 332px; max-width: calc(100% - 24px); z-index: 20;
+        background: var(--panel); border: 1px solid var(--border2);
+        border-radius: 8px; overflow: hidden;
+        box-shadow: 0 2px 6px var(--shadow-soft), 0 12px 28px var(--shadow);
+    }
+    .roster-head {
+        height: 34px; padding: 0 12px; display: flex; align-items: center;
+        justify-content: space-between; border-bottom: 1px solid var(--border);
+    }
+    .roster-title {
+        font-family: KaiTi, STKaiti, "楷体", serif; font-size: 15px; letter-spacing: 1.5px;
+        color: var(--text); line-height: 1;
+    }
+    .roster-count { font-size: 11px; color: var(--text-dim); }
+    .roster-count b { color: var(--text); font-weight: 400; }
+    .roster-rows { max-height: 264px; overflow-y: auto; }
+    .roster-row {
+        display: flex; align-items: center; gap: 9px; height: 44px;
+        padding: 0 10px 0 12px; border-bottom: 1px solid var(--border);
+        position: relative; cursor: pointer;
+        transition: background .12s ease;
+    }
+    .roster-row:last-child { border-bottom: none; }
+    .roster-row:hover { background: var(--panel2); }
+    .roster-row.cursor { background: var(--panel2); }
+    .roster-row.current {
+        background: var(--progress-tint);
+        box-shadow: inset 3px 0 0 0 var(--accent);
+    }
+    .roster-row.current:hover { background: var(--progress-tint); }
+    .roster-row.current.cursor { background: var(--progress-tint); }
+    .rr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .rr-line1 { display: flex; align-items: baseline; gap: 2px; min-width: 0; white-space: nowrap; }
+    .rr-server {
+        font-size: 11px; color: var(--text-dim); flex-shrink: 0; letter-spacing: .3px;
+        max-width: 70px; overflow: hidden; text-overflow: ellipsis;
+    }
+    .rr-role {
+        font-family: KaiTi, STKaiti, "楷体", serif; font-size: 15.5px; line-height: 18px;
+        color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0;
+        padding-bottom: 1px;
+    }
+    .roster-row.current .rr-role { font-weight: 700; }
+    .rr-line2 {
+        display: flex; align-items: center; gap: 4px; height: 14px;
+        font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden;
+    }
+    .rr-phase.battle { color: var(--seal-text); }
+    .rr-phase.run { color: var(--accent); }
+    .rr-phase.err { color: var(--danger-text); }
+    .rr-phase.idle { color: var(--text-dim); }
+    .rr-sep { opacity: .45; }
+    .rr-prog {
+        width: 44px; text-align: right; font: 11px Consolas, monospace;
+        color: var(--text-dim); flex-shrink: 0;
+    }
+    .roster-row.current .rr-prog { color: var(--accent); }
+    .rr-seal {
+        width: 18px; height: 18px; border-radius: 2px; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-family: KaiTi, STKaiti, "楷体", serif; font-size: 12px; line-height: 1;
+        color: #fff; background: var(--seal);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+    }
+    .rr-seal.empty { background: transparent; box-shadow: none; }
+    .roster-foot {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 6px 12px 7px; border-top: 1px solid var(--border);
+        font-size: 10px; color: var(--text-dim); white-space: nowrap;
+    }
+    .roster-foot .keys { font-family: Consolas, "微软雅黑", monospace; }
+
+    /* ---- 页面容器 / 卡片（沿用 v1 设计稿） ---- */
+    .page {
+        flex: 1; min-height: 0; overflow: hidden;
+        display: flex; flex-direction: column; gap: 10px; padding: 12px;
+    }
+    .card {
+        width: 100%; display: flex; flex-direction: column; gap: 8px;
+        background: var(--panel); border: 1px solid var(--border);
+        border-radius: 8px; padding: 12px; flex-shrink: 0;
+    }
+    .status-card { flex-direction: row; align-items: center; gap: 12px; padding: 12px; }
+    .seal {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        width: 58px; height: 58px; border-radius: 6px; border: 2px solid var(--seal);
+        font-family: KaiTi, STKaiti, "楷体", serif; font-size: 16px; line-height: 1.15;
+        background: var(--seal); color: #fff; transform: rotate(-3deg); flex-shrink: 0;
+    }
+    .seal.idle {
+        background: transparent; color: var(--text-dim); border-color: var(--border2);
+        letter-spacing: 0;
+    }
+    .status-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+    .status-line1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .status-name { font-size: 14px; font-weight: 600; color: var(--text);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rid { font-size: 10px; color: var(--text-dim); font-family: Consolas, monospace; flex-shrink: 0; }
+    .status-meta { display: flex; align-items: center; gap: 7px; font-size: 12px;
+        color: var(--text-dim); min-width: 0; }
+    .status-meta .task { color: var(--text); }
+    .status-meta .sep { opacity: .5; }
+    .progress-line { display: flex; align-items: center; gap: 8px; }
+    .bar { flex: 1; min-width: 0; height: 7px; border-radius: 4px; background: var(--panel2); overflow: hidden; }
+    .bar > i { display: block; height: 100%; background: var(--accent-dim); border-radius: 4px; }
+    .pnum { font: 11px Consolas, monospace; color: var(--text-dim); flex-shrink: 0; }
+    .status-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; }
+    .btn {
+        min-width: 64px; height: 28px; padding: 0 12px; border-radius: 6px;
+        border: 1px solid var(--border2); background: var(--panel2); color: var(--text);
+        font-size: 12px; font-family: "微软雅黑"; cursor: pointer;
+    }
+    .btn.stop { color: var(--danger-text); border-color: var(--danger); }
+    .btn.start { color: var(--accent); border-color: var(--accent); background: var(--progress-tint); }
+    .scheme-inline {
+        height: 24px; max-width: 118px; padding: 0 6px; border-radius: 5px;
+        background: var(--panel2); color: var(--text-dim);
+        border: 1px solid var(--border2); font-size: 11px; font-family: "微软雅黑";
+    }
+    .queue-card { flex: 1; min-height: 0; }
+    .queue-head { display: flex; align-items: center; gap: 8px; }
+    .card-title { color: var(--accent); font-size: 13px; }
+    .queue-owner {
+        font-size: 11px; color: var(--text-dim); padding: 0 6px; border-radius: 8px;
+        border: 1px solid var(--border2); white-space: nowrap;
+    }
+    .queue-summary { margin-left: auto; font: 11px Consolas, monospace; color: var(--text-dim); white-space: nowrap; }
+    .queue-row {
+        display: flex; align-items: center; gap: 8px; padding: 7px 4px;
+        border-bottom: 1px solid var(--border); border-radius: 4px;
+    }
+    .queue-row:last-child { border-bottom: none; }
+    .queue-row.active { background: var(--progress-tint); }
+    .queue-state { width: 16px; text-align: center; flex-shrink: 0; font-size: 12px; color: var(--text-dim); }
+    .queue-row.active .queue-state { color: var(--accent); }
+    .queue-name { width: 60px; flex-shrink: 0; font-size: 13px; }
+    .queue-row.active .queue-name { color: var(--accent); }
+    .queue-prog { flex: 1; min-width: 0; height: 7px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
+    .queue-prog > i { display: block; height: 100%; background: var(--accent-dim); }
+    .queue-text { width: 74px; text-align: right; font: 12px Consolas, monospace; color: var(--text-dim); flex-shrink: 0; }
+    .log-card { padding: 0; overflow: hidden; }
+    .log-head { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 12px; }
+    .log-title { color: var(--accent); }
+    .log-owner { font-size: 11px; color: var(--text-dim); }
+    .log-filter { display: inline-flex; gap: 4px; margin-left: 4px; }
+    .chip-btn {
+        height: 20px; padding: 0 8px; border-radius: 10px;
+        border: 1px solid var(--border2); background: var(--panel2);
+        color: var(--text-dim); font-size: 11px;
+    }
+    .chip-btn.on { color: var(--accent); border-color: var(--accent); background: var(--progress-tint); }
+    .log-meta { margin-left: auto; font: 10px Consolas, monospace; color: var(--text-dim); }
+    .log-body {
+        height: 118px; overflow: hidden; padding: 4px 12px 6px;
+        border-top: 1px solid var(--border);
+        font: 10.5px/1.65 Consolas, "微软雅黑", monospace; white-space: pre-wrap;
+        color: var(--text);
+    }
+    .log-body .t { color: var(--text-dim); }
+</style>
+</head>
+<body>
+
+<div class="note">方案 A · 窗口名录（720×560 实机尺寸，浅色 / 深色）</div>
+
+<!-- 画面 1：收起态 · 运行中 -->
+<div class="shot">
+    <div class="shot-label"><b>收起态</b>　‹ 题签 › 三段翻页器：点中间展开名录，点两侧切相邻窗口；1/5 为固定顺序中的位置</div>
+    <div class="frame light">
+        <div class="titlebar">
+            <span class="tb-toggle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><path d="M16 9l-3 3 3 3"/></svg></span>
+            <span class="tb-icon">啄</span>
+            <span class="tb-title">啄木鸟</span>
+            <span class="tb-pin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
+            <div class="win-ctrl"><span class="win-btn">–</span><span class="win-btn">□</span><span class="win-btn close">×</span></div>
+        </div>
+        <div class="app">
+            <nav class="sidebar">
+                <div class="brand">
+                    <div class="brand-seal">啄</div>
+                    <div class="brand-text"><span class="brand-name">啄木鸟</span><span class="brand-sub">大话2自动化助手</span></div>
+                </div>
+                <div class="nav-items">
+                    <div class="nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>运 行</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span>任 务</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg><span>设 置</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg><span>成 就</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span>消 息</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>系 统</span></div>
+                </div>
+                <div class="side-footer">
+                    <div class="side-row"><span>● 授权：已激活</span></div>
+                    <div class="side-row"><span>2.15.2</span><span class="join-group"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span></div>
+                </div>
+            </nav>
+            <div class="main">
+                <header class="top-bar">
+                    <div class="pager">
+                        <button class="pager-btn" title="上一个窗口：东方明珠「白衣渡江」"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+                        <button class="pager-main" aria-haspopup="listbox" aria-expanded="false" title="窗口名录">
+                            <span class="dot running"></span>
+                            <span class="pager-server">一生所爱</span>
+                            <span class="pager-role">「长相思」</span>
+                            <span class="pager-prog">51/100</span>
+                            <svg class="pager-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                        </button>
+                        <button class="pager-btn" title="下一个窗口：傲雪凌霜「可乐可口」"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
+                    </div>
+                    <span class="pager-pos"><b>1</b>/5</span>
+                    <span class="top-spacer"></span>
+                    <span class="tabs-manage" title="多开管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
+                    <button class="btn-primary">全部停止</button>
+                </header>
+                <div class="page">
+                    <div class="card status-card">
+                        <div class="seal"><span>运</span><span>行</span><span>中</span></div>
+                        <div class="status-main">
+                            <div class="status-line1"><span class="status-name">一生所爱「长相思」</span><span class="rid">ID 286958560</span></div>
+                            <div class="status-meta"><span class="phase-chip battle">战斗中</span><span class="task">修罗</span><span class="sep">·</span><span>第 37 场</span><span class="sep">·</span><span>队伍 5 人</span></div>
+                            <div class="progress-line"><span class="bar"><i style="width:51%"></i></span><span class="pnum">51/100 · 51%</span></div>
+                        </div>
+                        <div class="status-actions"><button class="btn stop">停止本窗口</button><select class="scheme-inline"><option>修罗五倍双百</option></select></div>
+                    </div>
+                    <div class="card queue-card">
+                        <div class="queue-head"><span class="card-title">任务队列</span><span class="queue-owner">本窗口</span><span class="queue-summary">今日 51/200</span></div>
+                        <div class="queue-row active"><span class="queue-state">▶</span><span class="queue-name">修罗</span><span class="queue-prog"><i style="width:51%"></i></span><span class="queue-text">51/100</span></div>
+                        <div class="queue-row"><span class="queue-state">·</span><span class="queue-name">五倍</span><span class="queue-prog"><i style="width:0%"></i></span><span class="queue-text">0/100</span></div>
+                    </div>
+                    <div class="card log-card">
+                        <div class="log-head"><span class="log-title">运行日志</span><span class="log-owner">一生所爱「长相思」</span><span class="log-filter"><span class="chip-btn on">本窗口</span><span class="chip-btn">全部</span></span><span class="log-meta">1240 行</span></div>
+                        <div class="log-body"><span class="t">14:22:07</span> [修罗] 第 37 场战斗开始
+<span class="t">14:22:19</span> [修罗] 战斗胜利，今日 51/100
+<span class="t">14:22:20</span> [导航] 前往 灵兽村 (112, 48)
+<span class="t">14:22:26</span> [巫医] 队伍状态良好，跳过</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 画面 2：展开态 · 窗口名录 -->
+<div class="shot">
+    <div class="shot-label"><b>展开态 · 窗口名录</b>　当前行：淡底 + 左竖条 + 朱印「当」；第二行为悬停/键盘光标（仅加深纸底，无描边）；每行是「服务器 · 楷体角色名 / 状态 · 任务」双行题签</div>
+    <div class="frame light">
+        <div class="titlebar">
+            <span class="tb-toggle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><path d="M16 9l-3 3 3 3"/></svg></span>
+            <span class="tb-icon">啄</span>
+            <span class="tb-title">啄木鸟</span>
+            <span class="tb-pin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
+            <div class="win-ctrl"><span class="win-btn">–</span><span class="win-btn">□</span><span class="win-btn close">×</span></div>
+        </div>
+        <div class="app">
+            <nav class="sidebar">
+                <div class="brand">
+                    <div class="brand-seal">啄</div>
+                    <div class="brand-text"><span class="brand-name">啄木鸟</span><span class="brand-sub">大话2自动化助手</span></div>
+                </div>
+                <div class="nav-items">
+                    <div class="nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>运 行</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span>任 务</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg><span>设 置</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg><span>成 就</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span>消 息</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>系 统</span></div>
+                </div>
+                <div class="side-footer">
+                    <div class="side-row"><span>● 授权：已激活</span></div>
+                    <div class="side-row"><span>2.15.2</span><span class="join-group"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span></div>
+                </div>
+            </nav>
+            <div class="main">
+                <header class="top-bar">
+                    <div class="pager open">
+                        <button class="pager-btn" title="上一个窗口：东方明珠「白衣渡江」"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+                        <button class="pager-main" aria-haspopup="listbox" aria-expanded="true" title="窗口名录">
+                            <span class="dot running"></span>
+                            <span class="pager-server">一生所爱</span>
+                            <span class="pager-role">「长相思」</span>
+                            <span class="pager-prog">51/100</span>
+                            <svg class="pager-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                        </button>
+                        <button class="pager-btn" title="下一个窗口：傲雪凌霜「可乐可口」"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
+                    </div>
+                    <span class="pager-pos"><b>1</b>/5</span>
+                    <span class="top-spacer"></span>
+                    <span class="tabs-manage" title="多开管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
+                    <button class="btn-primary">全部停止</button>
+                </header>
+                <div class="roster" role="listbox" aria-label="窗口名录">
+                    <div class="roster-head">
+                        <span class="roster-title">窗口名录</span>
+                        <span class="roster-count"><b>5</b> 窗 · <b>2</b> 运行</span>
+                    </div>
+                    <div class="roster-rows">
+                        <div class="roster-row current" role="option" aria-selected="true">
+                            <span class="dot running"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">一生所爱</span><span class="rr-role">「长相思」</span></div>
+                                <div class="rr-line2"><span class="rr-phase battle">战斗中</span><span class="rr-sep">·</span><span>修罗</span></div>
+                            </div>
+                            <span class="rr-prog">51/100</span>
+                            <span class="rr-seal" aria-hidden="true">当</span>
+                        </div>
+                        <div class="roster-row cursor" role="option" aria-selected="false">
+                            <span class="dot running"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">傲雪凌霜</span><span class="rr-role">「可乐可口」</span></div>
+                                <div class="rr-line2"><span class="rr-phase run">领取任务</span><span class="rr-sep">·</span><span>五环</span></div>
+                            </div>
+                            <span class="rr-prog">10/12</span>
+                            <span class="rr-seal empty"></span>
+                        </div>
+                        <div class="roster-row" role="option" aria-selected="false">
+                            <span class="dot"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">逍遥游</span><span class="rr-role">「清风徐来」</span></div>
+                                <div class="rr-line2"><span class="rr-phase idle">未启动</span></div>
+                            </div>
+                            <span class="rr-prog">3/12</span>
+                            <span class="rr-seal empty"></span>
+                        </div>
+                        <div class="roster-row" role="option" aria-selected="false">
+                            <span class="dot error"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">东方明珠</span><span class="rr-role">「白衣渡江」</span></div>
+                                <div class="rr-line2"><span class="rr-phase err">错误</span><span class="rr-sep">·</span><span>窗口状态异常</span></div>
+                            </div>
+                            <span class="rr-prog">5/12</span>
+                            <span class="rr-seal empty"></span>
+                        </div>
+                        <div class="roster-row" role="option" aria-selected="false">
+                            <span class="dot"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">再续前缘</span><span class="rr-role">「剑指苍穹」</span></div>
+                                <div class="rr-line2"><span class="rr-phase idle">未启动</span></div>
+                            </div>
+                            <span class="rr-prog">0/20</span>
+                            <span class="rr-seal empty"></span>
+                        </div>
+                    </div>
+                    <div class="roster-foot">
+                        <span class="keys">↑↓ Enter 切换 · Esc 关闭</span>
+                        <span class="keys">Ctrl+Tab 循环 · Alt+1~9 直达</span>
+                    </div>
+                </div>
+                <div class="page">
+                    <div class="card status-card">
+                        <div class="seal"><span>运</span><span>行</span><span>中</span></div>
+                        <div class="status-main">
+                            <div class="status-line1"><span class="status-name">一生所爱「长相思」</span><span class="rid">ID 286958560</span></div>
+                            <div class="status-meta"><span class="phase-chip battle">战斗中</span><span class="task">修罗</span><span class="sep">·</span><span>第 37 场</span><span class="sep">·</span><span>队伍 5 人</span></div>
+                            <div class="progress-line"><span class="bar"><i style="width:51%"></i></span><span class="pnum">51/100 · 51%</span></div>
+                        </div>
+                        <div class="status-actions"><button class="btn stop">停止本窗口</button><select class="scheme-inline"><option>修罗五倍双百</option></select></div>
+                    </div>
+                    <div class="card queue-card">
+                        <div class="queue-head"><span class="card-title">任务队列</span><span class="queue-owner">本窗口</span><span class="queue-summary">今日 51/200</span></div>
+                        <div class="queue-row active"><span class="queue-state">▶</span><span class="queue-name">修罗</span><span class="queue-prog"><i style="width:51%"></i></span><span class="queue-text">51/100</span></div>
+                        <div class="queue-row"><span class="queue-state">·</span><span class="queue-name">五倍</span><span class="queue-prog"><i style="width:0%"></i></span><span class="queue-text">0/100</span></div>
+                    </div>
+                    <div class="card log-card">
+                        <div class="log-head"><span class="log-title">运行日志</span><span class="log-owner">一生所爱「长相思」</span><span class="log-filter"><span class="chip-btn on">本窗口</span><span class="chip-btn">全部</span></span><span class="log-meta">1240 行</span></div>
+                        <div class="log-body"><span class="t">14:22:07</span> [修罗] 第 37 场战斗开始
+<span class="t">14:22:19</span> [修罗] 战斗胜利，今日 51/100
+<span class="t">14:22:20</span> [导航] 前往 灵兽村 (112, 48)
+<span class="t">14:22:26</span> [巫医] 队伍状态良好，跳过</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 画面 3：收起态 · 当前窗口未启动 -->
+<div class="shot">
+    <div class="shot-label"><b>收起态 · 待命</b>　当前窗口未启动：空心墨环 + 灰进度，主按钮为竹青「全部启动」</div>
+    <div class="frame light">
+        <div class="titlebar">
+            <span class="tb-toggle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><path d="M16 9l-3 3 3 3"/></svg></span>
+            <span class="tb-icon">啄</span>
+            <span class="tb-title">啄木鸟</span>
+            <span class="tb-pin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
+            <div class="win-ctrl"><span class="win-btn">–</span><span class="win-btn">□</span><span class="win-btn close">×</span></div>
+        </div>
+        <div class="app">
+            <nav class="sidebar">
+                <div class="brand">
+                    <div class="brand-seal">啄</div>
+                    <div class="brand-text"><span class="brand-name">啄木鸟</span><span class="brand-sub">大话2自动化助手</span></div>
+                </div>
+                <div class="nav-items">
+                    <div class="nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>运 行</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span>任 务</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg><span>设 置</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg><span>成 就</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span>消 息</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>系 统</span></div>
+                </div>
+                <div class="side-footer">
+                    <div class="side-row"><span>● 授权：已激活</span></div>
+                    <div class="side-row"><span>2.15.2</span><span class="join-group"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span></div>
+                </div>
+            </nav>
+            <div class="main">
+                <header class="top-bar">
+                    <div class="pager">
+                        <button class="pager-btn" title="上一个窗口：傲雪凌霜「可乐可口」"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+                        <button class="pager-main idle" aria-haspopup="listbox" aria-expanded="false" title="窗口名录">
+                            <span class="dot"></span>
+                            <span class="pager-server">逍遥游</span>
+                            <span class="pager-role">「清风徐来」</span>
+                            <span class="pager-prog">3/12</span>
+                            <svg class="pager-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                        </button>
+                        <button class="pager-btn" title="下一个窗口：东方明珠「白衣渡江」"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
+                    </div>
+                    <span class="pager-pos"><b>3</b>/5</span>
+                    <span class="top-spacer"></span>
+                    <span class="tabs-manage" title="多开管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
+                    <button class="btn-primary start">全部启动</button>
+                </header>
+                <div class="page">
+                    <div class="card status-card">
+                        <div class="seal idle"><span>待</span><span>命</span></div>
+                        <div class="status-main">
+                            <div class="status-line1"><span class="status-name">逍遥游「清风徐来」</span><span class="rid">ID 55120933</span></div>
+                            <div class="status-meta"><span class="phase-chip idle">未启动</span><span class="task">五环</span><span class="sep">·</span><span>今日 3/12</span></div>
+                            <div class="progress-line"><span class="bar"><i style="width:25%"></i></span><span class="pnum">3/12 · 25%</span></div>
+                        </div>
+                        <div class="status-actions"><button class="btn start">启动本窗口</button><select class="scheme-inline"><option>默认</option></select></div>
+                    </div>
+                    <div class="card queue-card">
+                        <div class="queue-head"><span class="card-title">任务队列</span><span class="queue-owner">本窗口</span><span class="queue-summary">今日 3/32</span></div>
+                        <div class="queue-row"><span class="queue-state">·</span><span class="queue-name">五环</span><span class="queue-prog"><i style="width:25%"></i></span><span class="queue-text">3/12</span></div>
+                        <div class="queue-row"><span class="queue-state">·</span><span class="queue-name">客栈</span><span class="queue-prog"><i style="width:0%"></i></span><span class="queue-text">0/20</span></div>
+                    </div>
+                    <div class="card log-card">
+                        <div class="log-head"><span class="log-title">运行日志</span><span class="log-owner">逍遥游「清风徐来」</span><span class="log-filter"><span class="chip-btn on">本窗口</span><span class="chip-btn">全部</span></span><span class="log-meta">318 行</span></div>
+                        <div class="log-body"><span class="t">14:10:02</span> [五环] 任务结束，今日 3/12
+<span class="t">14:10:03</span> [五环] 等待下次启动
+<span class="t">—</span> 窗口未启动</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 画面 4：深色主题 · 展开态 -->
+<div class="shot">
+    <div class="shot-label"><b>深色主题 · 展开态</b>　竹青 / 朱印 / 楷体题签在墨底下的同一套语言</div>
+    <div class="frame">
+        <div class="titlebar">
+            <span class="tb-toggle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><path d="M16 9l-3 3 3 3"/></svg></span>
+            <span class="tb-icon">啄</span>
+            <span class="tb-title">啄木鸟</span>
+            <span class="tb-pin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
+            <div class="win-ctrl"><span class="win-btn">–</span><span class="win-btn">□</span><span class="win-btn close">×</span></div>
+        </div>
+        <div class="app">
+            <nav class="sidebar">
+                <div class="brand">
+                    <div class="brand-seal">啄</div>
+                    <div class="brand-text"><span class="brand-name">啄木鸟</span><span class="brand-sub">大话2自动化助手</span></div>
+                </div>
+                <div class="nav-items">
+                    <div class="nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>运 行</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span>任 务</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg><span>设 置</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg><span>成 就</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span>消 息</span></div>
+                    <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>系 统</span></div>
+                </div>
+                <div class="side-footer">
+                    <div class="side-row"><span>● 授权：已激活</span></div>
+                    <div class="side-row"><span>2.15.2</span><span class="join-group"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span></div>
+                </div>
+            </nav>
+            <div class="main">
+                <header class="top-bar">
+                    <div class="pager open">
+                        <button class="pager-btn" title="上一个窗口：东方明珠「白衣渡江」"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+                        <button class="pager-main" aria-haspopup="listbox" aria-expanded="true" title="窗口名录">
+                            <span class="dot running"></span>
+                            <span class="pager-server">一生所爱</span>
+                            <span class="pager-role">「长相思」</span>
+                            <span class="pager-prog">51/100</span>
+                            <svg class="pager-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                        </button>
+                        <button class="pager-btn" title="下一个窗口：傲雪凌霜「可乐可口」"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
+                    </div>
+                    <span class="pager-pos"><b>1</b>/5</span>
+                    <span class="top-spacer"></span>
+                    <span class="tabs-manage" title="多开管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
+                    <button class="btn-primary">全部停止</button>
+                </header>
+                <div class="roster" role="listbox" aria-label="窗口名录">
+                    <div class="roster-head">
+                        <span class="roster-title">窗口名录</span>
+                        <span class="roster-count"><b>5</b> 窗 · <b>2</b> 运行</span>
+                    </div>
+                    <div class="roster-rows">
+                        <div class="roster-row current" role="option" aria-selected="true">
+                            <span class="dot running"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">一生所爱</span><span class="rr-role">「长相思」</span></div>
+                                <div class="rr-line2"><span class="rr-phase battle">战斗中</span><span class="rr-sep">·</span><span>修罗</span></div>
+                            </div>
+                            <span class="rr-prog">51/100</span>
+                            <span class="rr-seal" aria-hidden="true">当</span>
+                        </div>
+                        <div class="roster-row cursor" role="option" aria-selected="false">
+                            <span class="dot running"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">傲雪凌霜</span><span class="rr-role">「可乐可口」</span></div>
+                                <div class="rr-line2"><span class="rr-phase run">领取任务</span><span class="rr-sep">·</span><span>五环</span></div>
+                            </div>
+                            <span class="rr-prog">10/12</span>
+                            <span class="rr-seal empty"></span>
+                        </div>
+                        <div class="roster-row" role="option" aria-selected="false">
+                            <span class="dot"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">逍遥游</span><span class="rr-role">「清风徐来」</span></div>
+                                <div class="rr-line2"><span class="rr-phase idle">未启动</span></div>
+                            </div>
+                            <span class="rr-prog">3/12</span>
+                            <span class="rr-seal empty"></span>
+                        </div>
+                        <div class="roster-row" role="option" aria-selected="false">
+                            <span class="dot error"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">东方明珠</span><span class="rr-role">「白衣渡江」</span></div>
+                                <div class="rr-line2"><span class="rr-phase err">错误</span><span class="rr-sep">·</span><span>窗口状态异常</span></div>
+                            </div>
+                            <span class="rr-prog">5/12</span>
+                            <span class="rr-seal empty"></span>
+                        </div>
+                        <div class="roster-row" role="option" aria-selected="false">
+                            <span class="dot"></span>
+                            <div class="rr-main">
+                                <div class="rr-line1"><span class="rr-server">再续前缘</span><span class="rr-role">「剑指苍穹」</span></div>
+                                <div class="rr-line2"><span class="rr-phase idle">未启动</span></div>
+                            </div>
+                            <span class="rr-prog">0/20</span>
+                            <span class="rr-seal empty"></span>
+                        </div>
+                    </div>
+                    <div class="roster-foot">
+                        <span class="keys">↑↓ Enter 切换 · Esc 关闭</span>
+                        <span class="keys">Ctrl+Tab 循环 · Alt+1~9 直达</span>
+                    </div>
+                </div>
+                <div class="page">
+                    <div class="card status-card">
+                        <div class="seal"><span>运</span><span>行</span><span>中</span></div>
+                        <div class="status-main">
+                            <div class="status-line1"><span class="status-name">一生所爱「长相思」</span><span class="rid">ID 286958560</span></div>
+                            <div class="status-meta"><span class="phase-chip battle">战斗中</span><span class="task">修罗</span><span class="sep">·</span><span>第 37 场</span><span class="sep">·</span><span>队伍 5 人</span></div>
+                            <div class="progress-line"><span class="bar"><i style="width:51%"></i></span><span class="pnum">51/100 · 51%</span></div>
+                        </div>
+                        <div class="status-actions"><button class="btn stop">停止本窗口</button><select class="scheme-inline"><option>修罗五倍双百</option></select></div>
+                    </div>
+                    <div class="card queue-card">
+                        <div class="queue-head"><span class="card-title">任务队列</span><span class="queue-owner">本窗口</span><span class="queue-summary">今日 51/200</span></div>
+                        <div class="queue-row active"><span class="queue-state">▶</span><span class="queue-name">修罗</span><span class="queue-prog"><i style="width:51%"></i></span><span class="queue-text">51/100</span></div>
+                        <div class="queue-row"><span class="queue-state">·</span><span class="queue-name">五倍</span><span class="queue-prog"><i style="width:0%"></i></span><span class="queue-text">0/100</span></div>
+                    </div>
+                    <div class="card log-card">
+                        <div class="log-head"><span class="log-title">运行日志</span><span class="log-owner">一生所爱「长相思」</span><span class="log-filter"><span class="chip-btn on">本窗口</span><span class="chip-btn">全部</span></span><span class="log-meta">1240 行</span></div>
+                        <div class="log-body"><span class="t">14:22:07</span> [修罗] 第 37 场战斗开始
+<span class="t">14:22:19</span> [修罗] 战斗胜利，今日 51/100
+<span class="t">14:22:20</span> [导航] 前往 灵兽村 (112, 48)
+<span class="t">14:22:26</span> [巫医] 队伍状态良好，跳过</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+</body>
+</html>

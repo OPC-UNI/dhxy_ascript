@@ -20,12 +20,15 @@
             --danger: #E5484D;
             --danger-text: #F2777A;   /* 正文/小字用（深色底 6.29:1；--danger 仅作背景/描边） */
             --seal: #C0392B;
+            --seal-text: #E57466;  /* 印章红正文/小字（深色底 5.7:1；--seal 仅作底/描边/印章） */
             --team: #5C9BD1;
             --seal-ink: #0E1411;   /* 相位章（石绿/黛蓝/藤黄为亮色底）用深墨字 */
             --progress-tint: rgba(47, 191, 113, 0.12);
             --gold-tint: rgba(201, 161, 92, 0.12);
             --titlebar-btn-hover: rgba(255, 255, 255, 0.08);
             --titlebar-btn-active: rgba(255, 255, 255, 0.14);
+            --pop-shadow: rgba(0, 0, 0, 0.5);
+            --pop-shadow-soft: rgba(0, 0, 0, 0.28);
         }
         body.light {
             --bg: #F4F1E8;
@@ -41,12 +44,15 @@
             --danger: #C23B33;
             --danger-text: #C23B33;
             --seal: #B3352F;
+            --seal-text: #B3352F;
             --team: #3A6EA5;
             --seal-ink: #FFFFFF;   /* 浅色主题相位章为深色底，用白字 */
             --progress-tint: rgba(23, 122, 70, 0.10);
             --gold-tint: rgba(138, 106, 46, 0.10);
             --titlebar-btn-hover: rgba(0, 0, 0, 0.06);
             --titlebar-btn-active: rgba(0, 0, 0, 0.11);
+            --pop-shadow: rgba(0, 0, 0, 0.18);
+            --pop-shadow-soft: rgba(0, 0, 0, 0.08);
         }
         html, body {
             margin: 0; padding: 0; width: 100%; height: 100%;
@@ -129,6 +135,12 @@
         body.win-maximized .win-btn.max .icon-max { display: none; }
         body.win-maximized .win-btn.max .icon-restore { display: block; }
         body.win-dragging, body.win-dragging * { cursor: default !important; }
+        /* 无边框窗口边缘缩放热区（页面铺满整窗、无表单外框）：最外 5px 显示缩放光标 */
+        body.win-resize-ew, body.win-resize-ew * { cursor: ew-resize !important; }
+        body.win-resize-ns, body.win-resize-ns * { cursor: ns-resize !important; }
+        body.win-resize-nesw, body.win-resize-nesw * { cursor: nesw-resize !important; }
+        body.win-resize-nwse, body.win-resize-nwse * { cursor: nwse-resize !important; }
+        body.win-resizing, body.win-resizing * { user-select: none !important; }
         /* ---- 整体布局：侧边导航 + 主列 ---- */
         .app { display: flex; width: 100%; flex: 1; min-height: 0; }
         .sidebar {
@@ -594,11 +606,11 @@
         .task-accordion .group-title + .set-sect { padding-top: 0; border-top: none; }
         .set-sect .sect-hint { color: var(--text-dim); font-size: 11px; }
         /* ---- 运行看板 ---- */
-        /* 页面自身不滚动（任务队列卡内部滚动）；底部 44px 预留收起态日志条
-           （30 标题 + 14 边距），展开的日志改为浮层，不参与 flex 布局——
-           任务队列高度恒定，不会被展开/收起挤压（2026-11-22）。 */
+        /* 页面自身不滚动（任务队列卡内部滚动）；底部 56px 预留收起态日志条
+           （30 标题 + 2 边框 + 14 边距 + 10 间隔），展开的日志改为浮层，不参与
+           flex 布局——任务队列高度恒定，不会被展开/收起挤压（2026-11-22）。 */
         #page-dash {
-            gap: 10px; position: relative; overflow: hidden; padding-bottom: 44px;
+            gap: 10px; position: relative; overflow: hidden; padding-bottom: 56px;
         }
         .seal {
             position: relative;  /* 光晕伪元素的定位锚点 */
@@ -790,76 +802,183 @@
             background: var(--border2); flex-shrink: 0;
         }
         .fleet-status-dot.running { background: var(--accent); box-shadow: 0 0 5px var(--accent); }
+        /* ---- 窗口上下文：顶栏窗口名录（2026-12-19 重设计，docs/ui-mockups/window-switcher-v2.html） ----
+           窗口 = 全局上下文：切换当前窗口 = 整页跟随；顺序固定（注册表 seq），运行/选中不重排。
+           顶栏三段翻页器（‹ 题签 ›）+ 展开「窗口名录」：任意窗口数都不横向滚动。 */
         .win-tabs {
-            height: 40px; min-height: 40px; flex-shrink: 0; display: none;
-            align-items: center; gap: 6px; padding: 5px 8px 5px 10px;
-            background: var(--bg); border-bottom: 1px solid var(--border);
+            flex: 1; min-width: 0; display: none; align-items: center; gap: 8px;
+            position: relative;
         }
         .win-tabs.show { display: flex; }
         body.license-locked .win-tabs { display: none !important; }
-        .win-tab-list {
-            display: flex; align-items: center; gap: 4px; min-width: 0;
-            overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
-            -ms-overflow-style: none;
+        .win-tabs-spacer { flex: 1; }
+        .pager {
+            display: inline-flex; align-items: stretch; height: 32px;
+            flex-shrink: 1; min-width: 0;
+            border: 1px solid var(--border2); border-radius: 7px;
+            background: var(--panel2); overflow: hidden;
+            transition: border-color 0.16s ease;
         }
-        .win-tab-list::-webkit-scrollbar { display: none; }
-        /* 横向溢出提示：可滚动一侧渐隐（滚动条隐藏，靠遮罩示意还有更多） */
-        .win-tab-list.fade-left {
-            -webkit-mask-image: linear-gradient(to right, transparent 0, #000 16px);
-            mask-image: linear-gradient(to right, transparent 0, #000 16px);
+        .pager.open { border-color: var(--accent); }
+        .pager-btn {
+            width: 26px; padding: 0; flex-shrink: 0; border: none; background: transparent;
+            color: var(--text-dim); cursor: pointer;
+            display: inline-flex; align-items: center; justify-content: center;
+            transition: color 0.15s ease;
         }
-        .win-tab-list.fade-right {
-            -webkit-mask-image: linear-gradient(to left, transparent 0, #000 16px);
-            mask-image: linear-gradient(to left, transparent 0, #000 16px);
+        .pager-btn svg { width: 13px; height: 13px; display: block; }
+        .pager-btn:hover { color: var(--text); box-shadow: inset 0 0 0 999px var(--titlebar-btn-hover); }
+        .pager-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+        .pager-main {
+            display: flex; align-items: center; gap: 6px; min-width: 0;
+            padding: 0 8px 0 10px; border: none; background: transparent;
+            border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+            font-family: "微软雅黑"; cursor: pointer;
+            transition: background 0.15s ease;
         }
-        .win-tab-list.fade-left.fade-right {
-            -webkit-mask-image: linear-gradient(to right, transparent 0, #000 16px,
-                #000 calc(100% - 16px), transparent 100%);
-            mask-image: linear-gradient(to right, transparent 0, #000 16px,
-                #000 calc(100% - 16px), transparent 100%);
+        .pager-main:hover { box-shadow: inset 0 0 0 999px var(--titlebar-btn-hover); }
+        .pager-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+        .pager.open .pager-main { background: var(--progress-tint); box-shadow: none; }
+        .pager-server {
+            font-size: 11px; color: var(--text-dim); white-space: nowrap; flex-shrink: 0;
+            margin-right: -2px; max-width: 72px; overflow: hidden; text-overflow: ellipsis;
         }
-        .win-tab {
-            display: flex; align-items: center; gap: 6px; height: 30px;
-            padding: 0 9px; border-radius: 6px; border: 1px solid transparent;
-            color: var(--text-dim); font-size: 12px; white-space: nowrap;
-            cursor: pointer; flex-shrink: 0;
-            transition: background 0.15s, border-color 0.15s, color 0.15s;
+        .pager-server:empty { display: none; }
+        .pager-role {
+            font-family: KaiTi, STKaiti, '楷体', serif; font-size: 16px; line-height: 1;
+            color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            min-width: 0; padding-bottom: 1px;
         }
-        .win-tab:hover { background: var(--panel2); color: var(--text); }
-        .win-tab.active {
-            background: var(--panel); border-color: var(--accent);
-            color: var(--text); box-shadow: inset 0 -2px 0 0 var(--accent);
+        .pager-prog { font: 11px Consolas, monospace; color: var(--accent); flex-shrink: 0; }
+        .pager-main.idle .pager-prog { color: var(--text-dim); }
+        .pager-caret {
+            width: 10px; height: 10px; flex-shrink: 0; color: var(--text-dim);
+            transition: transform 0.16s cubic-bezier(0.2, 0.7, 0.3, 1), color 0.16s ease;
         }
-        .win-tab.closed { opacity: 0.55; }
-        /* 未勾选但保留的 Tab（当前选中/运行中）：非 active 时降透明提示未绑定 */
-        .win-tab.unbound:not(.active) { opacity: 0.55; }
-        .win-tab-dot {
-            width: 7px; height: 7px; border-radius: 50%;
-            background: var(--border2); flex-shrink: 0;
+        .pager.open .pager-caret { transform: rotate(180deg); color: var(--accent); }
+        .pager-pos { font: 11px Consolas, monospace; color: var(--text-dim); flex-shrink: 0; margin-left: 2px; }
+        .pager-pos b { font-weight: 400; color: var(--text); }
+        /* 状态点：运行=竹青实心带淡晕；待命=空心墨环；错误=朱红实心 */
+        .wt-dot {
+            width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+            background: transparent; border: 1.5px solid var(--border2);
         }
-        .win-tab-dot.running { background: var(--accent); box-shadow: 0 0 5px var(--accent); }
-        .win-tab-dot.error { background: var(--danger); }
-        .win-tab-name { max-width: 128px; overflow: hidden; text-overflow: ellipsis; }
-        .win-tab-prog {
-            font-family: 'Consolas', monospace; font-size: 10px;
+        .wt-dot.running { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 3px var(--progress-tint); }
+        .wt-dot.error { background: var(--danger); border-color: var(--danger); }
+        @media (max-width: 640px) { .pager-server { display: none; } }
+        /* 窗口名录：宣纸卡片 + 楷体标题 + 账册式双行条目 */
+        .roster {
+            position: absolute; left: 0; top: calc(100% + 10px);
+            width: 332px; max-width: calc(100vw - 172px); z-index: 40;
+            background: var(--panel); border: 1px solid var(--border2);
+            border-radius: 8px; overflow: hidden;
+            box-shadow: 0 2px 6px var(--pop-shadow-soft), 0 12px 28px var(--pop-shadow);
+            animation: rosterIn 0.16s cubic-bezier(0.2, 0.7, 0.3, 1);
+        }
+        @keyframes rosterIn {
+            from { opacity: 0; transform: translateY(-4px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .roster-head {
+            height: 34px; padding: 0 12px; display: flex; align-items: center;
+            justify-content: space-between; border-bottom: 1px solid var(--border);
+        }
+        .roster-title {
+            font-family: KaiTi, STKaiti, '楷体', serif; font-size: 15px;
+            letter-spacing: 1.5px; color: var(--text); line-height: 1;
+        }
+        .roster-count { font-size: 11px; color: var(--text-dim); }
+        .roster-count b { color: var(--text); font-weight: 400; }
+        .roster-more {
+            padding: 0; margin: 0; border: none; background: transparent;
+            font: inherit; color: var(--accent); cursor: pointer; white-space: nowrap;
+        }
+        .roster-more:hover { text-decoration: underline; }
+        .roster-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .roster-rows { max-height: 264px; overflow-y: auto; }
+        .roster-row {
+            position: relative; display: flex; align-items: center; gap: 9px;
+            height: 44px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--border);
+            cursor: pointer; transition: background 0.12s ease;
+        }
+        .roster-row:last-child { border-bottom: none; }
+        .roster-row:hover { background: var(--panel2); }
+        .roster-row.cursor { background: var(--panel2); }
+        .roster-row.current {
+            background: var(--progress-tint);
+            box-shadow: inset 3px 0 0 0 var(--accent);
+        }
+        .roster-row.current:hover { background: var(--progress-tint); }
+        .roster-row.current.cursor { background: var(--progress-tint); }
+        .rr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+        .rr-line1 { display: flex; align-items: baseline; gap: 2px; min-width: 0; white-space: nowrap; }
+        .rr-server {
+            font-size: 11px; color: var(--text-dim); flex-shrink: 0; letter-spacing: 0.3px;
+            max-width: 76px; overflow: hidden; text-overflow: ellipsis;
+        }
+        .rr-server:empty { display: none; }
+        .rr-role {
+            font-family: KaiTi, STKaiti, '楷体', serif; font-size: 15.5px; line-height: 18px;
+            color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0;
+            padding-bottom: 1px;
+        }
+        .roster-row.current .rr-role { font-weight: 700; }
+        .rr-line2 {
+            display: flex; align-items: center; gap: 4px; height: 14px;
+            font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden;
+        }
+        .rr-phase.battle { color: var(--seal-text); }
+        .rr-phase.run { color: var(--accent); }
+        .rr-phase.err { color: var(--danger-text); }
+        .rr-phase.idle { color: var(--text-dim); }
+        .rr-sep { opacity: 0.45; }
+        .rr-prog {
+            width: 44px; text-align: right; font: 11px Consolas, monospace;
             color: var(--text-dim); flex-shrink: 0;
         }
-        .win-tab.active .win-tab-prog { color: var(--accent); }
-        .tabs-spacer { flex: 1; }
+        .roster-row.current .rr-prog { color: var(--accent); }
+        .rr-seal {
+            width: 18px; height: 18px; border-radius: 2px; flex-shrink: 0;
+            display: inline-flex; align-items: center; justify-content: center;
+            font-family: KaiTi, STKaiti, '楷体', serif; font-size: 12px; line-height: 1;
+            color: #fff; background: var(--seal);
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+        }
+        .rr-seal.empty { background: transparent; box-shadow: none; }
+        .roster-foot {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 6px 12px 7px; border-top: 1px solid var(--border);
+            font-size: 10px; color: var(--text-dim); white-space: nowrap;
+        }
+        .roster-foot .keys { font-family: Consolas, "微软雅黑", monospace; }
+        /* 单窗口：只留题签，隐藏翻页箭头与 1/N；名录 footer 换成多开管理引导 */
+        .win-tabs.is-single .pager-btn,
+        .win-tabs.is-single .pager-pos { display: none; }
+        .win-tabs.is-single .pager-main { border-left: none; border-right: none; padding: 0 10px; }
+        .roster-hint {
+            display: none; align-items: center; padding: 0; margin: 0;
+            border: none; background: transparent; font: inherit;
+            color: var(--accent); cursor: pointer; white-space: nowrap;
+        }
+        .roster-hint:hover { filter: brightness(1.15); text-decoration: underline; }
+        .roster-hint:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .win-tabs.is-single .roster-foot .keys { display: none; }
+        .win-tabs.is-single .roster-hint { display: inline-flex; }
         .tabs-manage {
             display: inline-flex; align-items: center; justify-content: center;
-            flex-shrink: 0; width: 26px; height: 26px; padding: 0; border-radius: 5px;
+            flex-shrink: 0; width: 24px; height: 24px; padding: 0; border-radius: 5px;
             border: 1px solid var(--border2); background: var(--panel2);
             color: var(--text-dim); cursor: pointer;
             user-select: none; transition: color 0.15s, border-color 0.15s;
         }
-        .tabs-manage svg { width: 15px; height: 15px; display: block; }
+        .tabs-manage svg { width: 14px; height: 14px; display: block; }
         .tabs-manage:hover { color: var(--accent); border-color: var(--accent); }
-        /* 软件级页面：页面不跟窗口 Tab，Tab 条降透明 + 「全局页」标签；
+        /* 软件级页面：页面不跟当前窗口，翻页器降透明 + 「全局页」标签；
            页面顶部给归属提示（2026-11-22 用户确认的分层原则）。 */
-        .win-tabs.is-global .win-tab-list { opacity: 0.55; }
+        .win-tabs.is-global .pager,
+        .win-tabs.is-global .pager-pos { opacity: 0.55; }
         .tabs-scope {
-            display: none; align-items: center; height: 20px; padding: 0 8px;
+            display: none; align-items: center; height: 18px; padding: 0 8px;
             border-radius: 10px; border: 1px solid var(--gold); color: var(--gold);
             font-size: 10px; flex-shrink: 0; white-space: nowrap;
         }
@@ -873,21 +992,8 @@
             border: 1px solid var(--gold); color: var(--gold); font-size: 10px;
             flex-shrink: 0;
         }
-        /* 顶栏内嵌窗口 Tab（2026-11-22）：取代独立 40px 一行；
-           ≥2 窗口时隐藏顶栏「多开 N 窗口」状态与占位，Tab 占满左侧。
+        /* ≥2 窗口时隐藏顶栏「多开 N 窗口」状态与占位，切换器占满左侧；
            单窗口仍走状态入口（has-tabs 由 renderWindowTabs 维护）。 */
-        .top-bar .win-tabs {
-            flex: 1; min-width: 0; width: auto; height: auto; min-height: 0;
-            padding: 0; gap: 6px; background: transparent; border-bottom: none;
-            overflow: hidden;
-        }
-        .top-bar .win-tabs:not(.show) { display: none; }
-        .top-bar .win-tab-list { flex: 1; min-width: 0; }
-        .top-bar .win-tab { height: 26px; padding: 0 8px; font-size: 11.5px; }
-        .top-bar .win-tab-name { max-width: 108px; }
-        .top-bar .tabs-spacer { display: none; }
-        .top-bar .tabs-manage { width: 24px; height: 24px; padding: 0; }
-        .top-bar .tabs-scope { height: 18px; }
         .top-bar.has-tabs .fleet-status,
         .top-bar.has-tabs .top-spacer { display: none; }
         /* ---- 当前窗口状态卡（运行页） ---- */
@@ -1079,6 +1185,32 @@
             font-size: 11px; color: var(--text-dim); white-space: nowrap;
             overflow: hidden; text-overflow: ellipsis; min-width: 0;
         }
+        /* 应用到所有窗口（启用范围选择；各窗口独立持有一份配置） */
+        .af-apply-all {
+            display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+            border-radius: 8px; border: 1px solid var(--border);
+            background: var(--panel2); color: var(--text);
+            font-family: "微软雅黑"; cursor: pointer; min-width: 0;
+            transition: border-color 0.15s;
+        }
+        .af-apply-all:hover { border-color: var(--border2); }
+        .af-apply-all input {
+            width: 14px; height: 14px; margin: 0; flex-shrink: 0;
+            accent-color: var(--accent); cursor: pointer;
+        }
+        .af-apply-all-text {
+            display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1;
+        }
+        .af-apply-all-title { font-size: 12.5px; font-weight: 600; line-height: 17px; }
+        .af-apply-all-desc {
+            font-size: 10.5px; line-height: 14px; color: var(--text-dim);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .af-edit.locked .af-apply-all { opacity: 0.62; }
+        .af-others {
+            font-size: 11px; line-height: 16px; color: var(--text-dim);
+            font-family: "微软雅黑";
+        }
         .af-msg {
             min-height: 17px; font-size: 11.5px; line-height: 1.45; color: var(--text-dim);
             font-family: "微软雅黑";
@@ -1138,7 +1270,8 @@
         .af-bar.indeterminate > i { width: 35%; background: var(--gold); animation: afSlide 1.2s ease-in-out infinite; }
         .af-modal[hidden], .af-status[hidden], .af-dialog-foot[hidden],
         .af-count[hidden], .af-bar[hidden], .af-cancel-btn[hidden], .af-arm-btn[hidden],
-        .af-when[hidden], .af-when-hint[hidden] { display: none !important; }
+        .af-when[hidden], .af-when-hint[hidden], .af-apply-all[hidden],
+        .af-others[hidden] { display: none !important; }
         @keyframes afPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
         @keyframes afSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
         @media (prefers-reduced-motion: reduce) {
@@ -1192,6 +1325,13 @@
         }
         .fleet-badge.warn { color: var(--gold); border-color: var(--gold); }
         .fleet-badge.err { color: var(--danger-text); border-color: var(--danger); }
+        /* 看板可点的未加入多开徽章（打开多开管理勾选） */
+        .fleet-badge.dash-join-btn {
+            background: transparent; font-family: "微软雅黑"; line-height: 16px;
+            cursor: pointer; transition: color 0.15s, border-color 0.15s;
+        }
+        .fleet-badge.dash-join-btn:hover { color: var(--accent); border-color: var(--accent); }
+        .dash-battle-line:empty { display: none; }
         .fleet-spacer { flex: 1; }
         .fleet-phase { font-size: 11px; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
         .fleet-phase .phase-chip { flex-shrink: 0; }
@@ -1771,15 +1911,41 @@
                   onclick="openManageModal()"
                   onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openManageModal();}">
                 <span class="fleet-status-dot" id="fleet-status-dot"></span>
-                <span class="fleet-status-text" id="fleet-status-text">未检测到窗口</span>
+                <span class="fleet-status-text" id="fleet-status-text">未检测到游戏窗口</span>
                 <span class="fleet-status-more">›</span>
             </span>
             <div class="top-spacer"></div>
-            <!-- 窗口 Tab 条：全局上下文（≥2 个窗口时显示；单窗口隐藏走顶栏入口） -->
+            <!-- 窗口切换器：全局上下文（≥2 个窗口时显示；单窗口隐藏走顶栏入口） -->
             <div class="win-tabs" id="win-tabs">
-                <div class="win-tab-list" id="win-tab-list"></div>
+                <div class="pager" id="win-pager">
+                    <button type="button" class="pager-btn" id="win-prev" title="上一个窗口">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="15 18 9 12 15 6"/>
+                        </svg>
+                    </button>
+                    <button type="button" class="pager-main" id="win-switch"
+                            aria-haspopup="listbox" aria-expanded="false" aria-controls="win-roster"
+                            title="窗口名录">
+                        <span class="wt-dot" id="win-switch-dot"></span>
+                        <span class="pager-server" id="win-switch-server"></span>
+                        <span class="pager-role" id="win-switch-role"></span>
+                        <span class="pager-prog" id="win-switch-prog"></span>
+                        <svg class="pager-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="6 9 12 15 18 9"/>
+                        </svg>
+                    </button>
+                    <button type="button" class="pager-btn" id="win-next" title="下一个窗口">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="9 18 15 12 9 6"/>
+                        </svg>
+                    </button>
+                </div>
+                <span class="pager-pos" id="win-pos"></span>
                 <span class="tabs-scope">全局页</span>
-                <span class="tabs-spacer"></span>
+                <span class="win-tabs-spacer"></span>
                 <span class="tabs-manage" id="tabs-manage" title="多开管理：勾选参与、全部启停"
                       role="button" tabindex="0" aria-label="多开管理" aria-haspopup="dialog"
                       onclick="openManageModal()"
@@ -1792,6 +1958,19 @@
                         <rect x="14" y="14" width="7" height="7" rx="1"/>
                     </svg>
                 </span>
+                <div class="roster" id="win-roster" role="listbox" aria-label="窗口名录" hidden>
+                    <div class="roster-head">
+                        <span class="roster-title">窗口名录</span>
+                        <span class="roster-count" id="win-roster-count"></span>
+                    </div>
+                    <div class="roster-rows" id="win-roster-rows"></div>
+                    <div class="roster-foot">
+                        <span class="keys">↑↓ Enter 切换 · Esc 关闭</span>
+                        <span class="keys">Ctrl+Tab 循环 · Alt+1~9 直达</span>
+                        <button type="button" class="roster-hint" id="win-roster-hint"
+                                onclick="openManageModal()">在「多开管理」中可绑定更多窗口</button>
+                    </div>
+                </div>
             </div>
             <button id="btn-start" class="btn-primary" onclick="toggleTask()">启动</button>
         </header>
@@ -1876,7 +2055,7 @@
                 <div class="af-dialog-head">
                     <div class="af-dialog-heading">
                         <span class="af-dialog-title" id="auto-finish-dialog-title">自动收尾</span>
-                        <span class="af-dialog-sub">一次性 · 触发或取消后自动解除；退出游戏只作用于当前窗口</span>
+                        <span class="af-dialog-sub">一次性 · 触发或取消后自动解除；默认仅作用于当前窗口，可勾选应用到所有窗口</span>
                     </div>
                     <button type="button" class="title-icon-btn" id="auto-finish-close" onclick="closeAutoFinishDialog()" title="关闭" aria-label="关闭">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -1923,6 +2102,13 @@
                                 </span>
                             </button>
                         </div>
+                        <label class="af-apply-all" id="auto-finish-apply-all-row">
+                            <input type="checkbox" id="auto-finish-apply-all" onchange="onAutoFinishApplyAllChanged()">
+                            <span class="af-apply-all-text">
+                                <span class="af-apply-all-title">应用到所有窗口</span>
+                                <span class="af-apply-all-desc" id="auto-finish-apply-all-desc">仅当前窗口</span>
+                            </span>
+                        </label>
                         <div class="af-trigger-row">
                             <span class="af-label" id="af-trigger-label">触发时机</span>
                             <div class="af-pills" role="group" aria-labelledby="af-trigger-label">
@@ -1941,6 +2127,7 @@
                             <span class="af-when-hint" id="auto-finish-hint">所有运行窗口任务自然结束后自动关机</span>
                         </div>
                         <div class="af-msg" id="auto-finish-msg"></div>
+                        <div class="af-others" id="auto-finish-others" hidden></div>
                     </div>
                 </div>
                 <div class="af-dialog-foot" id="auto-finish-foot">
@@ -2033,7 +2220,7 @@
                     </div>
                     <div id="fleet-rows"></div>
                 </div>
-                <div class="manage-tip">点击行勾选/取消参与多开；切换当前窗口请点顶栏 Tab；进度按窗口分别显示。</div>
+                <div class="manage-tip">点击行勾选/取消参与多开；切换当前窗口请点顶栏题签或展开窗口名录；进度按窗口分别显示。</div>
                 <div class="af-dialog-foot">
                     <button type="button" class="btn" onclick="closeManageModal()">关 闭</button>
                 </div>
@@ -3717,7 +3904,11 @@
     let systemLogs = [];           // [{seq,text}] 非角色前缀的系统/多开/授权日志
     let logSeq = 0;                // 日志到达序号（selected 视图归并排序键）
     let lastSelectedLogKey = null; // 选中行切换时才重建日志 DOM（防滚动重置）
-    let lastTabRole = null;        // 已显示的 active Tab（变化时才自动滚入视野）
+    let winTabsData = [];          // 窗口名录数据（已加入多开 ∪ 当前选中 ∪ 运行中，按 seq 排序）
+    let winDetectedTotal = 0;      // 检测到的全部游戏窗口数（含未加入多开 / 未登录）
+    let winRosterExtras = 0;       // 不在名录里的窗口数（未加入多开 / 未登录）
+    let rosterOpen = false;        // 窗口名录展开态
+    let rosterCursorKey = '';      // 名录键盘/悬停光标行（role:hwnd）
     const TASK_MODES = ['五环', '客栈', '修罗', '五倍', '种族比武', '玄枢轶闻', '名望', '300环', '仅战斗'];
     const BATTLE_ONLY = '仅战斗';   // 与其它任务互斥：勾选时禁用其它，勾选其它时禁用本项
     const COUNT_MAX = {'五环': 2, '客栈': 20, '种族比武': 100, '玄枢轶闻': 5, '名望': 5};
@@ -3727,11 +3918,24 @@
 
     const btnStart = document.getElementById('btn-start');
     const startErrorBanner = document.getElementById('start-error-banner');
-    // 窗口上下文（2026-11-22 v2）：顶栏多开状态 + 窗口 Tab 条 + 当前窗口卡
+    // 窗口上下文（2026-11-22 v2）：顶栏多开状态 + 窗口名录切换器 + 当前窗口卡
     const fleetStatusDot = document.getElementById('fleet-status-dot');
     const fleetStatusText = document.getElementById('fleet-status-text');
     const winTabs = document.getElementById('win-tabs');
-    const winTabList = document.getElementById('win-tab-list');
+    const winPager = document.getElementById('win-pager');
+    const winPrev = document.getElementById('win-prev');
+    const winNext = document.getElementById('win-next');
+    const winSwitch = document.getElementById('win-switch');
+    const winSwitchDot = document.getElementById('win-switch-dot');
+    const winSwitchServer = document.getElementById('win-switch-server');
+    const winSwitchRole = document.getElementById('win-switch-role');
+    const winSwitchProg = document.getElementById('win-switch-prog');
+    const winPos = document.getElementById('win-pos');
+    const winRoster = document.getElementById('win-roster');
+    const winRosterRows = document.getElementById('win-roster-rows');
+    const winRosterCount = document.getElementById('win-roster-count');
+    const winRosterHint = document.getElementById('win-roster-hint');
+    const tabsManageEl = document.getElementById('tabs-manage');
     const dashSeal = document.getElementById('dash-seal');
     const dashName = document.getElementById('dash-name');
     const dashRid = document.getElementById('dash-rid');
@@ -3799,11 +4003,15 @@
     const autoFinishWhenEl = document.getElementById('auto-finish-when');
     const autoFinishHintEl = document.getElementById('auto-finish-hint');
     const autoFinishRelEl = document.getElementById('auto-finish-rel');
+    const autoFinishApplyAllEl = document.getElementById('auto-finish-apply-all');
+    const autoFinishApplyAllRow = document.getElementById('auto-finish-apply-all-row');
+    const autoFinishApplyAllDesc = document.getElementById('auto-finish-apply-all-desc');
+    const autoFinishOthersEl = document.getElementById('auto-finish-others');
     const autoFinishSegBtns = Array.from(
         document.querySelectorAll('#auto-finish-edit .af-tile, #auto-finish-edit .af-pill'));
     let autoFinishState = null;
     let autoFinishPrevPhase = null;
-    let autoFinishDraft = { action: 'shutdown', trigger: 'complete', time: '23:00' };
+    let autoFinishDraft = { action: 'shutdown', trigger: 'complete', time: '23:00', applyAll: false };
     let autoFinishDraftReady = false;
     let autoFinishServerError = '';
     let autoFinishNotice = '';
@@ -4231,7 +4439,16 @@
         const runSel = row ? !!row.running : running;
         const cur = runSel ? currentTaskMode() : '';
         if (!row) {
-            dashQueue.innerHTML = '<div class="queue-empty">未选择窗口——请到「多开管理」选择或加入窗口</div>';
+            const rows = (fleetState && fleetState.rows) || [];
+            const unloggedOnly = rows.length > 0
+                && !rows.some(function (r) { return r.selectable && r.role_id; });
+            let emptyMsg = '未选择窗口——请到「多开管理」加入窗口';
+            if (!rows.length) {
+                emptyMsg = '未检测到游戏窗口——请启动游戏并登录账号';
+            } else if (unloggedOnly) {
+                emptyMsg = '检测到未登录窗口——请先登录游戏账号';
+            }
+            dashQueue.innerHTML = '<div class="queue-empty">' + emptyMsg + '</div>';
             queueSummary.innerText = '';
             return;
         }
@@ -4298,7 +4515,7 @@
     function fleetStartReason(row) {
         if (!row.live) return '窗口已关闭';
         if (!row.logged_in) return '未登录';
-        if (!row.enabled) return '未勾选参与多开';
+        if (!row.enabled) return '未加入多开';
         if (row.duplicate) return '同角色多窗口';
         if (row.window_busy) return '该窗口已有其他角色的任务在运行';
         if (row.other_instance) return '另一实例运行中';
@@ -4325,21 +4542,35 @@
         // 设置只读按角色判定：同角色另一个窗口在跑时，选中行也不能编辑
         selectedRunning = !!(selected && selected.role_running);
 
-        // ---- 顶栏全局状态（多开实例级；不放跨窗口进度合计） ----
+        // ---- 顶栏全局状态（空态入口；≥1 个可选窗口时切换器接管，此处隐藏） ----
+        const totalWins = state.total || rows.length || 0;
         if (fleetStatusText) {
-            fleetStatusText.innerText = '多开 ' + String(state.total || rows.length || 0)
-                + ' 窗口 · ' + runningCount + ' 运行中'
-                + (state.starting ? ' · 启动中…' : '');
+            let statusLine;
+            if (!totalWins) {
+                statusLine = '未检测到游戏窗口';
+            } else if (!rows.some(function (r) { return r.selectable && r.role_id; })) {
+                statusLine = '检测到 ' + totalWins + ' 个未登录窗口';
+            } else {
+                statusLine = '多开 ' + totalWins + ' 窗口 · ' + runningCount + ' 运行中';
+            }
+            fleetStatusText.innerText = statusLine + (state.starting ? ' · 启动中…' : '');
         }
         if (fleetStatusDot) {
             fleetStatusDot.className = 'fleet-status-dot'
                 + (runningCount ? ' running' : '');
         }
+        // ⊞ 管理按钮常驻（≥1 窗口）：tooltip 带全量窗口统计（含未加入多开/未登录）
+        if (tabsManageEl) {
+            tabsManageEl.title = '多开管理：检测到 ' + totalWins + ' 个窗口，已加入 '
+                + String(state.enabled_count || 0) + ' 个';
+            tabsManageEl.setAttribute('aria-label',
+                '多开管理，检测到 ' + totalWins + ' 个窗口');
+        }
         renderWindowTabs(rows);
         renderDashStatus(selected, state);
         if (fleetSummary) {
             fleetSummary.innerText = (state.starting ? '启动中… · ' : '')
-                + String(state.enabled_count || 0) + ' 个已勾选 · '
+                + String(state.enabled_count || 0) + ' 个已加入 · '
                 + String(runningCount) + ' 个运行中';
         }
         renderFleetRows(rows);
@@ -4352,40 +4583,169 @@
         }
     }
 
-    /* 窗口 Tab 条：全局上下文。≥2 个可选窗口才显示（单窗口走顶栏管理入口）。
-       顺序固定（get_fleet_state 行 seq，按注册表顺序），运行/选中都不重排。
-       窗口多时横向滚动：滚动条隐藏，靠两侧渐隐提示；轮询重建不重置滚动位置。 */
+    /* 窗口名录（2026-12-19 重设计，docs/ui-mockups/window-switcher-v2.html）：
+       顶栏三段翻页器（‹ 题签 ›）+ 展开「窗口名录」下拉。
+       - 名录集合 = 已勾选 ∪ 当前选中 ∪ 运行中（反选但选中/运行的保留，避免失去上下文）；
+       - 顺序固定（get_fleet_state 行 seq，按注册表顺序），运行/选中都不重排；
+       - 任意窗口数都不横向滚动：>6 个纵向滚动，轮询重建保留展开态/光标/滚动位置。 */
     function tabRoleKey(r) {
         return r ? (String(r.role_id || '') + ':' + (r.hwnd || 0)) : '';
     }
 
-    /* 切窗成功后立即挪 Tab 高亮：非看板页不跑舰队轮询，等强制刷新
-       的往返会让点击「看起来无效」；随后 renderFleet 做权威重绘。 */
-    function markActiveTab(role, hwnd) {
-        if (!winTabList) return;
-        const rid = String(role || '');
-        const wantHwnd = parseInt(hwnd || '0', 10) || 0;
-        winTabList.querySelectorAll('.win-tab').forEach(function (t) {
-            const trole = t.getAttribute('data-role') || '';
-            const thwnd = parseInt(t.getAttribute('data-hwnd') || '0', 10) || 0;
-            const match = trole === rid
-                && (!wantHwnd || !thwnd || thwnd === wantHwnd);
-            t.classList.toggle('active', match);
-        });
+    // 「服务器+角色名」拆成服务器前缀 + 「角色名」（角色名以楷体题签呈现）
+    function splitRoleLabel(label) {
+        const s = String(label || '');
+        const i = s.indexOf('「');
+        if (i > 0) return { server: s.slice(0, i), role: s.slice(i) };
+        return { server: '', role: s };
     }
 
-    function updateTabScrollHints() {
-        if (!winTabList) return;
-        const max = winTabList.scrollWidth - winTabList.clientWidth;
-        winTabList.classList.toggle('fade-left', winTabList.scrollLeft > 2);
-        winTabList.classList.toggle('fade-right',
-            max > 2 && winTabList.scrollLeft < max - 2);
+    function fleetProgressText(r) {
+        if (r && r.progress) {
+            if (r.progress.total > 0) {
+                return Math.min(r.progress.done || 0, r.progress.total)
+                    + '/' + r.progress.total;
+            }
+            if (r.progress.done) return r.progress.done + ' 轮';
+        }
+        return '—';
+    }
+
+    function winRowDotKind(r) {
+        return fleetErrors[fleetRowErrorKey(r)] ? 'error' : (r.running ? 'running' : '');
+    }
+
+    // 名录第二行：运行中 = 阶段（战斗印章红 / 其余竹青）+ 任务；其余按状态文案
+    function rosterRowStatusHtml(r) {
+        if (r.running) {
+            const ph = (r.status && r.status.phase) || '执行中';
+            const cls = phaseClassOf(ph) === 'battle' ? 'battle' : 'run';
+            let tail = '';
+            if (r.status && r.status.task) {
+                tail = '<span class="rr-sep">·</span><span>' + esc(r.status.task) + '</span>';
+            }
+            return '<span class="rr-phase ' + cls + '">' + esc(ph) + '</span>' + tail;
+        }
+        if (fleetErrors[fleetRowErrorKey(r)]) {
+            return '<span class="rr-phase err">错误</span>';
+        }
+        if (!r.live) return '<span class="rr-phase idle">窗口已关闭</span>';
+        if (!r.logged_in) return '<span class="rr-phase idle">未登录</span>';
+        if (!r.enabled) return '<span class="rr-phase idle">未加入多开</span>';
+        return '<span class="rr-phase idle">未启动</span>';
+    }
+
+    function rosterRowHtml(r, idx) {
+        const key = tabRoleKey(r);
+        const parts = splitRoleLabel(r.label || r.role_id || '');
+        const dot = winRowDotKind(r);
+        const isCur = !!r.selected;
+        const cls = ['roster-row'];
+        if (isCur) cls.push('current');
+        if (rosterOpen && key === rosterCursorKey) cls.push('cursor');
+        return '<div class="' + cls.join(' ') + '"'
+            + ' id="win-roster-opt-' + idx + '" role="option"'
+            + ' aria-selected="' + (isCur ? 'true' : 'false') + '"'
+            + (isCur ? ' aria-current="true"' : '')
+            + ' data-role="' + esc(r.role_id || '') + '"'
+            + ' data-hwnd="' + (r.hwnd || 0) + '"'
+            + ' title="' + esc((r.title || r.label || '')
+                + (r.role_id ? '（ID ' + r.role_id + '）' : '')) + '"'
+            + ' onclick="rosterPick(this)" onmouseenter="rosterHover(this)">'
+            + '<span class="wt-dot' + (dot ? ' ' + dot : '') + '"></span>'
+            + '<div class="rr-main">'
+            +   '<div class="rr-line1">'
+            +     (parts.server ? '<span class="rr-server">' + esc(parts.server) + '</span>' : '')
+            +     '<span class="rr-role">' + esc(parts.role) + '</span>'
+            +   '</div>'
+            +   '<div class="rr-line2">' + rosterRowStatusHtml(r) + '</div>'
+            + '</div>'
+            + '<span class="rr-prog">' + esc(fleetProgressText(r)) + '</span>'
+            + '<span class="rr-seal' + (isCur ? '' : ' empty') + '" aria-hidden="true">'
+            +   (isCur ? '当' : '') + '</span>'
+            + '</div>';
+    }
+
+    function renderRosterRows() {
+        if (!winRosterRows) return;
+        const keepTop = winRosterRows.scrollTop;
+        winRosterRows.innerHTML = winTabsData.map(rosterRowHtml).join('');
+        if (rosterOpen) winRosterRows.scrollTop = keepTop;
+    }
+
+    function renderPagerState() {
+        const tabs = winTabsData;
+        if (!tabs.length) return;
+        let idx = tabs.findIndex(function (r) { return r.selected; });
+        const cur = idx >= 0 ? tabs[idx] : tabs[0];
+        if (idx < 0) idx = 0;
+        const label = cur.label || cur.role_id || '';
+        const parts = splitRoleLabel(label);
+        if (winSwitchServer) winSwitchServer.textContent = parts.server || '';
+        if (winSwitchRole) winSwitchRole.textContent = parts.role || '';
+        if (winSwitchProg) winSwitchProg.textContent = fleetProgressText(cur);
+        if (winSwitchDot) {
+            const dot = winRowDotKind(cur);
+            winSwitchDot.className = 'wt-dot' + (dot ? ' ' + dot : '');
+        }
+        if (winSwitch) {
+            winSwitch.classList.toggle('idle', !cur.running);
+            winSwitch.title = '窗口名录：' + label
+                + (cur.role_id ? '（ID ' + cur.role_id + '）' : '');
+            winSwitch.setAttribute('aria-label', '切换窗口，当前：' + label
+                + '，第 ' + (idx + 1) + ' / ' + tabs.length + ' 个');
+        }
+        if (winPos) {
+            winPos.innerHTML = '<b>' + (idx + 1) + '</b>/' + tabs.length;
+        }
+        const runCount = tabs.filter(function (r) { return r.running; }).length;
+        if (winRosterCount) {
+            let countHtml = '<b>' + tabs.length + '</b> 窗 · <b>'
+                + runCount + '</b> 运行';
+            if (winRosterExtras > 0) {
+                countHtml += ' · <button type="button" class="roster-more"'
+                    + ' title="检测到 ' + winDetectedTotal + ' 个游戏窗口，其中 '
+                    + winRosterExtras + ' 个未加入多开或未登录，点击打开多开管理"'
+                    + ' onclick="openManageModal()">另有 ' + winRosterExtras + ' 窗 ›</button>';
+            }
+            winRosterCount.innerHTML = countHtml;
+        }
+        // 单窗口名录 footer 引导：存在名录外的检测窗口时带上数量说明
+        if (winRosterHint) {
+            winRosterHint.textContent = winRosterExtras > 0
+                ? '检测到 ' + winDetectedTotal + ' 个窗口，另有 ' + winRosterExtras
+                    + ' 个未加入多开或未登录 · 去多开管理'
+                : '在「多开管理」中可绑定更多窗口';
+        }
+        // 翻页箭头 tooltip 提示相邻窗口（固定顺序循环）
+        const prev = tabs[(idx - 1 + tabs.length) % tabs.length];
+        const next = tabs[(idx + 1) % tabs.length];
+        if (winPrev) winPrev.title = '上一个窗口：' + (prev.label || prev.role_id || '');
+        if (winNext) winNext.title = '下一个窗口：' + (next.label || next.role_id || '');
+    }
+
+    /* 切窗成功后立即挪当前标记：非看板页不跑舰队轮询，等强制刷新
+       的往返会让点击「看起来无效」；随后 renderFleet 做权威重绘。 */
+    function markActiveTab(role, hwnd) {
+        const rid = String(role || '');
+        const wantHwnd = parseInt(hwnd || '0', 10) || 0;
+        let matched = null;
+        winTabsData.forEach(function (r) {
+            const thwnd = parseInt(r.hwnd || '0', 10) || 0;
+            const match = String(r.role_id || '') === rid
+                && (!wantHwnd || !thwnd || thwnd === wantHwnd);
+            r.selected = match;
+            if (match && !matched) matched = r;
+        });
+        if (!winTabsData.length) return;
+        if (rosterOpen && matched) rosterCursorKey = tabRoleKey(matched);
+        renderPagerState();
+        renderRosterRows();
+        if (rosterOpen) setRosterCursorKey(rosterCursorKey, true);
     }
 
     function renderWindowTabs(rows) {
-        if (!winTabs || !winTabList) return;
-        // Tab 联动绑定勾选：只有已勾选窗口出 Tab；当前选中 / 运行中的窗口
-        // 即使反选也保留（避免失去上下文），其余反选即从 Tab 条移除。
+        if (!winTabs) return;
         const tabs = rows.filter(function (r) {
             return r.selectable && r.role_id
                 && (r.enabled || r.selected || r.running);
@@ -4394,76 +4754,220 @@
             const sb = (b.seq === undefined ? 1e9 : b.seq);
             return sa - sb;
         });
-        const show = tabs.length >= 2;
+        winTabsData = tabs;
+        winDetectedTotal = rows.length;
+        winRosterExtras = Math.max(0, rows.length - tabs.length);
+        // 统一顶栏锚点：≥1 个可选窗口即显示当前窗口题签；单窗口隐藏箭头/位置
+        // 并按 .is-single 把名录 footer 换成多开管理引导；0 个时保留空态入口。
+        const show = tabs.length >= 1;
         winTabs.classList.toggle('show', show);
-        // 顶栏内嵌：有 Tab 时隐藏「多开 N 窗口」状态与占位，让 Tab 占满左侧
+        winTabs.classList.toggle('is-single', show && tabs.length === 1);
+        // 有切换器时隐藏「多开 N 窗口」状态与占位，让切换器占满左侧
         const topBar = winTabs.closest('.top-bar');
         if (topBar) topBar.classList.toggle('has-tabs', show);
         if (!show) {
-            winTabList.innerHTML = '';
-            lastTabRole = null;
-            updateTabScrollHints();
+            closeRoster();
+            winTabsData = [];
+            winTabs.classList.remove('is-single');
+            if (winRosterRows) winRosterRows.innerHTML = '';
             return;
         }
-        const active = tabs.find(function (r) { return r.selected; }) || null;
-        const activeKey = tabRoleKey(active);
-        const keepLeft = winTabList.scrollLeft;  // 重建前保存滚动位置
-        winTabList.innerHTML = tabs.map(function (r) {
-            const dot = fleetErrors[fleetRowErrorKey(r)] ? 'error'
-                : (r.running ? 'running' : '');
-            let prog = '—';
-            if (r.progress) {
-                if (r.progress.total > 0) {
-                    prog = Math.min(r.progress.done || 0, r.progress.total)
-                        + '/' + r.progress.total;
-                } else if (r.progress.done) {
-                    prog = r.progress.done + ' 轮';
-                }
+        renderPagerState();
+        if (rosterOpen) {
+            // 轮询重建保留展开态：光标行还在就沿用，否则回落到当前窗口
+            const stillThere = tabs.some(function (r) {
+                return tabRoleKey(r) === rosterCursorKey;
+            });
+            if (!stillThere) {
+                const cur = tabs.find(function (r) { return r.selected; }) || tabs[0];
+                rosterCursorKey = cur ? tabRoleKey(cur) : '';
             }
-            const cls = ['win-tab'];
-            if (r.selected) cls.push('active');
-            if (!r.live) cls.push('closed');
-            if (!r.enabled) cls.push('unbound');
-            return '<div class="' + cls.join(' ') + '"'
-                + ' data-role="' + esc(r.role_id || '') + '"'
-                + ' data-hwnd="' + (r.hwnd || 0) + '"'
-                + ' onclick="selectFleetRow(this)"'
-                + ' title="' + esc(r.title || r.label || '') + '">'
-                + '<span class="win-tab-dot ' + dot + '"></span>'
-                + '<span class="win-tab-name">' + esc(r.label || r.role_id) + '</span>'
-                + '<span class="win-tab-prog">' + esc(prog) + '</span>'
-                + '</div>';
-        }).join('');
-        winTabList.scrollLeft = keepLeft;  // 轮询重建不把用户滚动位置冲回最左
-        // 选中窗口变化时才把 active Tab 滚进可视区（用户手动滚动不被抢）
-        if (activeKey && activeKey !== lastTabRole) {
-            const el = winTabList.querySelector('.win-tab.active');
-            if (el) {
-                const box = winTabList.getBoundingClientRect();
-                const rect = el.getBoundingClientRect();
-                if (rect.left < box.left) {
-                    winTabList.scrollLeft -= (box.left - rect.left) + 4;
-                } else if (rect.right > box.right) {
-                    winTabList.scrollLeft += (rect.right - box.right) + 4;
-                }
-            }
-            lastTabRole = activeKey;
         }
-        updateTabScrollHints();
+        renderRosterRows();
+        if (rosterOpen) setRosterCursorKey(rosterCursorKey, false);
     }
 
-    // 鼠标滚轮纵向 → Tab 条横向滚动（触控板横向手势交给浏览器原生处理）
-    if (winTabList) {
-        winTabList.addEventListener('wheel', function (e) {
-            if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-            const max = winTabList.scrollWidth - winTabList.clientWidth;
-            if (max <= 0) return;
-            winTabList.scrollLeft += e.deltaY;
-            updateTabScrollHints();
-            e.preventDefault();
-        }, { passive: false });
-        winTabList.addEventListener('scroll', updateTabScrollHints);
+    function setRosterCursorKey(key, scroll) {
+        rosterCursorKey = key || '';
+        if (!winRosterRows) return;
+        let aid = '';
+        winRosterRows.querySelectorAll('.roster-row').forEach(function (el) {
+            const k = tabRoleKey({
+                role_id: el.getAttribute('data-role') || '',
+                hwnd: parseInt(el.getAttribute('data-hwnd') || '0', 10) || 0
+            });
+            const on = !!key && k === key;
+            el.classList.toggle('cursor', on);
+            if (on) {
+                aid = el.id;
+                if (scroll) el.scrollIntoView({ block: 'nearest' });
+            }
+        });
+        if (winSwitch) {
+            if (aid && rosterOpen) winSwitch.setAttribute('aria-activedescendant', aid);
+            else winSwitch.removeAttribute('aria-activedescendant');
+        }
     }
+
+    function openRoster() {
+        if (rosterOpen || !winTabsData.length || !winRoster) return;
+        rosterOpen = true;
+        winRoster.hidden = false;
+        if (winPager) winPager.classList.add('open');
+        if (winSwitch) winSwitch.setAttribute('aria-expanded', 'true');
+        const cur = winTabsData.find(function (r) { return r.selected; }) || winTabsData[0];
+        rosterCursorKey = cur ? tabRoleKey(cur) : '';
+        renderRosterRows();
+        setRosterCursorKey(rosterCursorKey, true);
+    }
+
+    function closeRoster() {
+        if (!rosterOpen) return;
+        rosterOpen = false;
+        rosterCursorKey = '';
+        if (winRoster) winRoster.hidden = true;
+        if (winPager) winPager.classList.remove('open');
+        if (winSwitch) {
+            winSwitch.setAttribute('aria-expanded', 'false');
+            winSwitch.removeAttribute('aria-activedescendant');
+        }
+        if (winRosterRows) {
+            winRosterRows.querySelectorAll('.roster-row.cursor').forEach(function (el) {
+                el.classList.remove('cursor');
+            });
+        }
+    }
+
+    function rosterRowFromEl(el) {
+        return {
+            role_id: el.getAttribute('data-role') || '',
+            hwnd: parseInt(el.getAttribute('data-hwnd') || '0', 10) || 0
+        };
+    }
+
+    function rosterHover(el) {
+        if (!rosterOpen || !el) return;
+        const k = tabRoleKey(rosterRowFromEl(el));
+        if (k === rosterCursorKey) return;
+        setRosterCursorKey(k, false);
+    }
+
+    function rosterPick(el) {
+        if (!el) return;
+        const r = rosterRowFromEl(el);
+        if (!r.role_id) return;
+        const key = tabRoleKey(r);
+        const cur = winTabsData.find(function (x) { return tabRoleKey(x) === key; });
+        closeRoster();
+        if (cur && cur.selected) return;  // 点当前窗口不重复切窗
+        switchToWindow(r.role_id, r.hwnd || null);
+    }
+
+    function rosterMoveCursor(delta) {
+        const tabs = winTabsData;
+        if (!tabs.length) return;
+        let idx = tabs.findIndex(function (r) { return tabRoleKey(r) === rosterCursorKey; });
+        if (idx < 0) idx = tabs.findIndex(function (r) { return r.selected; });
+        if (idx < 0) idx = 0;
+        idx = (idx + delta + tabs.length) % tabs.length;
+        setRosterCursorKey(tabRoleKey(tabs[idx]), true);
+    }
+
+    function cycleWindow(delta) {
+        if (licenseLocked) return;
+        const tabs = winTabsData;
+        if (tabs.length < 2) return;
+        let idx = tabs.findIndex(function (r) { return r.selected; });
+        if (idx < 0) idx = 0;
+        const next = tabs[(idx + delta + tabs.length) % tabs.length];
+        if (!next) return;
+        switchToWindow(next.role_id, next.hwnd || null);
+    }
+
+    async function switchToWindow(role, hwnd) {
+        const rid = String(role || '');
+        if (!rid) return;
+        const wantHwnd = parseInt(hwnd || '0', 10) || 0;
+        const r = await callPython('select_window', rid, wantHwnd || null);
+        if (r && r.status === 'success') {
+            // 立即反馈：先挪当前标记（不等 syncInitData/舰队轮询，跨页点击也即时）
+            markActiveTab(rid, wantHwnd);
+            await syncInitData();
+            refreshProgress();
+            refreshStats();
+            refreshGroupState();
+            fleetSig = '';
+            // 跨页切窗必须强制拉一次舰队状态：否则非看板页的当前标记、
+            // 运行态锁（selectedRunning）都停留在旧窗口。
+            await pollFleetTick(true);
+        } else if (r && r.msg) {
+            showStartError(r.msg);
+        }
+    }
+
+    if (winSwitch) {
+        winSwitch.addEventListener('click', function () {
+            if (rosterOpen) closeRoster(); else openRoster();
+        });
+    }
+    if (winPrev) winPrev.addEventListener('click', function () { cycleWindow(-1); });
+    if (winNext) winNext.addEventListener('click', function () { cycleWindow(1); });
+    document.addEventListener('click', function (e) {
+        if (rosterOpen && winTabs && !winTabs.contains(e.target)) closeRoster();
+    });
+
+    // 窗口切换键盘：名录打开时 ↑↓/Home/End 移动光标、Enter 切换、Esc 关闭；
+    // 任意页（控制窗口聚焦时）Ctrl+Tab / Ctrl+Shift+Tab 循环、Alt+1~9 直达。
+    function isTypingTarget(t) {
+        return !!(t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]'));
+    }
+    document.addEventListener('keydown', function (e) {
+        if (licenseLocked) return;
+        if (typeof manageModalOpen !== 'undefined' && manageModalOpen) return;
+        const tabs = winTabsData;
+        if (!tabs || tabs.length < 1) {
+            if (rosterOpen) closeRoster();
+            return;
+        }
+        const typing = isTypingTarget(e.target);
+        // 名录里的「多开管理」引导按钮自己处理 Enter/空格，不拦截
+        const onHint = !!(e.target && e.target.closest && e.target.closest('.roster-hint'));
+        if (e.key === 'Escape') {
+            if (rosterOpen) { closeRoster(); e.preventDefault(); }
+            return;
+        }
+        if (rosterOpen && !typing && !onHint) {
+            if (e.key === 'ArrowDown') { rosterMoveCursor(1); e.preventDefault(); return; }
+            if (e.key === 'ArrowUp') { rosterMoveCursor(-1); e.preventDefault(); return; }
+            if (e.key === 'Home') { setRosterCursorKey(tabRoleKey(tabs[0]), true); e.preventDefault(); return; }
+            if (e.key === 'End') { setRosterCursorKey(tabRoleKey(tabs[tabs.length - 1]), true); e.preventDefault(); return; }
+            if (e.key === 'Enter' || e.key === ' ') {
+                const cur = tabs.find(function (r) { return tabRoleKey(r) === rosterCursorKey; });
+                e.preventDefault();
+                if (cur) {
+                    closeRoster();
+                    if (!cur.selected) switchToWindow(cur.role_id, cur.hwnd || null);
+                }
+                return;
+            }
+        }
+        if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === 'Tab') {
+            e.preventDefault();
+            if (tabs.length >= 2) cycleWindow(e.shiftKey ? -1 : 1);
+            return;
+        }
+        if (!typing && tabs.length >= 2 && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+            const m = /^Digit([1-9])$/.exec(e.code || '');
+            if (m) {
+                const idx = parseInt(m[1], 10) - 1;
+                if (idx < tabs.length) {
+                    e.preventDefault();
+                    closeRoster();
+                    switchToWindow(tabs[idx].role_id, tabs[idx].hwnd || null);
+                }
+            }
+        }
+    });
 
     /* 看板人物/召唤兽默认战斗动作小标签：设置与当前行角色一致才显示，
        避免切换窗口过渡帧回显上一个角色的配置。 */
@@ -4496,18 +5000,34 @@
     function renderDashStatus(row, state) {
         if (!dashSeal) return;
         if (!row) {
+            const rows = (state && state.rows) || (fleetState && fleetState.rows) || [];
+            const unloggedOnly = rows.length > 0
+                && !rows.some(function (r) { return r.selectable && r.role_id; });
             dashSeal.className = 'seal idle';
             dashSeal.innerHTML = '<span>待</span><span>命</span>';
-            dashName.innerText = '未选择窗口';
             dashRid.innerText = '';
             dashBadges.innerHTML = '';
-            dashMeta.innerHTML = '<span class="phase-chip">未选择窗口</span>';
+            if (!rows.length) {
+                dashName.innerText = '未检测到游戏窗口';
+                dashMeta.innerHTML = '<span class="phase-chip">未检测到游戏窗口</span>'
+                    + '<span class="dash-note">请启动游戏并登录账号</span>';
+                dashStart.title = '请先启动游戏并登录账号';
+            } else if (unloggedOnly) {
+                dashName.innerText = '窗口未登录';
+                dashMeta.innerHTML = '<span class="phase-chip">未登录窗口</span>'
+                    + '<span class="dash-note">检测到 ' + rows.length
+                    + ' 个未登录窗口，请先登录游戏账号</span>';
+                dashStart.title = '请先登录游戏账号';
+            } else {
+                dashName.innerText = '未选择窗口';
+                dashMeta.innerHTML = '<span class="phase-chip">未选择窗口</span>';
+                dashStart.title = '请先到「多开管理」选择窗口';
+            }
             dashBarFill.style.width = '0%';
             dashPnum.innerText = '';
             renderDashBattleTags(null);
             dashStart.innerText = '启动本窗口';
             dashStart.disabled = true;
-            dashStart.title = '请先到「多开管理」选择窗口';
             dashStart.classList.remove('stop');
             if (schemeSelect) schemeSelect.disabled = true;
             return;
@@ -4530,7 +5050,9 @@
         if (!row.live) badges.push('<span class="fleet-badge">窗口已关闭</span>');
         else if (!row.logged_in) badges.push('<span class="fleet-badge">未登录</span>');
         if (row.role_id && row.live && !row.enabled) {
-            badges.push('<span class="fleet-badge warn">未加入多开</span>');
+            badges.push('<button type="button" class="fleet-badge warn dash-join-btn"'
+                + ' onclick="openManageModal()" title="打开多开管理，勾选该窗口参与多开">'
+                + '未加入多开 ›</button>');
         }
         if (row.duplicate) badges.push('<span class="fleet-badge warn">同角色多窗口</span>');
         if (row.other_instance) badges.push('<span class="fleet-badge warn">另一实例运行中</span>');
@@ -4561,8 +5083,7 @@
             meta.push('<span class="phase-chip">窗口已关闭</span>'
                 + '<span class="dash-note">重新登录后自动恢复</span>');
         } else {
-            meta.push('<span class="phase-chip">'
-                + (row.enabled ? '未启动' : '未加入多开') + '</span>');
+            meta.push('<span class="phase-chip">未启动</span>');
             const plan = selectedModes().map(function (m) {
                 if (m === BATTLE_ONLY) return m + '（持续）';
                 const cntEl = document.getElementById('cnt-' + m);
@@ -4696,21 +5217,7 @@
         const role = el.getAttribute('data-role') || '';
         if (!role) return;
         const hwnd = parseInt(el.getAttribute('data-hwnd') || '0', 10) || 0;
-        const r = await callPython('select_window', role, hwnd || null);
-        if (r && r.status === 'success') {
-            // 立即反馈：先挪 Tab 高亮（不等 syncInitData/舰队轮询，跨页点击也即时）
-            markActiveTab(role, hwnd);
-            await syncInitData();
-            refreshProgress();
-            refreshStats();
-            refreshGroupState();
-            fleetSig = '';
-            // 跨页切窗必须强制拉一次舰队状态：否则非看板页的 Tab 高亮、
-            // 运行态锁（selectedRunning）都停留在旧窗口。
-            await pollFleetTick(true);
-        } else if (r && r.msg) {
-            showStartError(r.msg);
-        }
+        await switchToWindow(role, hwnd || null);
     }
 
     async function toggleFleetEnabled(el) {
@@ -4744,6 +5251,7 @@
             return;
         }
         if (!manageModal) return;
+        closeRoster();  // 窗口名录展开时点管理：先收起，避免关闭弹窗后名录残留
         manageReturnFocus = document.activeElement;
         manageModalOpen = true;
         manageModal.hidden = false;
@@ -5101,7 +5609,7 @@
             return;
         }
         // 浮层盖住队列卡下沿多少，就给列表补多少滚动余量：
-        // 队列卡底边 = 页面内容底边（页面底部预留 44px）；抽屉总高 = 30 标题
+        // 队列卡底边 = 页面内容底边（页面底部预留 56px）；抽屉总高 = 30 标题
         // + 6 手柄 + 日志高度，故覆盖高度 = 手柄 + 日志高度。
         // 用静态算式而非 getBoundingClientRect：展开动画进行中量到的是中间态。
         dashQueue.style.paddingBottom = (logHeightCurrent() + 6 + 10) + 'px';
@@ -5670,7 +6178,8 @@
     // 拖动区仅标题栏（按钮除外）：拖动跟随、双击最大化、右边缘拖到屏幕上沿/
     // 左右沿触发最大化或半屏贴靠（Windows Aero Snap 语义）、右键系统窗口菜单。
     // 移动走 pywebview 内部同步通道（pywebviewMoveWindow，与 pywebview 自带
-    // drag-region 同一分支），减去窗口外框 padding 的视口偏移，避免拖动起始跳 5px。
+    // drag-region 同一分支）；窗口内容铺满整窗后外框 padding 为 0（保留该偏移
+    // 回调以兼容外框存在时的拖动起始跳动问题）。
     window.setWindowFramePad = function (px) {
         const v = parseFloat(px);
         if (isFinite(v) && v >= 0) window.__ascFramePadCss = v;
@@ -5703,7 +6212,7 @@
     }
     (function initWindowChromeDrag() {
         const INTERACTIVE = 'button, input, select, textarea, a, [onclick], [role="button"], ' +
-            '.win-tab, .fleet-status, .tabs-manage, .nav-item, .join-group-btn';
+            '.pager-btn, .pager-main, .roster-row, .roster, .fleet-status, .tabs-manage, .nav-item, .join-group-btn';
         function dragTarget(target) {
             if (!target || !target.closest) return false;
             if (target.closest(INTERACTIVE)) return false;
@@ -5711,7 +6220,7 @@
         }
         function framePad() {
             const v = parseFloat(window.__ascFramePadCss);
-            return isFinite(v) && v >= 0 ? v : 5;
+            return isFinite(v) && v >= 0 ? v : 0;
         }
         function moveWindowTo(x, y) {
             try {
@@ -5782,6 +6291,108 @@
             if (!dragTarget(ev.target)) return;
             ev.preventDefault();
             try { callPython('window_system_menu'); } catch (e) {}
+        });
+    })();
+
+    /* ================= 无边框窗口边缘缩放 ================= */
+    // 页面铺满整窗（无表单外框 padding）：窗口最外 5px 为缩放热区，悬停显示缩放
+    // 光标；按住边缘拖动时把「拖动起始矩形 + 鼠标位移」发回 Python 计算新矩形并
+    // SetWindowPos。优先走 WebView2 快通道（UI 线程直达，与 pywebviewMoveWindow
+    // 同开销），非 edgechromium 内核退回通用 callPython('window_resize_rect')。
+    (function initWindowResize() {
+        const EDGE = 5;
+        const CURSOR_CLASS = {
+            e: 'win-resize-ew', w: 'win-resize-ew',
+            n: 'win-resize-ns', s: 'win-resize-ns',
+            ne: 'win-resize-nesw', sw: 'win-resize-nesw',
+            nw: 'win-resize-nwse', se: 'win-resize-nwse',
+        };
+        let cursorEdge = '';
+        let drag = null;
+        function resizeExempt(target) {
+            if (!target || !target.closest) return false;
+            // 标题栏窗口控制按钮贴右/上沿：保留完整命中区，不当作缩放热区
+            return !!target.closest('#win-ctrl, .titlebar button');
+        }
+        function edgeAt(ev) {
+            if (document.body.classList.contains('win-maximized')) return '';
+            if (resizeExempt(ev.target)) return '';
+            const x = ev.clientX, y = ev.clientY;
+            const w = window.innerWidth, h = window.innerHeight;
+            if (x < 0 || y < 0 || x > w || y > h) return '';
+            const n = y <= EDGE, s = y >= h - EDGE;
+            const west = x <= EDGE, east = x >= w - EDGE;
+            if (n && west) return 'nw';
+            if (n && east) return 'ne';
+            if (s && west) return 'sw';
+            if (s && east) return 'se';
+            if (n) return 'n';
+            if (s) return 's';
+            if (west) return 'w';
+            if (east) return 'e';
+            return '';
+        }
+        function setCursorEdge(edge) {
+            if (edge === cursorEdge) return;
+            if (cursorEdge && CURSOR_CLASS[cursorEdge]) {
+                document.body.classList.remove(CURSOR_CLASS[cursorEdge]);
+            }
+            cursorEdge = edge || '';
+            if (cursorEdge && CURSOR_CLASS[cursorEdge]) {
+                document.body.classList.add(CURSOR_CLASS[cursorEdge]);
+            }
+        }
+        function sendResize(edge, left, top, width, height, dx, dy) {
+            const payload = [edge, left, top, width, height, dx, dy];
+            try {
+                if (window.pywebview && window.pywebview.platform === 'edgechromium' &&
+                    window.pywebview._jsApiCallback) {
+                    window.pywebview._jsApiCallback('appWindowResize', payload, 'resize');
+                    return;
+                }
+            } catch (e) {}
+            try {
+                callPython('window_resize_rect', edge, left, top, width, height, dx, dy);
+            } catch (e) {}
+        }
+        function onMove(ev) {
+            if (!drag) return;
+            ev.preventDefault();
+            sendResize(drag.edge, drag.left, drag.top, drag.width, drag.height,
+                       ev.screenX - drag.startScreenX, ev.screenY - drag.startScreenY);
+        }
+        function onUp() {
+            if (!drag) return;
+            drag = null;
+            document.body.classList.remove('win-resizing');
+            window.removeEventListener('mousemove', onMove, true);
+            window.removeEventListener('mouseup', onUp, true);
+        }
+        window.addEventListener('mousedown', function (ev) {
+            if (ev.button !== 0) return;
+            const edge = edgeAt(ev);
+            if (!edge) return;
+            // 视口左上角 = 鼠标屏坐标 - 客户区坐标（无外框 padding）
+            drag = {
+                edge: edge,
+                startScreenX: ev.screenX, startScreenY: ev.screenY,
+                left: ev.screenX - ev.clientX, top: ev.screenY - ev.clientY,
+                width: window.innerWidth, height: window.innerHeight,
+            };
+            setCursorEdge(edge);
+            document.body.classList.add('win-resizing');
+            window.addEventListener('mousemove', onMove, true);
+            window.addEventListener('mouseup', onUp, true);
+            ev.preventDefault();
+            ev.stopPropagation();
+        }, true);
+        window.addEventListener('mousemove', function (ev) {
+            if (drag) return;
+            if (document.body.classList.contains('win-dragging')) return;
+            setCursorEdge(edgeAt(ev));
+        }, true);
+        document.documentElement.addEventListener('mouseleave', function () {
+            if (!drag) setCursorEdge('');
         });
     })();
 
@@ -6138,6 +6749,7 @@
 
     function setLicenseLocked(locked) {
         licenseLocked = !!locked;
+        if (licenseLocked) closeRoster();  // 授权锁定隐藏切换器时同步收起名录
         document.body.classList.toggle('license-locked', licenseLocked);
         document.querySelectorAll('.nav-item').forEach(el => {
             el.classList.toggle('locked', licenseLocked);
@@ -6947,6 +7559,45 @@
     function _autoFinishActionLabel(action) {
         return action === 'exit_game' ? '退出游戏' : '关机';
     }
+    function _autoFinishTargetName(state) {
+        const s = state || autoFinishState || {};
+        return String(s.target_label || s.target_role || '');
+    }
+    function _autoFinishCurrentWindowName() {
+        try {
+            const row = fleetSelectedRow();
+            if (row) return row.name || row.label || row.role_id || '';
+        } catch (e) { /* 舰队状态未就绪时忽略 */ }
+        return '';
+    }
+    function _autoFinishParticipatingWindows() {
+        // 与后端 update_config(apply_all=True) 的参与窗口口径一致：
+        // 已加入多开（勾选）或当前选中、在线且已登录的窗口 + 当前窗口
+        const rows = (fleetState && fleetState.rows) || [];
+        const out = [];
+        const seen = {};
+        rows.forEach(function (r) {
+            const rid = r && r.role_id ? String(r.role_id) : '';
+            if (!rid || seen[rid]) return;
+            if (r.live === false || r.logged_in === false) return;
+            if (!(r.enabled || r.selected)) return;
+            seen[rid] = true;
+            out.push({ role: rid, name: r.name || r.label || rid });
+        });
+        const cur = fleetSelectedRow();
+        if (cur && cur.role_id && !seen[String(cur.role_id)]) {
+            out.push({ role: String(cur.role_id),
+                       name: cur.name || cur.label || String(cur.role_id) });
+        }
+        return out;
+    }
+    function onAutoFinishApplyAllChanged() {
+        if (!autoFinishState || (autoFinishState.phase || 'idle') !== 'idle') return;
+        autoFinishDraft.applyAll = !!(autoFinishApplyAllEl && autoFinishApplyAllEl.checked);
+        autoFinishServerError = '';
+        autoFinishNotice = '';
+        renderAutoFinishEdit();
+    }
     function _autoFinishDraftTarget() {
         const t = String(autoFinishDraft.time || '');
         if (!/^\d{2}:\d{2}$/.test(t)) return null;
@@ -6982,12 +7633,15 @@
             action: state.action === 'exit_game' ? 'exit_game' : 'shutdown',
             trigger: state.trigger === 'timer' ? 'timer' : 'complete',
             time: /^\d{2}:\d{2}$/.test(String(state.time || '')) ? state.time : '23:00',
+            applyAll: false,
         };
         autoFinishDraftReady = true;
     }
     function _autoFinishArmedTexts(state) {
         const actionLabel = _autoFinishActionLabel(state.action);
         const isExit = state.action === 'exit_game';
+        const targetName = isExit ? _autoFinishTargetName(state) : '';
+        const targetTag = targetName ? '「' + targetName + '」' : '当前窗口';
         if (state.trigger === 'timer') {
             const title = '今天 ' + (state.time || '') + ' 将自动' + actionLabel;
             let sub = '';
@@ -6995,14 +7649,14 @@
                 sub = '距现在 ' + _autoFinishRemainText(state.timer_at * 1000 - Date.now()) + ' · ';
             }
             sub += isExit
-                ? '到达时刻后退出当前窗口的游戏（不关电脑）'
+                ? '到达时刻后退出' + targetTag + '的游戏（不关电脑）'
                 : '到达时刻后停止全部窗口并执行关机前置，倒计时 60 秒关机';
             return { title: title, sub: sub };
         }
         if (isExit) {
             return {
-                title: '当前窗口任务完成后将自动退出游戏',
-                sub: '只等待当前窗口的任务自然结束（手动停止不算；其他窗口不受影响）',
+                title: targetTag + '任务完成后将自动退出游戏',
+                sub: '只等待该窗口的任务自然结束（手动停止不算；切换窗口不影响目标，其他窗口不受影响）',
             };
         }
         return {
@@ -7014,25 +7668,38 @@
         const phase = state.phase || 'idle';
         const actionLabel = _autoFinishActionLabel(state.action);
         if (phase === 'armed') {
+            // 胶囊文案从简：不带「自动收尾」前缀与目标角色名（提示与弹窗里给出），
+            // 退出游戏用「退出」、关机用「关机」，触发时机用「完成后」/「HH:MM」
+            const verb = state.action === 'exit_game' ? '退出' : actionLabel;
             if (state.trigger === 'timer') {
-                return '自动收尾 · ' + (state.time || '') + ' ' + actionLabel;
+                return (state.time || '') + ' ' + verb;
             }
-            return '自动收尾 · 任务完成后' + actionLabel;
+            return '完成后' + verb;
         }
-        if (phase === 'prep') return '自动收尾 · 执行中';
+        if (phase === 'prep') return '执行中';
         if (phase === 'countdown') {
-            return '自动收尾 · ' + _autoFinishCountdownLeft() + ' 秒关机';
+            return _autoFinishCountdownLeft() + ' 秒关机';
         }
-        if (phase === 'done') return '自动收尾 · 已完成';
+        if (phase === 'done') return '已完成';
         const note = state.note || '';
-        if (!note || note === '未启用') return '自动收尾';
-        if (/失败|异常|未完全/.test(note)) return '自动收尾 · 上次失败';
-        if (note.indexOf('已退出游戏') === 0) return '自动收尾 · 已退出游戏';
-        if (note.indexOf('倒计时结束') >= 0) return '自动收尾 · 已完成';
-        if (note.indexOf('定时') >= 0 && note.indexOf('已过') >= 0) {
-            return '自动收尾 · 定时已过期';
+        const others = Array.isArray(state.other_armed) ? state.other_armed : [];
+        if ((!note || note === '未启用') && others.length) {
+            return '其他窗口已设 ' + others.length;
         }
-        return '自动收尾 · 上次结果';
+        if (!note || note === '未启用') return '自动收尾';
+        if (/失败|异常|未完全/.test(note)) return '上次失败';
+        if (note.indexOf('已退出游戏') === 0) return '已退出游戏';
+        if (note.indexOf('倒计时结束') >= 0) return '已完成';
+        if (note.indexOf('定时') >= 0 && note.indexOf('已过') >= 0) {
+            return '定时已过期';
+        }
+        return '上次结果';
+    }
+    function _autoFinishDescribeArmed(o) {
+        const act = o && o.action === 'exit_game' ? '退出游戏' : '关机';
+        const cond = o && o.trigger === 'timer'
+            ? ('定时 ' + (o.time || '')) : '任务完成后';
+        return act + ' · ' + cond;
     }
     function _autoFinishEntryTitle(state) {
         const phase = state.phase || 'idle';
@@ -7048,8 +7715,16 @@
         if (phase === 'done') {
             return (state.status_text || '关机倒计时结束，电脑即将关闭') + '\n点击打开弹窗查看';
         }
-        if (note && note !== '未启用') {
-            return '自动收尾 · 上次结果：' + note + '\n点击打开弹窗查看或重新启用';
+        const others = Array.isArray(state.other_armed) ? state.other_armed : [];
+        const parts = [];
+        if (note && note !== '未启用') parts.push('上次结果：' + note);
+        if (others.length) {
+            parts.push('其他窗口已启用：' + others.map(function (o) {
+                return (o.label || o.role) + '（' + _autoFinishDescribeArmed(o) + '）';
+            }).join('、'));
+        }
+        if (parts.length) {
+            return '自动收尾 · ' + parts.join('\n') + '\n点击打开弹窗查看或重新启用';
         }
         return '自动收尾：任务完成后或定时执行退出游戏 / 关机';
     }
@@ -7096,11 +7771,47 @@
         const isExit = autoFinishDraft.action === 'exit_game';
         const isTimer = autoFinishDraft.trigger === 'timer';
         if (autoFinishWhenEl) autoFinishWhenEl.hidden = !isTimer;
+        // 「应用到所有窗口」只对退出游戏有意义；关机本身是全局操作，不显示该选项
+        if (autoFinishApplyAllRow) autoFinishApplyAllRow.hidden = active || !isExit;
+        if (autoFinishApplyAllEl) {
+            autoFinishApplyAllEl.checked = !!autoFinishDraft.applyAll;
+            autoFinishApplyAllEl.disabled = busy;
+        }
+        if (autoFinishApplyAllDesc) {
+            const curName = _autoFinishCurrentWindowName();
+            const parties = _autoFinishParticipatingWindows();
+            let desc = '';
+            if (autoFinishDraft.applyAll) {
+                if (parties.length > 1) {
+                    desc = '将应用到 ' + parties.length + ' 个窗口：'
+                        + parties.map(function (w) { return '「' + w.name + '」'; }).join('、');
+                } else if (parties.length === 1) {
+                    desc = '将应用到「' + parties[0].name + '」（当前仅 1 个参与窗口）';
+                } else {
+                    desc = '将应用到所有参与窗口';
+                }
+            } else {
+                desc = '仅当前窗口「' + (curName || '当前')
+                    + '」，其他窗口可切换后单独设置';
+            }
+            if (autoFinishApplyAllDesc.innerText !== desc) {
+                autoFinishApplyAllDesc.innerText = desc;
+            }
+        }
         if (autoFinishHintEl) {
-            autoFinishHintEl.hidden = isTimer;
-            autoFinishHintEl.innerText = isExit
-                ? '等待当前窗口任务自然结束'
-                : '等待全部运行窗口任务自然结束';
+            // 应用到所有窗口时由「应用到所有窗口」行文案说明作用范围，不再重复提示
+            const hideHint = isTimer
+                || (isExit && phase === 'idle' && autoFinishDraft.applyAll);
+            autoFinishHintEl.hidden = hideHint;
+            if (!hideHint) {
+                const curName = _autoFinishCurrentWindowName();
+                const armedName = (isExit && phase !== 'idle')
+                    ? (_autoFinishTargetName(state) || curName) : curName;
+                const tag = armedName ? '「' + armedName + '」' : '当前窗口';
+                autoFinishHintEl.innerText = isExit
+                    ? '等待' + tag + '任务自然结束'
+                    : '等待全部运行窗口任务自然结束';
+            }
         }
         const validation = validateAutoFinishDraft();
         if (autoFinishTimeEl) {
@@ -7161,6 +7872,19 @@
                 }
             } else if (autoFinishMsgEl.hasAttribute('role')) {
                 autoFinishMsgEl.removeAttribute('role');
+            }
+        }
+        if (autoFinishOthersEl) {
+            const others = (!active && Array.isArray(state.other_armed))
+                ? state.other_armed : [];
+            if (others.length) {
+                autoFinishOthersEl.textContent = '其他窗口已启用：' + others.map(function (o) {
+                    return (o.label || o.role) + '（' + _autoFinishDescribeArmed(o) + '）';
+                }).join('、');
+                autoFinishOthersEl.hidden = false;
+            } else {
+                autoFinishOthersEl.hidden = true;
+                autoFinishOthersEl.textContent = '';
             }
         }
     }
@@ -7331,6 +8055,8 @@
                 action: autoFinishDraft.action,
                 trigger: autoFinishDraft.trigger,
                 time: autoFinishDraft.time,
+                apply_all: autoFinishDraft.action === 'exit_game'
+                    && !!autoFinishDraft.applyAll,
             });
             if (r && r.status === 'success' && r.state) {
                 autoFinishBusy = false;

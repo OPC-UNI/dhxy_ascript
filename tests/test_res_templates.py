@@ -54,8 +54,7 @@ DATA_TOKEN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:png|ico)")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]*(\.[a-z0-9]+)?$")
 
 # 运行时产物（诊断截图/失败落盘），不是模板
-RUNTIME_OUTPUTS = {"capture.png", "first_frame.png",
-                   "tmp_err_img.png", "tmp_team_err.png"}
+RUNTIME_OUTPUTS = {"capture.png", "first_frame.png", "tmp_err_img.png"}
 
 # 历史裸名模板（无模块前缀）：保持引用稳定，不强制改名；只减不增。
 # 新增模板必须含 `_`（<模块前缀>_<用途>.png），否则测试失败。

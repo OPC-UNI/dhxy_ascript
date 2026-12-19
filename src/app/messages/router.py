@@ -702,7 +702,7 @@ class MessageRouter:
             if not candidates:
                 return self._send(
                     adapter, chat_id,
-                    "没有可启动的窗口（需已勾选、已登录且未在运行）。",
+                    "没有可启动的窗口（需已加入多开、已登录且未在运行）。",
                     decorate=False)
         try:
             result = starter() or {}

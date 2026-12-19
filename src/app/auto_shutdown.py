@@ -1,19 +1,22 @@
 # -*- coding: utf-8 -*-
-"""自动收尾：退出游戏 / 关机（定时或任务完成触发，一次性）。
+"""自动收尾：退出游戏 / 关机（按窗口配置，定时或任务完成触发，一次性）。
 
-操作（全局配置 config.json，不进配置方案；一次只武装一个操作，触发或显式
-取消后自动解除）：
-- exit_game：停止当前绑定窗口的任务并执行关机前置后关闭该窗口的游戏客户端，
-  不关闭电脑；触发判定也只看该窗口（其他窗口不受影响）。
-- shutdown：全局操作——停止全部窗口任务、执行关机前置并退出所有游戏客户端后，
-  经 60 秒倒计时关闭电脑。
+配置按窗口（角色 ID）独立保存在 config.json（auto_shutdown_windows，不进
+配置方案）：每个窗口各自启用/取消/触发，互不阻塞；「应用到所有窗口」是把
+同一份配置写到全部参与窗口（已加入多开且在线窗口 + 当前窗口），各窗口
+仍各持一份、各自触发。触发或取消后该窗口本次解除（需重新启用）：
+- exit_game：只作用于该配置所属窗口——停止该窗口任务并执行收尾前置后
+  关闭该窗口的游戏客户端，不关闭电脑；触发判定只看该窗口 worker；未选中
+  游戏窗口时不允许启用（未选中窗口时提供全局键仅用于关机）。
+- shutdown：全局操作——触发后停止全部窗口任务、执行收尾前置并退出所有
+  游戏客户端，经 60 秒倒计时关闭电脑；触发时解除全部窗口的自动收尾配置。
 
 触发方式：
 - 定时（timer）：今天晚于当前时间的绝对时刻 HH:MM（过期时刻保存直接拒绝，
   不滚到明天）；timer_at 跨重启保留，程序未运行期间错过的定时启动时解除。
-- 任务完成（complete）：退出游戏操作只看当前绑定窗口的任务——该窗口任务
-  自然退出即触发；关机操作为全局——所有正在运行的窗口任务都自然退出才触发
-  （TaskManager worker 结束通知：自然退出 / 异常退出计入，手动停止 /
+- 任务完成（complete）：退出游戏操作只认该目标窗口的 worker——该窗口任务
+  自然退出即触发；关机操作为全局——所有正在运行的窗口任务都自然退出才
+  触发（TaskManager worker 结束通知：自然退出 / 异常退出计入，手动停止 /
   窗口关闭 / 最小化不算；启用时没有任务在运行不会凭空触发，启用时已有
   任务在跑的自然结束算数）。
 
@@ -37,14 +40,17 @@
 - 消息服务事件推送：「开始执行关机前置」/「开始执行退出游戏」「已取消关机」
   （不新增指令）。
 """
+import re
 import subprocess
 import threading
 import time
 
 from ..core import app_utils, debug_overlay, user_data
 from ..core import settings as settings_module
-from ..device import battle, exit_game, game
+from ..device import battle, binding, exit_game, game
 from . import window_registry
+
+_GLOBAL_ROLE = settings_module.AUTO_SHUTDOWN_GLOBAL_ROLE
 
 
 def _run_shutdown_command(args):
@@ -60,6 +66,12 @@ def _run_shutdown_command(args):
         return True, ""
     detail = (proc.stderr or proc.stdout or "").strip()
     return False, detail or f"exitcode={proc.returncode}"
+
+
+def _empty_cfg():
+    return {"enabled": False, "action": "shutdown", "trigger": "complete",
+            "time": "23:00", "timer_at": None, "label": "",
+            "target_role": "", "target_label": "", "target_hwnd": 0}
 
 
 class AutoShutdownController:
@@ -87,55 +99,132 @@ class AutoShutdownController:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = None
-        self._cfg = settings_module.load_auto_shutdown()
-        self._phase = "armed" if self._cfg.get("enabled") else "idle"
-        self._note = ""
-        self._trigger_reason = ""
-        self._action = self._cfg.get("action", "shutdown")
-        self._pending_trigger = None
-        self._seen_running = False
+        # 各窗口配置：role -> cfg（含未启用记录，用于表单回显/结果记忆）
+        self._windows = settings_module.load_auto_shutdown_windows()
+        self._notes = {}        # role -> 上次结果文案（退出游戏完成/失败/定时过期）
+        # role -> {"phase": None/"prep", "pending": None/"complete"/"timer", "reason": ""}
+        self._runtime = {}
+        # 全局关机流程（任一窗口的关机配置触发后进入，所有窗口状态一致展示）
+        self._global = {"phase": "idle", "note": "", "pending": None,
+                        "reason": "", "cfg": None, "countdown_end": 0.0}
         self._batch_outcomes = []
-        self._countdown_end = 0.0
+
+    # ---- 内部状态辅助 ----
+
+    def _rt(self, role):
+        return self._runtime.setdefault(
+            role, {"phase": None, "pending": None, "reason": ""})
+
+    def _reload_windows_locked(self):
+        self._windows = settings_module.load_auto_shutdown_windows()
+
+    def _enabled_roles_locked(self):
+        return [r for r in sorted(self._windows)
+                if self._windows[r].get("enabled")]
+
+    def _has_complete_shutdown_locked(self):
+        return any(cfg.get("enabled")
+                   and cfg.get("action") == "shutdown"
+                   and cfg.get("trigger") == "complete"
+                   for cfg in self._windows.values())
+
+    def _label_for_locked(self, role):
+        cfg = self._windows.get(role) or {}
+        label = cfg.get("target_label") or cfg.get("label") or ""
+        if label:
+            return str(label)
+        return "未选择窗口" if role == _GLOBAL_ROLE else str(role)
+
+    def _other_armed_locked(self, current_role):
+        out = []
+        for role in sorted(self._windows):
+            cfg = self._windows[role]
+            if role == current_role or not cfg.get("enabled"):
+                continue
+            out.append({
+                "role": role,
+                "label": self._label_for_locked(role),
+                "action": cfg.get("action", "shutdown"),
+                "trigger": cfg.get("trigger", "complete"),
+                "time": cfg.get("time", ""),
+            })
+        return out
+
+    def _disarm_roles_locked(self, roles):
+        """持久化解除指定窗口配置（enabled=False，保留操作/触发/时刻回显）。"""
+        changed = False
+        for role in roles:
+            try:
+                settings_module.save_auto_shutdown(enabled=False, role=role)
+                changed = True
+            except Exception as e:  # noqa: BLE001
+                self._log(f"解除自动收尾开关失败（{role}）：{e}", "WARN")
+        if changed:
+            try:
+                self._reload_windows_locked()
+            except Exception:
+                pass
 
     # ---- 生命周期 ----
 
     def start(self):
-        """启动后台线程：加载配置、处理过期定时、进入武装态。"""
+        """启动后台线程：加载各窗口配置、处理过期定时、进入武装态。"""
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
-            cfg = settings_module.load_auto_shutdown()
-            self._cfg = cfg
+            self._reload_windows_locked()
             now = self._now()
-            expired = False
-            if cfg.get("enabled") and cfg.get("trigger") == "timer":
+            # 旧版配置兼容：启用中的退出游戏缺少目标窗口时补绑自身角色
+            changed = False
+            for role, cfg in list(self._windows.items()):
+                if cfg.get("enabled") and cfg.get("action") == "exit_game" \
+                        and not (cfg.get("target_role") or cfg.get("target_hwnd")) \
+                        and role != _GLOBAL_ROLE:
+                    res = settings_module.save_auto_shutdown(
+                        enabled=True, action="exit_game",
+                        trigger=cfg["trigger"], time_str=cfg["time"], now=now,
+                        target_role=role,
+                        target_label=cfg.get("target_label") or cfg.get("label") or "",
+                        label=cfg.get("label") or "", role=role)
+                    if res.get("status") == "success":
+                        changed = True
+            if changed:
+                self._reload_windows_locked()
+            # 程序未运行期间错过的定时：解除并记 WARN（60 秒内补触发）
+            expired_roles = []
+            for role in sorted(self._windows):
+                cfg = self._windows[role]
+                if not cfg.get("enabled") or cfg.get("trigger") != "timer":
+                    continue
                 timer_at = cfg.get("timer_at")
                 if timer_at is None:
                     res = settings_module.save_auto_shutdown(
-                        enabled=True, action=cfg["action"],
-                        trigger=cfg["trigger"], time_str=cfg["time"], now=now)
+                        enabled=True, action=cfg["action"], trigger="timer",
+                        time_str=cfg["time"], now=now, role=role)
                     if res.get("status") == "success":
-                        self._cfg = settings_module.load_auto_shutdown()
-                        cfg = self._cfg
-                        timer_at = cfg.get("timer_at")
+                        timer_at = res.get("timer_at")
                     else:
-                        expired = True
-                if timer_at is not None and now - timer_at > self.MISSED_TIMER_GRACE:
-                    expired = True
-            if expired:
-                settings_module.save_auto_shutdown(enabled=False)
-                self._cfg = settings_module.load_auto_shutdown()
-                self._phase = "idle"
-                self._note = "定时时刻在程序未运行期间已过，本次定时已解除"
-                self._log("定时时刻在程序未运行期间已过，本次自动收尾已解除"
-                          "（请重新启用）", "WARN")
-            else:
-                self._phase = "armed" if self._cfg.get("enabled") else "idle"
-                self._seen_running = (bool(self._tm.is_running())
-                                      if self._phase == "armed" else False)
+                        expired_roles.append(role)
+                        continue
+                if timer_at is not None \
+                        and now - timer_at > self.MISSED_TIMER_GRACE:
+                    expired_roles.append(role)
+            for role in expired_roles:
+                try:
+                    settings_module.save_auto_shutdown(enabled=False, role=role)
+                except Exception:
+                    pass
+                self._notes[role] = "定时时刻在程序未运行期间已过，本次定时已解除"
+                label = self._label_for_locked(role)
+                self._log(f"{label}：定时时刻在程序未运行期间已过，本次自动收尾"
+                          "已解除（请重新启用）", "WARN")
+            if expired_roles:
+                self._reload_windows_locked()
+            self._runtime = {}
             self._batch_outcomes = []
-            self._pending_trigger = None
+            self._global = {"phase": "idle", "note": "", "pending": None,
+                            "reason": "", "cfg": None, "countdown_end": 0.0}
             self._thread = threading.Thread(target=self._run_loop, daemon=True,
                                             name="auto-shutdown")
             self._thread.start()
@@ -160,105 +249,254 @@ class AutoShutdownController:
 
     # ---- 对外状态 / 配置接口（ControlWindow API 转调） ----
 
-    def get_state(self):
+    def _current_role(self):
+        try:
+            rid = window_registry.selected_role()
+            if rid:
+                return str(rid)
+        except Exception:
+            pass
+        try:
+            rid = user_data.current_role_id()
+            if rid:
+                return str(rid)
+        except Exception:
+            pass
+        return ""
+
+    def get_state(self, role=None):
+        """当前窗口的自动收尾状态（全局关机流程进行中时所有窗口一致）。"""
         with self._lock:
-            cfg = self._cfg
-            phase = self._phase
             now = self._now()
-            left = 0
-            if phase == "countdown":
-                left = max(0, int(round(self._countdown_end - now)))
-            note = self._note
-            trigger = cfg.get("trigger", "complete")
+            g = self._global
+            if g["phase"] != "idle":
+                gcfg = g.get("cfg") or {}
+                left = 0
+                if g["phase"] == "countdown":
+                    left = max(0, int(round(g["countdown_end"] - now)))
+                phase = g["phase"]
+                if phase == "prep":
+                    status = (f"正在执行关机前置"
+                              f"（{g.get('reason') or '自动收尾'}）…")
+                elif phase == "countdown":
+                    status = f"关机倒计时 {left} 秒，电脑即将关闭"
+                elif phase == "done":
+                    status = g.get("note") or "关机倒计时结束，电脑即将关闭"
+                else:
+                    status = g.get("note") or ""
+                return {
+                    "enabled": bool(gcfg.get("enabled")),
+                    "action": "shutdown",
+                    "trigger": gcfg.get("trigger", "complete"),
+                    "time": gcfg.get("time", ""),
+                    "timer_at": gcfg.get("timer_at"),
+                    "target_role": "",
+                    "target_label": "",
+                    "phase": phase,
+                    "status_text": status,
+                    "countdown_left": left,
+                    "can_cancel": phase == "countdown",
+                    "note": g.get("note") or "",
+                    "other_armed": [],
+                }
+            rid = str(role) if role is not None else self._current_role()
+            if not rid:
+                rid = _GLOBAL_ROLE
+            cfg = self._windows.get(rid) or _empty_cfg()
+            rt = self._runtime.get(rid) or {}
+            note = self._notes.get(rid) or ""
+            enabled = bool(cfg.get("enabled"))
             action = cfg.get("action", "shutdown")
+            trigger = cfg.get("trigger", "complete")
+            if rt.get("phase") == "prep":
+                phase = "prep"
+            elif enabled:
+                phase = "armed"
+            else:
+                phase = "idle"
             if phase == "idle":
                 status = note or "未启用"
             elif phase == "armed":
                 status = "已启用：" + self._describe_cfg(cfg)
-            elif phase == "prep":
-                if self._action == "exit_game":
-                    status = f"正在执行退出游戏（{self._trigger_reason or '自动收尾'}）…"
-                else:
-                    status = f"正在执行关机前置（{self._trigger_reason or '自动收尾'}）…"
-            elif phase == "countdown":
-                status = f"关机倒计时 {left} 秒，电脑即将关闭"
-            elif phase == "done":
-                status = note or "关机倒计时结束，电脑即将关闭"
             else:
-                status = note or ""
+                status = (f"正在执行退出游戏"
+                          f"（{rt.get('reason') or '自动收尾'}）…")
             return {
-                "enabled": bool(cfg.get("enabled")),
+                "enabled": enabled,
                 "action": action,
                 "trigger": trigger,
                 "time": cfg.get("time", ""),
                 "timer_at": cfg.get("timer_at"),
+                "target_role": (cfg.get("target_role") or ""
+                                if action == "exit_game" else ""),
+                "target_label": (cfg.get("target_label")
+                                 or cfg.get("label") or ""
+                                 if action == "exit_game" else ""),
                 "phase": phase,
                 "status_text": status,
-                "countdown_left": left,
-                "can_cancel": phase in ("armed", "countdown"),
+                "countdown_left": 0,
+                "can_cancel": phase == "armed",
                 "note": note,
+                "other_armed": self._other_armed_locked(rid),
             }
 
     def update_config(self, patch=None):
-        """页面保存配置（enabled / action / trigger / time 的完整或部分字段）。"""
+        """保存当前窗口的自动收尾配置。
+
+        patch：enabled / action / trigger / time，可选 apply_all=True 把同一
+        配置写到所有参与窗口（已加入多开且在线窗口 + 当前窗口；各窗口独立
+        持有、各自触发/取消）。apply_all 只对退出游戏生效——关机本身是全局
+        操作，始终只写当前窗口一份配置，其他窗口的配置不受影响（切到其他
+        窗口仍可继续设置）。
+        """
         if not isinstance(patch, dict):
             return {"status": "error", "msg": "参数无效"}
         with self._lock:
-            if self._phase in ("prep", "countdown", "done"):
+            if self._global["phase"] in ("prep", "countdown", "done"):
                 return {"status": "error",
                         "msg": "自动收尾执行中，无法修改设置"}
-            result = settings_module.save_auto_shutdown(
-                enabled=patch.get("enabled"),
-                action=patch.get("action"),
-                trigger=patch.get("trigger"),
-                time_str=patch.get("time"),
-                now=self._now())
-            if result.get("status") != "success":
-                return result
-            self._cfg = settings_module.load_auto_shutdown()
-            self._batch_outcomes = []
-            self._pending_trigger = None
-            if self._cfg.get("enabled"):
-                self._phase = "armed"
-                self._action = self._cfg.get("action", "shutdown")
-                self._seen_running = bool(self._tm.is_running())
+            bound = self._bound_window()
+            current_role = str(bound.get("role") or "")
+            cur_cfg = (self._windows.get(current_role)
+                       if current_role else None) or {}
+            will_action = patch.get("action")
+            if will_action is None:
+                will_action = (cur_cfg.get("action")
+                               or settings_module.AUTO_SHUTDOWN_DEFAULT_ACTION)
+            will_action = str(will_action)
+            if will_action not in settings_module.AUTO_SHUTDOWN_ACTIONS:
+                return {"status": "error", "msg": "收尾操作无效"}
+            captured = None
+            if will_action == "exit_game":
+                armed_same = (cur_cfg.get("enabled")
+                              and cur_cfg.get("action") == "exit_game"
+                              and (cur_cfg.get("target_role")
+                                   or cur_cfg.get("target_hwnd")))
+                if armed_same:
+                    captured = {
+                        "role": str(cur_cfg.get("target_role") or current_role),
+                        "label": str(cur_cfg.get("target_label")
+                                     or cur_cfg.get("label") or ""),
+                        "hwnd": int(cur_cfg.get("target_hwnd") or 0)}
+                else:
+                    captured = self._capture_target()
+                if not captured.get("role") and not captured.get("hwnd"):
+                    return {"status": "error",
+                            "msg": "未选中游戏窗口，无法设置退出游戏，请先选择窗口"}
+                if not current_role:
+                    current_role = str(captured.get("role") or "")
+            if not current_role:
+                if will_action == "exit_game":
+                    return {"status": "error",
+                            "msg": "未选中游戏窗口，无法设置退出游戏，请先选择窗口"}
+                current_role = _GLOBAL_ROLE
+            cur_label = str((captured or {}).get("label") or "")
+            if not cur_label:
+                cur_label = self._short_name_from_title(
+                    bound.get("title"), current_role,
+                    int(bound.get("hwnd") or 0))
+            apply_all = (bool(patch.get("apply_all"))
+                         and will_action == "exit_game")
+            if apply_all:
+                targets = self._apply_targets()
+                if not targets:
+                    targets = [{"role": current_role, "label": cur_label,
+                                "hwnd": int(bound.get("hwnd") or 0)}]
             else:
-                self._phase = "idle"
-                self._seen_running = False
-            self._note = ""
-            enabled_now = bool(self._cfg.get("enabled"))
-            describe = self._describe_cfg(self._cfg)
+                targets = [{"role": current_role, "label": cur_label,
+                            "hwnd": int(bound.get("hwnd") or 0)}]
+            if will_action == "exit_game" and not apply_all:
+                targets[0] = {
+                    "role": str(captured.get("role") or current_role),
+                    "label": str(captured.get("label") or cur_label),
+                    "hwnd": int(captured.get("hwnd") or 0)}
+            had_shutdown = self._has_complete_shutdown_locked()
+            updated_roles = []
+            for target in targets:
+                role = str(target.get("role") or "")
+                if not role:
+                    continue
+                tlabel = str(target.get("label") or "")
+                kwargs = dict(
+                    enabled=patch.get("enabled"),
+                    action=patch.get("action"),
+                    trigger=patch.get("trigger"),
+                    time_str=patch.get("time"),
+                    now=self._now(), label=tlabel, role=role)
+                if will_action == "exit_game":
+                    kwargs.update(target_role=role, target_label=tlabel,
+                                  target_hwnd=int(target.get("hwnd") or 0))
+                result = settings_module.save_auto_shutdown(**kwargs)
+                if result.get("status") != "success":
+                    self._reload_windows_locked()
+                    return result
+                updated_roles.append(role)
+            if not updated_roles:
+                return {"status": "error", "msg": "未找到可设置的窗口"}
+            self._reload_windows_locked()
+            for role in updated_roles:
+                rt = self._runtime.get(role)
+                if rt is not None:
+                    if rt.get("phase") != "prep":
+                        rt["phase"] = None
+                        rt["reason"] = ""
+                    rt["pending"] = None
+                self._notes.pop(role, None)
+            if not self._has_complete_shutdown_locked():
+                self._batch_outcomes = []
+                self._global["pending"] = None
+            elif not had_shutdown:
+                self._batch_outcomes = []
+            cur_after = (self._windows.get(current_role)
+                         or self._windows.get(updated_roles[0]) or {})
+            enabled_now = bool(cur_after.get("enabled"))
+            describe = self._describe_cfg(cur_after) if cur_after else ""
+            names = "、".join(self._label_for_locked(r) for r in updated_roles)
         if enabled_now:
-            self._log(f"已启用：{describe}", "SYS")
+            if apply_all and len(updated_roles) > 1:
+                self._log(f"已启用（应用到 {len(updated_roles)} 个窗口：{names}）："
+                          f"{describe}", "SYS")
+            else:
+                self._log(f"已启用：{describe}", "SYS")
         else:
             self._log("已关闭自动收尾", "SYS")
         self._wake.set()
         return {"status": "success", "state": self.get_state()}
 
     def cancel(self):
-        """取消已武装的自动收尾或进行中的关机倒计时：解除本次（需重新启用）。
-
-        倒计时态先 `shutdown /a` 中止系统关机并推送「已取消关机」事件；
-        武装态仅解除本次自动收尾并记日志。
-        """
+        """取消当前窗口已武装的自动收尾；关机倒计时态取消全局关机。"""
         abort_shutdown = False
         with self._lock:
-            if self._phase == "countdown":
+            g = self._global
+            if g["phase"] == "countdown":
                 abort_shutdown = True
                 msg_text = "已取消关机"
-            elif self._phase == "armed":
-                msg_text = "已取消自动收尾"
-            else:
+                self._global = {"phase": "idle", "note": "", "pending": None,
+                                "reason": "", "cfg": None, "countdown_end": 0.0}
+                self._disarm_roles_locked(self._enabled_roles_locked())
+            elif g["phase"] == "prep":
                 return {"status": "error", "msg": "当前没有可取消的自动收尾"}
-            self._phase = "idle"
-            # 取消不留“已取消”结果态：直接回落到未启用（弹窗内在配置表单上给一行确认）
-            self._note = ""
-            # 触发时已解除；这里再持久化一次幂等兜底，确保取消后必须重新启用
-            try:
-                settings_module.save_auto_shutdown(enabled=False)
-                self._cfg = settings_module.load_auto_shutdown()
-            except Exception:
-                pass
+            else:
+                rid = self._current_role() or _GLOBAL_ROLE
+                cfg = self._windows.get(rid) or {}
+                if not cfg.get("enabled"):
+                    return {"status": "error",
+                            "msg": "当前没有可取消的自动收尾"}
+                msg_text = "已取消自动收尾"
+                try:
+                    settings_module.save_auto_shutdown(enabled=False, role=rid)
+                    self._reload_windows_locked()
+                except Exception:
+                    pass
+                self._notes.pop(rid, None)
+                rt = self._runtime.get(rid)
+                if rt is not None and rt.get("phase") != "prep":
+                    rt["pending"] = None
+                    rt["phase"] = None
+                    rt["reason"] = ""
+                if not self._has_complete_shutdown_locked():
+                    self._batch_outcomes = []
+                    self._global["pending"] = None
         if abort_shutdown:
             ok, msg = _run_shutdown_command(["/a"])
             if ok:
@@ -274,116 +512,172 @@ class AutoShutdownController:
 
     # ---- 任务完成触发：TaskManager worker 结束回调 ----
 
+    @staticmethod
+    def _target_matches_entry(role_key, cfg, key, role, hwnd):
+        rk = str(role_key or "")
+        if rk and rk != _GLOBAL_ROLE:
+            if str(role or "") == rk or str(key or "") == rk:
+                return True
+        trole = str(cfg.get("target_role") or "")
+        if trole and (str(role or "") == trole or str(key or "") == trole):
+            return True
+        thwnd = int(cfg.get("target_hwnd") or 0)
+        return bool(thwnd and thwnd == int(hwnd or 0))
+
     def on_worker_exit(self, key, role, outcome, hwnd=0):
         """worker 结束通知（在 TaskManager 监听线程调用，只更新判定状态）。
 
-        退出游戏操作只看当前绑定窗口的 worker；关机操作看全部运行窗口。
+        退出游戏操作只认各自窗口配置绑定的目标 worker；关机操作看全部
+        运行窗口（任一窗口存在任务完成关机配置时按全局批次判定）。
         """
         should_wake = False
         warn_crash = outcome == "crash"
-        no_trigger = None
+        no_trigger = []
         with self._lock:
-            if self._phase != "armed":
+            if self._global["phase"] != "idle":
                 return
-            cfg = self._cfg
-            if not cfg.get("enabled") or cfg.get("trigger") != "complete":
-                return
-            action = cfg.get("action", "shutdown")
-            if action == "exit_game":
-                target = {"key": key, "role": role, "hwnd": hwnd}
-                if not self._target_matches_bound(target, self._bound_window()):
-                    return
-                self._seen_running = True
+            for r, cfg in list(self._windows.items()):
+                if not (cfg.get("enabled")
+                        and cfg.get("action") == "exit_game"
+                        and cfg.get("trigger") == "complete"):
+                    continue
+                if not self._target_matches_entry(r, cfg, key, role, hwnd):
+                    continue
+                rt = self._rt(r)
                 if outcome in ("natural", "crash"):
-                    self._pending_trigger = "complete"
-                    should_wake = True
+                    if rt.get("phase") != "prep" and rt.get("pending") is None:
+                        rt["pending"] = "complete"
+                        should_wake = True
                 else:
-                    no_trigger = [outcome]
-            else:
-                # 关机是全局操作：所有运行窗口都自然结束才触发
-                self._seen_running = True
+                    no_trigger.append((self._label_for_locked(r), [outcome]))
+            if self._has_complete_shutdown_locked():
                 self._batch_outcomes.append(outcome)
                 if not self._tm.is_running():
                     outcomes = self._batch_outcomes
                     self._batch_outcomes = []
                     if outcomes and all(o in ("natural", "crash")
                                         for o in outcomes):
-                        self._pending_trigger = "complete"
-                        should_wake = True
+                        if self._global.get("pending") is None:
+                            self._global["pending"] = "complete"
+                            should_wake = True
                     else:
-                        no_trigger = list(outcomes)
+                        no_trigger.append((None, list(outcomes)))
+            else:
+                self._batch_outcomes = []
         if warn_crash:
             self._log("有窗口任务异常退出（exitcode≠0），按已结束计入", "WARN")
+        for r_label, outs in no_trigger:
+            if r_label is None:
+                self._log(f"任务已结束但含非自然退出（{outs}），"
+                          f"不触发任务完成自动收尾", "SYS")
+            else:
+                self._log(f"{r_label}：任务已结束但含非自然退出"
+                          f"（{outs}），不触发任务完成自动收尾", "SYS")
         if should_wake:
             self._wake.set()
-        elif no_trigger is not None:
-            self._log(f"任务已结束但含非自然退出（{no_trigger}），"
-                      f"不触发任务完成自动收尾", "SYS")
 
     # ---- 后台节拍 ----
 
     def _tick(self):
-        run_reason = None
+        if self._stop.is_set():
+            return
+        plan = None
+        now = self._now()
         with self._lock:
-            if self._phase != "armed":
+            if self._global["phase"] != "idle":
                 return
-            cfg = self._cfg
-            if not cfg.get("enabled"):
+            if self._global.get("pending"):
+                raw = self._global["pending"]
+                self._global["pending"] = None
+                plan = ("shutdown", None,
+                        "任务完成" if raw == "complete" else "定时")
+            if plan is None:
+                # 定时到点：关机优先于单窗口退出游戏
+                for role in sorted(self._windows):
+                    cfg = self._windows[role]
+                    if not (cfg.get("enabled")
+                            and cfg.get("trigger") == "timer"):
+                        continue
+                    timer_at = cfg.get("timer_at")
+                    if timer_at is None or now < timer_at:
+                        continue
+                    if cfg.get("action") == "shutdown":
+                        plan = ("shutdown", None, "定时")
+                        break
+                    rt = self._rt(role)
+                    if rt.get("phase") != "prep" and rt.get("pending") is None:
+                        rt["pending"] = "timer"
+            if plan is None:
+                for role in sorted(self._runtime):
+                    rt = self._runtime[role]
+                    if rt.get("pending") and rt.get("phase") != "prep":
+                        raw = rt["pending"]
+                        rt["pending"] = None
+                        plan = ("exit", role,
+                                "任务完成" if raw == "complete" else "定时")
+                        break
+            if plan is None:
+                if not self._has_complete_shutdown_locked():
+                    self._batch_outcomes = []
                 return
-            trigger = cfg.get("trigger", "")
-            if trigger == "complete":
-                if cfg.get("action") == "exit_game":
-                    if self._bound_worker_running():
-                        self._seen_running = True
-                elif self._tm.is_running():
-                    self._seen_running = True
-            if self._pending_trigger:
-                self._pending_trigger = None
-                self._action = cfg.get("action", "shutdown")
-                self._phase = "prep"
-                self._trigger_reason = "任务完成"
-                self._disarm_locked()
-                run_reason = "任务完成"
-            else:
-                timer_at = cfg.get("timer_at")
-                if trigger == "timer" and timer_at is not None \
-                        and self._now() >= timer_at:
-                    self._action = cfg.get("action", "shutdown")
-                    self._phase = "prep"
-                    self._trigger_reason = "定时"
-                    self._disarm_locked()
-                    run_reason = "定时"
-        if run_reason:
-            self._run_shutdown(run_reason)
+            if plan[0] == "shutdown":
+                _, _, reason = plan
+                snap = {}
+                for role in sorted(self._windows):
+                    cfg = self._windows[role]
+                    if cfg.get("enabled") and cfg.get("action") == "shutdown":
+                        snap = dict(cfg)
+                        break
+                self._global.update({"phase": "prep", "note": "",
+                                     "pending": None, "reason": reason,
+                                     "cfg": snap, "countdown_end": 0.0})
+                self._runtime = {}
+                self._batch_outcomes = []
+                self._disarm_roles_locked(self._enabled_roles_locked())
+        if plan is None:
+            return
+        if plan[0] == "shutdown":
+            self._run_shutdown(plan[2], only_bound=False)
+        else:
+            self._run_shutdown(plan[2], only_bound=True, role=plan[1])
 
-    def _disarm_locked(self):
-        """触发即解除本次自动收尾（持久化 enabled=False）。"""
+    # ---- 收尾主流程 ----
+
+    def _run_shutdown(self, reason, only_bound=False, role=None):
+        if only_bound:
+            self._run_exit_game(role, reason)
+        else:
+            self._run_global_shutdown(reason)
+
+    def _run_exit_game(self, role, reason):
+        with self._lock:
+            cfg = dict(self._windows.get(role) or {})
+            rt = self._rt(role)
+            rt["phase"] = "prep"
+            rt["pending"] = None
+            rt["reason"] = reason
+            target = {
+                "role": str(cfg.get("target_role")
+                            or (role if role != _GLOBAL_ROLE else "")),
+                "label": str(cfg.get("target_label") or cfg.get("label")
+                             or role),
+                "hwnd": int(cfg.get("target_hwnd") or 0)}
+        # 触发即解除该窗口本次配置
         try:
-            settings_module.save_auto_shutdown(enabled=False)
+            settings_module.save_auto_shutdown(enabled=False, role=role)
+            self._reload_windows_locked()
         except Exception as e:  # noqa: BLE001
             self._log(f"解除自动收尾开关失败：{e}", "WARN")
-        try:
-            self._cfg = settings_module.load_auto_shutdown()
-        except Exception:
-            pass
-
-    # ---- 关机主流程 ----
-
-    def _run_shutdown(self, reason):
-        action = self._action or "shutdown"
-        only_bound = action == "exit_game"
-        action_label = "退出游戏（当前窗口）" if only_bound else "关机"
+        label = target["label"]
+        action_label = (f"退出游戏（{label}）" if label
+                        else "退出游戏（当前窗口）")
         self._log(f"已触发自动收尾（{reason} · {action_label}），开始执行前置处理",
                   "SYS")
-        event_title = ("开始执行退出游戏" if only_bound
-                       else "开始执行关机前置")
-        self._emit_event("shutdown_start", event_title,
+        self._emit_event("shutdown_start", "开始执行退出游戏",
                          f"触发方式：{reason}；操作：{action_label}")
-        with self._lock:
-            self._trigger_reason = reason
-            self._action = action
         try:
-            self._stop_tasks_for_shutdown(reason, only_bound=only_bound)
+            self._stop_tasks_for_shutdown(reason, only_bound=True,
+                                          target=target)
             lock = getattr(self._host, "_game_op_lock", None) \
                 if self._host is not None else None
             acquired = True
@@ -392,56 +686,90 @@ class AutoShutdownController:
                 if not acquired:
                     self._log("等待游戏操作锁超时，继续执行收尾前置", "WARN")
             try:
-                game_ok = self._prep_game_windows(only_bound=only_bound)
+                game_ok = self._prep_game_windows(only_bound=True,
+                                                  target=target)
             finally:
                 if lock is not None and acquired:
                     try:
                         lock.release()
                     except Exception:
                         pass
-            if only_bound:
-                note = ("已退出游戏" if game_ok
-                        else "退出游戏未完全成功（当前窗口仍未关闭）")
-                with self._lock:
-                    self._phase = "idle"
-                    self._note = note
-                self._log(note, "SYS" if game_ok else "WARN")
-                return
+            note = ("已退出游戏" if game_ok
+                    else "退出游戏未完全成功（目标窗口仍未关闭）")
+            with self._lock:
+                rt = self._rt(role)
+                rt["phase"] = None
+                rt["pending"] = None
+                rt["reason"] = ""
+                self._notes[role] = note
+            self._log(f"{label}：{note}" if label else note,
+                      "SYS" if game_ok else "WARN")
+        except Exception as e:  # noqa: BLE001 —— 编排异常不得让线程崩掉
+            self._log(f"收尾前置异常：{type(e).__name__}: {e}", "ERROR")
+            with self._lock:
+                rt = self._rt(role)
+                if rt.get("phase") == "prep":
+                    rt["phase"] = None
+                    rt["reason"] = ""
+                    self._notes[role] = f"收尾前置异常：{type(e).__name__}"
+
+    def _run_global_shutdown(self, reason):
+        self._log(f"已触发自动收尾（{reason} · 关机），开始执行前置处理", "SYS")
+        self._emit_event("shutdown_start", "开始执行关机前置",
+                         f"触发方式：{reason}；操作：关机")
+        try:
+            self._stop_tasks_for_shutdown(reason, only_bound=False)
+            lock = getattr(self._host, "_game_op_lock", None) \
+                if self._host is not None else None
+            acquired = True
+            if lock is not None:
+                acquired = bool(lock.acquire(timeout=self.PREP_LOCK_TIMEOUT))
+                if not acquired:
+                    self._log("等待游戏操作锁超时，继续执行收尾前置", "WARN")
+            try:
+                self._prep_game_windows(only_bound=False)
+            finally:
+                if lock is not None and acquired:
+                    try:
+                        lock.release()
+                    except Exception:
+                        pass
             ok, msg = _run_shutdown_command(
                 ["/s", "/t", str(int(self.COUNTDOWN_SECONDS))])
             if not ok:
                 self._log(f"执行系统关机命令失败：{msg}", "ERROR")
                 with self._lock:
-                    self._phase = "idle"
-                    self._note = "关机命令执行失败"
+                    self._global.update({"phase": "idle",
+                                         "note": "关机命令执行失败"})
                 return
             with self._lock:
-                self._phase = "countdown"
-                self._countdown_end = self._now() + self.COUNTDOWN_SECONDS
+                self._global["phase"] = "countdown"
+                self._global["countdown_end"] = (self._now()
+                                                 + self.COUNTDOWN_SECONDS)
             self._log(f"关机前置完成，已发起系统关机（{int(self.COUNTDOWN_SECONDS)} "
                       f"秒倒计时，可在面板取消）", "SYS")
             while not self._stop.is_set():
                 with self._lock:
-                    if self._phase != "countdown":
+                    if self._global["phase"] != "countdown":
                         return
-                    left = self._countdown_end - self._now()
+                    left = self._global["countdown_end"] - self._now()
                 if left <= 0:
                     break
                 self._stop.wait(min(0.25, max(0.05, left)))
             if self._stop.is_set():
                 return
             with self._lock:
-                if self._phase != "countdown":
+                if self._global["phase"] != "countdown":
                     return
-                self._phase = "done"
-                self._note = "关机倒计时结束，电脑即将关闭"
+                self._global["phase"] = "done"
+                self._global["note"] = "关机倒计时结束，电脑即将关闭"
             self._log("关机倒计时结束，电脑即将关闭", "SYS")
         except Exception as e:  # noqa: BLE001 —— 编排异常不得让线程崩掉
             self._log(f"收尾前置异常：{type(e).__name__}: {e}", "ERROR")
             with self._lock:
-                if self._phase == "prep":
-                    self._phase = "idle"
-                    self._note = f"收尾前置异常：{type(e).__name__}"
+                if self._global["phase"] == "prep":
+                    self._global["phase"] = "idle"
+                    self._global["note"] = f"收尾前置异常：{type(e).__name__}"
 
     # ---- 停止任务（定时触发的等待规则） ----
 
@@ -501,12 +829,13 @@ class AutoShutdownController:
             self._sleep(self.SETTLE_POLL)
         return False
 
-    # ---- 当前绑定窗口（退出游戏操作只作用于该窗口） ----
+    # ---- 窗口 / 目标解析 ----
 
     def _bound_window(self):
-        """当前绑定/选中窗口：role（角色 ID）+ hwnd（句柄），未知为 None/0。"""
+        """实时解析当前选中窗口：role（角色 ID）+ hwnd + title。"""
         role = None
         hwnd = 0
+        title = ""
         try:
             role = window_registry.selected_role()
             hwnd = int(window_registry.selected_hwnd() or 0)
@@ -517,47 +846,96 @@ class AutoShutdownController:
                 role = user_data.current_role_id()
             except Exception:
                 role = None
-        if not hwnd:
-            try:
-                raw = game.bound_window_id()
-                if isinstance(raw, dict):
-                    hwnd = int(raw.get("hwnd") or 0)
-            except Exception:
-                hwnd = 0
-        return {"role": str(role) if role else None, "hwnd": hwnd}
+        try:
+            raw = game.bound_window_id()
+        except Exception:
+            raw = None
+        if isinstance(raw, dict):
+            title = str(raw.get("title") or "")
+            hwnd = hwnd or int(raw.get("hwnd") or 0)
+        elif isinstance(raw, str):
+            title = raw
+        return {"role": str(role) if role else None,
+                "hwnd": int(hwnd or 0), "title": title}
 
     @staticmethod
-    def _matches_bound(key, role, bound):
-        """worker 的 key/role 是否属于绑定窗口；绑定角色未知时不过滤。"""
-        brole = bound.get("role") if bound else None
-        if not brole:
-            return True
-        return str(role or "") == brole or str(key or "") == brole
+    def _short_name_from_title(title, role="", hwnd=0):
+        """窗口标题 → 角色显示名（无角色信息退回 role / 句柄）。"""
+        title = str(title or "")
+        if title:
+            try:
+                parts = [p.strip() for p in title.split(" - ")]
+                if len(parts) >= 3:
+                    name = re.sub(r"（ID：\d+）\s*$", "", parts[-1]).strip()
+                    if name:
+                        return name
+            except Exception:
+                pass
+            try:
+                short = binding.short_label_from_title(title)
+                if short:
+                    return short
+            except Exception:
+                pass
+        return str(role or (f"窗口{hwnd}" if hwnd else ""))
+
+    def _capture_target(self):
+        """捕获此刻选中的窗口（角色/显示名/句柄）。"""
+        bound = self._bound_window()
+        role = str(bound.get("role") or "")
+        hwnd = int(bound.get("hwnd") or 0)
+        if not role and not hwnd:
+            return {"role": "", "label": "", "hwnd": 0}
+        label = self._short_name_from_title(bound.get("title"), role, hwnd)
+        return {"role": role, "label": label, "hwnd": hwnd}
+
+    def _apply_targets(self):
+        """「应用到所有窗口」的目标：已加入多开且在线（已登录）的窗口 + 当前窗口。"""
+        out = []
+        seen = set()
+        try:
+            rows = (window_registry.list_rows() or {}).get("rows") or []
+        except Exception:
+            rows = []
+        for row in rows:
+            rid = str(row.get("role_id") or "")
+            if not rid or rid in seen:
+                continue
+            if not row.get("live", True) or not row.get("logged_in", False):
+                continue
+            if not (row.get("enabled") or row.get("selected")):
+                continue
+            seen.add(rid)
+            out.append({
+                "role": rid,
+                "label": str(row.get("name") or row.get("label") or rid),
+                "hwnd": int(row.get("hwnd") or 0)})
+        cur = self._capture_target()
+        if cur.get("role") and cur["role"] not in seen:
+            out.append({"role": cur["role"], "label": cur["label"],
+                        "hwnd": cur["hwnd"]})
+        return out
 
     def _target_matches_bound(self, target, bound):
-        if self._matches_bound(target.get("key"), target.get("role"), bound):
-            return True
+        """worker 目标是否属于指定绑定窗口；绑定身份全未知时不过滤。"""
+        brole = str((bound or {}).get("role") or "")
         bhwnd = int((bound or {}).get("hwnd") or 0)
+        if not brole and not bhwnd:
+            return True
+        if brole and (str(target.get("role") or "") == brole
+                      or str(target.get("key") or "") == brole):
+            return True
         thwnd = int(target.get("hwnd") or 0)
         return bool(bhwnd and thwnd and bhwnd == thwnd)
 
-    def _bound_worker_running(self):
-        try:
-            targets = list(self._tm.running_targets())
-        except Exception:
-            return bool(self._tm.is_running())
-        if not targets:
-            return False
-        bound = self._bound_window()
-        if not bound.get("role") and not bound.get("hwnd"):
-            return True
-        return any(self._target_matches_bound(t, bound) for t in targets)
+    def _find_window_obj(self, wins, target):
+        """从主窗口列表中定位目标窗口对象；定位不到返回 None。
 
-    def _find_bound_window_obj(self, wins):
-        """从主窗口列表中定位当前绑定窗口对象；定位不到返回 None。"""
-        bound = self._bound_window()
-        hwnd = int(bound.get("hwnd") or 0)
-        role = bound.get("role")
+        目标有身份（角色/句柄）时严格匹配，绝不回退到其他窗口。
+        """
+        target = target or {}
+        hwnd = int(target.get("hwnd") or 0)
+        role = str(target.get("role") or "")
         if hwnd:
             for w in wins:
                 if int(getattr(w, "hwnd", 0) or 0) == hwnd:
@@ -572,6 +950,8 @@ class AutoShutdownController:
             for w in wins:
                 if role in str(getattr(w, "title", "") or ""):
                     return w
+        if hwnd or role:
+            return None  # 目标窗口已不在场：不回退其他窗口
         try:
             current = game.find_main_window()
         except Exception:
@@ -591,7 +971,7 @@ class AutoShutdownController:
         return (str(getattr(w, "title", "") or "")
                 == str(getattr(target, "title", "") or ""))
 
-    def _stop_tasks_for_shutdown(self, reason, only_bound=False):
+    def _stop_tasks_for_shutdown(self, reason, only_bound=False, target=None):
         tm = self._tm
         if not tm.is_running():
             return
@@ -600,7 +980,7 @@ class AutoShutdownController:
         except Exception:
             targets = []
         if only_bound:
-            bound = self._bound_window()
+            bound = target or {}
             targets = [t for t in targets
                        if self._target_matches_bound(t, bound)]
             if not targets:
@@ -615,12 +995,12 @@ class AutoShutdownController:
         except Exception:
             wins = {}
         pending = []
-        for target in targets:
-            key = target.get("key")
-            role = target.get("role")
-            label = target.get("label") or target.get("title") or key
-            win = wins.get(int(target.get("hwnd") or 0)) \
-                if target.get("hwnd") else None
+        for t in targets:
+            key = t.get("key")
+            role = t.get("role")
+            label = t.get("label") or t.get("title") or key
+            win = wins.get(int(t.get("hwnd") or 0)) \
+                if t.get("hwnd") else None
             try:
                 status = debug_overlay.read_runtime_status(role) or {}
             except Exception:
@@ -715,14 +1095,14 @@ class AutoShutdownController:
                 return True
         return False
 
-    def _prep_game_windows(self, only_bound=False):
+    def _prep_game_windows(self, only_bound=False, target=None):
         wins = self._list_main_windows()
         bound_win = None
         if only_bound:
             if wins:
-                bound_win = self._find_bound_window_obj(wins)
+                bound_win = self._find_window_obj(wins, target)
             if bound_win is None:
-                self._log("未找到当前绑定窗口，跳过退出游戏前置", "WARN")
+                self._log("未找到目标窗口，跳过退出游戏前置", "WARN")
                 return True
             wins = [bound_win]
         if not wins:
@@ -740,7 +1120,7 @@ class AutoShutdownController:
             if not self._window_still_open(win):
                 continue  # 前一个窗口的退出流程已连带关闭该窗口
             title = str(getattr(win, "title", "") or "?")
-            scope_note = "（当前绑定窗口）" if only_bound else ""
+            scope_note = "（目标窗口）" if only_bound else ""
             self._log(f"收尾前置：处理窗口 {title}{scope_note}", "SYS")
             try:
                 ok, info = exit_game.clear_shutdown_dialogs(win)
@@ -790,7 +1170,7 @@ class AutoShutdownController:
             self._log(f"游戏客户端仍未关闭（剩余 {len(remaining)} 个窗口）{tail}",
                       "ERROR")
             return False
-        self._log("当前绑定窗口的游戏客户端已关闭" if only_bound
+        self._log("目标窗口的游戏客户端已关闭" if only_bound
                   else "游戏客户端已全部关闭", "SYS")
         return True
 
@@ -806,6 +1186,11 @@ class AutoShutdownController:
             cond = f"定时 {when}" if when else f"定时 {time_text}"
         else:
             cond = "任务完成后"
+        if cfg.get("action") == "exit_game":
+            label = (cfg.get("target_label") or cfg.get("label")
+                     or cfg.get("target_role") or "")
+            if label:
+                return f"退出游戏（{cond} · 目标 {label}）"
         return f"{action_label}（{cond}）"
 
     def _format_ts(self, ts):

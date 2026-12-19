@@ -90,8 +90,12 @@ from ..core.settings import (
 # 测试 patch 时须 patch 对应 mixin 模块或 core.settings；patch 本模块的
 # 同名导入不会再影响这些方法。
 
-# 无边框窗口外框/加载底色：与页面 CSS --bg 保持一致（浅色宣纸 / 深色墨色）
+# 无边框窗口加载底色：与页面 CSS --bg 保持一致（浅色宣纸 / 深色墨色）
 _WINDOW_BG = {"light": "#F4F1E8", "dark": "#0E1411"}
+# 主窗口最小尺寸（逻辑像素）：create_window min_size 与页面边缘缩放共用
+_MIN_WINDOW_SIZE = (600, 480)
+# 页面边缘拖动缩放的 WebView2 快通道函数名（edgechromium.js_bridge_call 拦截）
+_WINDOW_RESIZE_BRIDGE = "appWindowResize"
 
 
 class _ApiBridge:
@@ -355,6 +359,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.window_toggle_maximize)
         self.expose(self.window_hide_to_tray)
         self.expose(self.window_move)
+        self.expose(self.window_resize_rect)
         self.expose(self.window_snap)
         self.expose(self.window_system_menu)
         self.expose(self.window_set_pinned)
@@ -1353,6 +1358,68 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 pass
         return {"status": "success"}
 
+    def window_resize_rect(self, edge="", left=0, top=0, width=0, height=0,
+                           dx=0, dy=0):
+        """页面边缘拖动缩放兜底通道（快通道不可用时的通用 js_api 路径）。"""
+        ok = self._apply_window_resize(
+            [edge, left, top, width, height, dx, dy])
+        return {"status": "success" if ok else "error"}
+
+    def _apply_window_resize(self, params):
+        """按页面边缘拖动的（起始矩形 + 位移）缩放主窗口，逻辑像素转物理像素。
+
+        页面铺满整窗、不留表单外框，窗口最外 5px 热区由页面识别；
+        这里只负责校验非最大化、最小尺寸钳制与 SetWindowPos。
+        """
+        try:
+            edge, left, top, width, height, dx, dy = params
+        except Exception:
+            return False
+        hwnd = self._win_hwnd()
+        if not hwnd or window_chrome.is_window_maximized(hwnd):
+            return False
+        try:
+            scale = window_chrome.get_dpi_scale(hwnd) or 1.0
+            min_w, min_h = _MIN_WINDOW_SIZE
+            l, t, r, b = window_chrome.resize_rect(
+                left, top, width, height, str(edge), dx, dy, min_w, min_h)
+            return window_chrome.set_window_rect(
+                hwnd, int(round(l * scale)), int(round(t * scale)),
+                int(round(r * scale)), int(round(b * scale)))
+        except Exception:
+            return False
+
+    def _install_resize_bridge(self):
+        """安装页面边缘缩放快通道（WebView2 消息在 UI 线程直调 SetWindowPos）。
+
+        pywebview 的 WebMessageReceived 在 UI 线程同步调用 edgechromium.js_bridge_call；
+        拦截自定义函数名 appWindowResize 直接缩放，避免通用 js_api 每次起线程并
+        回传 evaluate_js 的开销（与标题栏拖动 pywebviewMoveWindow 同一量级）。
+        仅拦截自己的函数名，其余消息原样交回 pywebview。
+        """
+        try:
+            from webview.platforms import edgechromium
+        except Exception:
+            return
+        edgechromium._asc_resize_handler = self._apply_window_resize
+        if getattr(edgechromium, "_asc_resize_bridge", False):
+            return
+        orig = edgechromium.js_bridge_call
+
+        def _bridge_call(window, func_name, param, value_id):
+            if func_name == _WINDOW_RESIZE_BRIDGE:
+                try:
+                    handler = getattr(edgechromium, "_asc_resize_handler", None)
+                    if handler is not None:
+                        handler(param)
+                except Exception:
+                    pass
+                return
+            return orig(window, func_name, param, value_id)
+
+        edgechromium.js_bridge_call = _bridge_call
+        edgechromium._asc_resize_bridge = True
+
     def window_snap(self, edge="left"):
         """拖动到屏幕左右边缘：半屏贴靠（Windows Aero Snap 语义）。"""
         win = self.webview_instance
@@ -1432,10 +1499,11 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             pass
 
     def _install_window_chrome(self):
-        """安装无边框窗口外框与原生缩放/最大化钩子（loaded 后调用，幂等）。
+        """安装无边框窗口钩子与边缘缩放通道（loaded 后调用，幂等）。
 
-        外框（表单 Padding）既作 5px 缩放热区，也与页面背景同色；
-        WndProc 钩子处理 WM_NCHITTEST 边框命中与 WM_GETMINMAXINFO 工作区约束。
+        窗口内容铺满整窗：表单不留外框 Padding（此前 5px 外框看起来像整窗
+        内边距）。边缘缩放由页面识别最外 5px 热区并驱动 resize_rect；
+        WndProc 钩子负责最大化工作区约束与系统样式位。
         表单操作必须在其 GUI 线程执行（pythonnet Invoke）。
         """
         if self._win_chrome is not None:
@@ -1448,7 +1516,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             import clr  # noqa: F401  pywebview 的 WinForms 后端已加载 pythonnet
             from System import Action
             from System.Drawing import ColorTranslator, Size
-            from System.Windows.Forms import Padding, FormWindowState
+            from System.Windows.Forms import Padding
         except Exception as e:
             app_utils.log(f"[界面] 无边框窗口初始化失败（pythonnet 不可用）：{e}", "WARN")
             return
@@ -1464,31 +1532,17 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             try:
                 hwnd = form.Handle.ToInt32()
                 scale = window_chrome.get_dpi_scale(hwnd)
-                pad = max(1, int(round(window_chrome.FRAME_BORDER * scale)))
                 form.BackColor = ColorTranslator.FromHtml(color)
                 # frameless 下 WinForms 会把外框尺寸扣掉（尺寸变小），按期望
                 # 客户区尺寸校正（与居中位置计算用的 width/height 对齐）
                 if size:
                     form.ClientSize = Size(
                         int(round(size[0] * scale)), int(round(size[1] * scale)))
-                form.Padding = Padding(pad, pad, pad, pad)
-                hook = window_chrome.FramelessResizeHook(hwnd, pad)
+                # 内容铺满整窗：不留外框 Padding（页面边缘缩放代替外框热区）
+                form.Padding = Padding(0, 0, 0, 0)
+                hook = window_chrome.FramelessResizeHook(hwnd)
                 hook.install()
-
-                def _on_resize(sender, args):
-                    try:
-                        zoomed = form.WindowState == FormWindowState.Maximized
-                        want = 0 if zoomed else pad
-                        if form.Padding.Left != want:
-                            form.Padding = Padding(want, want, want, want)
-                    except Exception:
-                        pass
-
-                form.Resize += _on_resize
-                chrome_box.update({
-                    "hook": hook, "resize": _on_resize, "form": form,
-                    "pad": pad, "scale": scale or 1.0, "color": color,
-                })
+                chrome_box.update({"hook": hook, "form": form})
             except Exception as e:
                 app_utils.log(
                     f"[界面] 无边框窗口初始化失败：{type(e).__name__}: {e}", "WARN")
@@ -1507,9 +1561,9 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self._win_chrome = chrome_box["hook"]
         self._win_chrome_box = chrome_box
         try:
-            pad_css = chrome_box["pad"] / chrome_box["scale"]
             self._push_js(
-                f"if(window.setWindowFramePad){{window.setWindowFramePad({pad_css:.3f});}}")
+                "if(window.setWindowFramePad){window.setWindowFramePad(0);}")
+            self._install_resize_bridge()
         except Exception:
             pass
 
@@ -1556,8 +1610,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
     def prepare(self, width=440, height=500):
         """创建主窗口（不启动事件循环，webview.start 统一执行）。
 
-        无边框（frameless）+ 顶部自绘标题栏：系统标题栏移除，窗口
-        外框留白与原生缩放由 _install_window_chrome 在 loaded 后接管；
+        无边框（frameless）+ 顶部自绘标题栏：系统标题栏移除，内容铺满整窗；
+        最大化约束与页面边缘缩放通道由 _install_window_chrome 在 loaded 后接管；
         easy_drag=False 避免整窗拖拽，拖动区由页面按控件过滤。
         """
         if not os.path.isfile(self.abs_path):
@@ -1589,7 +1643,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             js_api=_ApiBridge(self._exposed_functions),
             width=width,
             height=height,
-            min_size=(600, 480),
+            min_size=_MIN_WINDOW_SIZE,
             frameless=True,
             easy_drag=False,
             background_color=bg,

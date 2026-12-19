@@ -1,20 +1,21 @@
-"""无边框主窗口的原生窗口行为（边缘缩放 + 最大化工作区约束）。
+"""无边框主窗口的原生窗口行为（最大化工作区约束 + 缩放矩形计算）。
 
 主窗口用 pywebview frameless 去掉系统标题栏后（顶部自绘标题栏），
-WinForms 也去掉了系统边框，需要补回两项原生行为：
+WinForms 也去掉了系统边框。窗口内容铺满整窗（不再留表单 Padding 外框，
+此前 5px 外框看起来像整窗内边距）：
 
-- 边缘缩放：表单 Padding 留出 FRAME_BORDER 的外框（WebView2 子窗口铺在
-  客户区内，选不到表单自身；外框属于表单，鼠标命中稳定）。子类化顶层
-  窗口 WndProc，在 WM_NCHITTEST 把外框映射为系统缩放命中码，悬停光标与
-  拖动缩放交给 DefWindowProc 原生缩放循环；
-- 最大化：WM_GETMINMAXINFO 把最大化范围约束到当前显示器工作区（不盖任务栏）。
+- 边缘缩放：页面识别窗口最外 5px 热区并显示缩放光标，拖拽时把
+  「拖动起始矩形 + 鼠标位移」经快通道发回 Python，由 resize_rect 计算
+  新矩形后 SetWindowPos（control_window 的 appWindowResize 拦截）；
+- 最大化：WM_GETMINMAXINFO 把最大化范围约束到当前显示器工作区（不盖任务栏）；
+- WndProc 仍保留 WM_NCHITTEST 边框命中（未被 WebView2 覆盖的表单边缘兜底）。
 
 必须在窗口所属 GUI 线程安装（本模块只做 Win32 调用，不依赖 pythonnet）。
 """
 import ctypes
 from ctypes import wintypes
 
-# 外框宽度（逻辑像素）：既作缩放热区，也与页面背景同色作无边框窗口的留边
+# 兜底命中边框宽度（逻辑像素）；页面侧缩放热区同宽
 FRAME_BORDER = 5
 
 WM_NCHITTEST = 0x0084
@@ -99,6 +100,30 @@ def hit_test_code(dx, dy, width, height, border):
     if bottom:
         return HTBOTTOM
     return None
+
+
+def resize_rect(left, top, width, height, edge, dx, dy, min_w, min_h):
+    """按拖动边缘计算缩放后的窗口矩形 (left, top, right, bottom)（逻辑像素）。
+
+    left/top/width/height 为拖动起始矩形，edge 为被拖动的边（n/s/e/w 组合，
+    如 'nw'、'se'），dx/dy 为鼠标位移。触到最小尺寸时停住被拖动的那条边，
+    对边不漂移。
+    """
+    left, top = float(left), float(top)
+    right = left + float(width)
+    bottom = top + float(height)
+    dx, dy = float(dx), float(dy)
+    min_w, min_h = float(min_w), float(min_h)
+    edge = edge or ""
+    if "e" in edge:
+        right = max(left + min_w, right + dx)
+    elif "w" in edge:
+        left = min(right - min_w, left + dx)
+    if "s" in edge:
+        bottom = max(top + min_h, bottom + dy)
+    elif "n" in edge:
+        top = min(bottom - min_h, top + dy)
+    return left, top, right, bottom
 
 
 def get_dpi_scale(hwnd):
