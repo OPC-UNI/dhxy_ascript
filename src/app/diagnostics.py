@@ -2487,6 +2487,66 @@ class DiagnosticsMixin(ControlHost):
             except Exception:
                 pass
 
+    def verify_huafu(self):
+        """诊断页-300环-帮我画符：当前已有画符（制符）窗口则自动画符，
+        没有画符窗口则直接结束（不等待）。
+
+        与 300环任务同一画符链路（huafu.play：符文配方库优先、未收录走
+        骨架推断；画完点完成、不通过点 X 关窗）。运笔为真实拖拽，本窗口
+        任务运行中拒绝执行（多开时其他窗口运行不影响）。
+        """
+        if _task_running_here(self._tm):
+            return {"status": "error", "msg": "本窗口任务运行中，请先停止本窗口任务再验证"}
+        if self._verifying:
+            return {"status": "error", "msg": "验证进行中，请稍候"}
+        win = game.find_main_window()
+        if win is None:
+            return {"status": "error", "msg": "未检测到游戏窗口（游戏未启动或已最小化）"}
+        if not _game_window_clickable(win):
+            return {"status": "error", "msg": "游戏窗口被其他窗口遮挡，请将游戏窗口置于前台后再验证"}
+        self._verifying = True
+        try:
+            threading.Thread(target=self._run_huafu_verify, args=(win,),
+                             daemon=True, name="huafu-verify").start()
+        except Exception as e:  # noqa: BLE001 —— 线程启动失败须复位标志
+            self._verifying = False
+            return {"status": "error", "msg": f"启动画符线程失败：{e}"}
+        return {"status": "success",
+                "msg": "帮我画符已开始：有画符窗口则自动画符，无画符窗口直接结束"}
+
+    def _run_huafu_verify(self, win):
+        """帮我画符线程体：有画符窗口则执行画符，没有则直接结束。"""
+        from ..minigames import huafu  # 延迟导入：与其余验证模块保持一致
+        try:
+            frame = win.capture(force_activate=False)
+            if frame is None:
+                ok, info = False, "截图失败"
+            elif not huafu.is_ready(frame):
+                ok, info = False, "画符窗口不在场，已结束"
+            else:
+                self.add_logs(["[验证] 检测到画符窗口，开始自动画符..."])
+                ok, info, restart = huafu.play(win, prefix="诊断")
+                if restart:
+                    info = f"{info}（诊断不重走任务追踪）"
+        except Exception as e:  # noqa: BLE001 —— 诊断线程不得抛
+            ok, info = False, f"验证异常: {e}"
+        try:
+            self.add_logs([f"[验证] 结果: {info}"])
+        except Exception:
+            pass
+        self._notify_huafu_verify_result(ok, info)
+        self._verifying = False
+
+    def _notify_huafu_verify_result(self, ok, info):
+        """帮我画符结果回推页面（诊断-帮我画符行的结果文案）。"""
+        if self.webview_instance:
+            try:
+                ok_js = "true" if ok else "false"
+                self.webview_instance.evaluate_js(
+                    f"if(window.onHuafuVerifyResult){{window.onHuafuVerifyResult({ok_js}, {json.dumps(info)});}}")
+            except Exception:
+                pass
+
     def verify_capture_diag(self):
         """高级设置-截屏通道诊断按钮：对比 PrintWindow(3)/PrintWindow(0)/
         窗口 BitBlt/全屏 BitBlt 四条截屏通道并记录环境事实（显卡/DWM/

@@ -3326,6 +3326,31 @@
                                 </div>
                             </details>
                         </div>
+                        <div class="group-box diag-card" data-cat="task" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">300环链路</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-huafu" class="btn" onclick="verifyHuafu()">帮我画符</button>
+                            <span class="verify-result" id="huafu-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">帮我画符=检测当前画面是否已有画符（制符）窗口：有则按 300环任务同一画符链路自动运笔（优先符文配方库、未收录走骨架推断）并点「完成」；没有画符窗口则直接结束，不等待、不操作。画符不通过时点窗口右上角 X 关闭（诊断不重走任务追踪，换符文请手动重开）。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
+                                </div>
+                            </details>
+                        </div>
                     </div>
                 </section>
                 <section class="diag-section" data-cat="team" aria-labelledby="diag-sec-team">
@@ -4126,6 +4151,8 @@
     const mingwangXianzuVerifyResultEl = document.getElementById('mingwang-xianzu-verify-result');
     const btnVerifyMingwangGuizu = document.getElementById('btn-verify-mingwang-guizu');
     const mingwangGuizuVerifyResultEl = document.getElementById('mingwang-guizu-verify-result');
+    const btnVerifyHuafu = document.getElementById('btn-verify-huafu');
+    const huafuVerifyResultEl = document.getElementById('huafu-verify-result');
     const btnVerifyClearScreen = document.getElementById('btn-verify-clear-screen');
     const clearScreenVerifyResultEl = document.getElementById('clear-screen-verify-result');
     const btnVerifyShout = document.getElementById('btn-verify-shout');
@@ -10875,6 +10902,36 @@
         if (!resEl) return;
         resEl.style.color = ok ? 'var(--accent)' : 'var(--danger-text)';
         resEl.innerText = (ok ? '✔ ' : '✘ ') + info;
+    };
+
+    // 300环帮我画符：检测到画符窗口则自动画符，没有画符窗口则直接结束
+    async function verifyHuafu() {
+        if (verifying) return;
+        verifying = true;
+        btnVerifyHuafu.disabled = true;
+        huafuVerifyResultEl.style.color = 'var(--text)';
+        huafuVerifyResultEl.innerText = '检测中...';
+        try {
+            const r = await callPython('verify_huafu');
+            if (!r || r.status !== 'success') {
+                huafuVerifyResultEl.style.color = 'var(--danger-text)';
+                huafuVerifyResultEl.innerText = (r && r.msg) || '画符请求失败';
+                verifying = false;
+                btnVerifyHuafu.disabled = false;
+            }
+            // 成功：等待 Python 侧 onHuafuVerifyResult 回推最终结果
+        } catch (e) {
+            huafuVerifyResultEl.style.color = 'var(--danger-text)';
+            huafuVerifyResultEl.innerText = '画符请求异常';
+            verifying = false;
+            btnVerifyHuafu.disabled = false;
+        }
+    }
+    window.onHuafuVerifyResult = function (ok, info) {
+        verifying = false;
+        btnVerifyHuafu.disabled = false;
+        huafuVerifyResultEl.style.color = ok ? 'var(--accent)' : 'var(--danger-text)';
+        huafuVerifyResultEl.innerText = (ok ? '✔ ' : '✘ ') + info;
     };
 
     async function verifyTeamCheck() {

@@ -106,4 +106,51 @@ def test_play_activates_only_in_physical_mode(monkeypatch):
     assert huafu.play(win)[0]
     assert win.activations == 1, "物理鼠标模式必须先激活"
 
+    # 诊断「帮我画符」入口：没有画符窗口直接结束（不等待、不调用画符）；
+    # 已有画符窗口则执行画符并回推结果（与上面 play 同一链路）
+    host, diagnostics = _diag_host()
+    called = []
+    monkeypatch.setattr(diagnostics.app_utils, "log", lambda *a, **k: None)
+    monkeypatch.setattr(huafu, "is_ready", lambda frame: False)
+    monkeypatch.setattr(huafu, "play",
+                        lambda *a, **k: called.append(1) or (True, "x", False))
+    host._run_huafu_verify(_frame_win())
+    assert called == []
+    assert host._verifying is False
+    assert "onHuafuVerifyResult(false" in host.scripts[-1]
+    monkeypatch.setattr(huafu, "is_ready", lambda frame: True)
+    monkeypatch.setattr(
+        huafu, "play",
+        lambda w, prefix="": called.append(prefix) or (True, "画符完成（2 笔）", False))
+    host._verifying = True
+    host._run_huafu_verify(_frame_win())
+    assert called == ["诊断"]
+    assert host._verifying is False
+    assert "onHuafuVerifyResult(true" in host.scripts[-1]
+
+
+def _diag_host():
+    """诊断 mixin 桩：记录日志与回推前端脚本。"""
+    from src.app import diagnostics
+
+    class _Host(diagnostics.DiagnosticsMixin):
+        def __init__(self):
+            self._verifying = True
+            self.logs = []
+            self.scripts = []
+            self.webview_instance = self
+
+        def add_logs(self, lines):
+            self.logs.extend(lines)
+
+        def evaluate_js(self, script):
+            self.scripts.append(script)
+
+    return _Host(), diagnostics
+
+
+def _frame_win():
+    return type("_W", (), {
+        "capture": lambda self, force_activate=False: object()})()
+
 
