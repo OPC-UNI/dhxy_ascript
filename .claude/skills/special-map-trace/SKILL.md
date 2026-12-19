@@ -106,6 +106,16 @@ python .claude/skills/special-map-trace/scripts/derive_boundary.py \
 python scripts/build_special_map_route.py --map 波月洞 \
     --trace map_trace/波月洞.jsonl --boundary-trace map_trace/波月洞_boundary.jsonl \
     --role <角色ID> --res --zones
+
+# 带中间障碍的地图（老君丹房：外椭圆=房间边界，中间丹炉台=障碍）：
+# 与其他特殊地图同一套外边界模型（目标坐标一定是可走地面，障碍由客户端
+# 自动绕障，不做孔洞逻辑——2026-12-19 用户规则）。额外录的一圈轨迹只
+# 用 --anchor-trace 并入锚点样品（不参与 trace/boundary）
+python scripts/build_special_map_route.py --map 老君丹房 \
+    --trace map_trace/老君丹房.jsonl \
+    --boundary-trace map_trace/老君丹房_boundary.jsonl \
+    --anchor-trace map_trace/老君丹房_内圈.jsonl \
+    --role <角色ID> --res
 ```
 
 - **路网数据属于所有角色（用户 2026-11-25 规则）**：正式数据一律写内置表
@@ -123,6 +133,11 @@ python scripts/build_special_map_route.py --map 波月洞 \
   → BFS 传送链 → 先走到本区触发点（±2 格）→ 等位置进入目标区且连续
   2 次稳定 → 在目标区按该区边界步行到目标；区内其他触发点按 3 格半径
   避让。若录制时某区坐标没走全，先补录该区再 `--zones` 重建。
+- `--anchor-trace`（附加描边记录只并入锚点样品，2026-12-19 老君丹房）：
+  额外录制文件（如内圈补描）只把其中 `kind:"anchor"` 样品并入
+  `self_anchor`（补锚点覆盖密度），不写 trace/boundary、不做孔洞逻辑。
+  停稳复核/终点偏置修正只在直线可达（连线不穿空洞/光圈）时生效；直线
+  走不通时沿用既有描边链式路网绕行。
 - 路网格式：`{"trace": [[x,y], ...], "trace_source": "manual ..."}`。
   **不需要中心/臂节点**；`--keep-old` 才保留旧 center/arms 兜底字段。
 - 锚点样品清洗（同坐标中位数 + 近邻离群剔除，防名字 OCR 命中别人）后
@@ -183,8 +198,26 @@ EOF
   最近描边点，途经点全部是人走过的坐标。
 - `_special_model_anchor`：`self_anchor` 锚点模型 → 当前 HUD 坐标的
   角色屏幕位置（K 近邻反距离加权；窗口尺寸须与采集一致 ±8px，覆盖
-  半径 12 格）。运行时**优先**用它；无模型/覆盖不到才退 OCR 名字标签，
-  再退 HUD 坐标+当前 B 反算。
+  半径 12 格）。运行期标定统一走 `_special_live_anchor`：距最近样品
+  ≤ `SPECIAL_ANCHOR_MODEL_TRUST_DIST`（5 格）的密集区直接用模型（免
+  OCR）；样品稀疏区（老君丹房只描了外/内两圈，环带中部距最近样品
+  ~10 格）K 近邻插值会把不同相机钳制段混在一起（2026-12-19 实测
+  (33,32) 模型 (557,485) vs 名字标签真值 (685,464)，偏差 130px+，点击
+  全偏）→ 先用名字标签 OCR 取真值（先按模型预测附近小框 2x 裁剪，
+  0.3~0.6s；没读到再扩大框/全区域），OCR 失败（人多/遮挡）退模型。
+  无模型/覆盖不到再退 HUD 坐标+当前 B 反算；坐标反查
+  `special_coord_screen_point` 同用此标定。**行走中段绝对复标定**：
+  `_walk_special_coordinate` 每 `SPECIAL_WALK_REANCHOR_INTERVAL`（3s）
+  用与 HUD 坐标同一帧的 2x 名字标签 OCR（小框围绕预测屏幕位置）重算
+  B = W - M*A，限制相位相关逐帧跟踪的漂移累积（老君丹房环带长距离
+  行走 40+ 格漂移数格 → 点击全偏、反复「点击无位移」，2026-12-19 实
+  测）；「点击无位移」停滞时立即强制复标定再点；相位相关不可用时也
+  先用同帧名字标签复标定，读不到才退锚点模型/名字锚点。**点击前刷新
+  相机映射**（2026-12-19 用户实机：每次跨度太大走过目标点）：轮询帧到
+  真正点击之间隔着位置/名字 OCR（跑动中 0.2~1.7s，坐骑 ~9 格/s 会落后
+  2~5 格），按旧帧 B 换算的点击像素落到目标之后 → 终点偏置 ±6 来回震
+  荡。点击前现截一帧测位移更新 B，再按新 B 换算同一世界点 step_world
+  的像素（截帧→点击 ~50ms）。
 - `_walk_special_coordinate`：**可见性导航**——用角色屏幕位置算出视窗内
   可见世界范围，每次点路线上**屏幕内最远**的途经点（中间点跳过，视线随
   滚动自动推进），不把点击钳到屏幕边缘；路线用边界多边形**栅格 A***

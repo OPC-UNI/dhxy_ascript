@@ -140,28 +140,6 @@ def _patch_quiz(monkeypatch, qitems, green=None):
     return calls
 
 
-def test_quiz_tick_starts_intro_and_first_option_fallback(monkeypatch):
-    """开场白点开始选项；题库未收录时兜底点第一个（最上方）绿色选项。"""
-    calls = _patch_quiz(monkeypatch, _quiz_qitems("甲乙丙丁戊己庚"))
-    intro = [
-        ("·千古一题[江湖历练任务]", [9, 230, 191, 252], 0.997),
-        ("呵，原来是来寻求答案的，那也是知道的规矩了！来吧，回答我的千古三题",
-         [435, 381, 940, 401], 0.999),
-        ("这人到底靠谱不……也罢横竖一试", [435, 417, 664, 437], 0.973),
-        ("找你有其他事情", [435, 435, 544, 456], 0.999),
-    ]
-    assert sb._quiz_tick(None, intro, object()) is True
-    assert calls["safe"] == ["这人到底靠谱不"]
-
-    sb._QUIZ_FALLBACK.update(text="", at=0.0)
-    items = [("·千古一题[江湖历练任务]", [9, 230, 191, 252], 0.997)] \
-        + _quiz_qitems("甲乙丙丁戊己庚")
-    assert sb._quiz_tick(None, items, object()) is True
-    assert calls["once"] == ["都尉朝天跃马归"]  # 第一个选项，不再随机
-
-
-# ---- 千古一题问答会话结束补点（2026-11-28 用户反馈） ----
-
 def _patch_quiz_session(monkeypatch):
     """会话补点测试环境：可控时钟/对话模板分/追踪签名/点链接记录。"""
     clock = _Clock()
@@ -180,28 +158,43 @@ def _patch_quiz_session(monkeypatch):
     return clock, state, clicks, items, frame
 
 
-def test_quiz_session_reclick_when_track_unchanged(monkeypatch):
-    """对话关闭、追踪文案未变（同型连环环）→ 立即补点追踪链接一次，
-    不再等 15s 寻路看门狗；已补点后不重复点击。"""
-    clock, state, clicks, items, frame = _patch_quiz_session(monkeypatch)
-    # 对话在场：建立会话，不动作
-    assert sb._quiz_session_tick(None, items, frame) is False
-    # 对话关闭：宽限期内不补点（等追踪面板更新）
+def test_quiz_tick_fallback_and_session_reclick(monkeypatch):
+    """千古一题两段：①开场白点开始选项、题库未收录兜底点第一个（最上方）
+    绿色选项；②对话关闭而追踪文案未变（同型连环环）→ 立即补点追踪链接
+    一次，不再等 15s 寻路看门狗；已补点/新对话后会话重新武装。"""
+    calls = _patch_quiz(monkeypatch, _quiz_qitems("甲乙丙丁戊己庚"))
+    intro = [
+        ("·千古一题[江湖历练任务]", [9, 230, 191, 252], 0.997),
+        ("呵，原来是来寻求答案的，那也是知道的规矩了！来吧，回答我的千古三题",
+         [435, 381, 940, 401], 0.999),
+        ("这人到底靠谱不……也罢横竖一试", [435, 417, 664, 437], 0.973),
+        ("找你有其他事情", [435, 435, 544, 456], 0.999),
+    ]
+    assert sb._quiz_tick(None, intro, object()) is True
+    assert calls["safe"] == ["这人到底靠谱不"]
+
+    sb._QUIZ_FALLBACK.update(text="", at=0.0)
+    items = [("·千古一题[江湖历练任务]", [9, 230, 191, 252], 0.997)] \
+        + _quiz_qitems("甲乙丙丁戊己庚")
+    assert sb._quiz_tick(None, items, object()) is True
+    assert calls["once"] == ["都尉朝天跃马归"]  # 第一个选项，不再随机
+
+    # ---- 问答会话结束补点（2026-11-28 用户反馈）----
+    clock, state, clicks, s_items, frame = _patch_quiz_session(monkeypatch)
+    assert sb._quiz_session_tick(None, s_items, frame) is False  # 对话在场
     state["score"] = 0.0
-    assert sb._quiz_session_tick(None, items, frame) is False
+    assert sb._quiz_session_tick(None, s_items, frame) is False  # 宽限期
     clock.sleep(sb.QUIZ_RECLICK_GRACE + 0.1)
-    assert sb._quiz_session_tick(None, items, frame) is True
+    assert sb._quiz_session_tick(None, s_items, frame) is True
     assert len(clicks) == 1 and clicks[0]["pre_items"] is not None
-    # 已补点：不重复点击
-    assert sb._quiz_session_tick(None, items, frame) is False
+    assert sb._quiz_session_tick(None, s_items, frame) is False  # 已补点不重复
     assert len(clicks) == 1
-    # 新问答对话出现：会话重新武装，下次关闭可再补点
     state["score"] = 0.99
-    assert sb._quiz_session_tick(None, items, frame) is False
+    assert sb._quiz_session_tick(None, s_items, frame) is False  # 新对话重新武装
     state["score"] = 0.0
-    assert sb._quiz_session_tick(None, items, frame) is False  # 宽限期起点
+    assert sb._quiz_session_tick(None, s_items, frame) is False
     clock.sleep(sb.QUIZ_RECLICK_GRACE + 0.1)
-    assert sb._quiz_session_tick(None, items, frame) is True
+    assert sb._quiz_session_tick(None, s_items, frame) is True
     assert len(clicks) == 2
 
 
@@ -483,3 +476,117 @@ def test_choice_give_suspect_level_never_gives_or_crafts(monkeypatch):
 
 # ---- 整理货物（妙趣横生变体，2026-12-03 实机全流程验证） ----
 
+
+
+# ---- 周易灵力打造清单映射 + 300环打造路线（庭院优先，灵力兜底） ----
+
+def test_lingli_mapping_and_craft_routes(monkeypatch):
+    """周易面板清单匹配 + 300环打造路线：①任务文案 → 周易物品条目
+    （属性前缀/炼妖石区间/天书卷号/三级不可培养配饰/等级类别/别名）；
+    ②灵宝天威印（庭院+周易均可）庭院失败后灵力兜底；③金丹（仅周易）
+    直接灵力打造；④双选一文案 pre_click 不提前打造；⑤双选一候选
+    庭院优先、周易清单兜底。"""
+    lc = sb.lingli_craft
+    assert lc.find_item("属性13的忆梦符").name == "属性13忆梦符"
+    assert lc.find_item("9-12属性的炼妖石").name == "9-12级炼妖石"
+    assert lc.find_item("天书残卷一或二").name == "天书残卷一"
+    assert lc.find_item("三级不可培养配饰（或三级佩饰盒子）").name \
+        == "不可培养配饰3"
+    assert lc.find_item("1级或2级宝宝装备").name == "一级孩子装备"
+    assert lc.find_item("11~14级装备").name == "11级装备"
+    assert lc.find_item("天外石").name == "天外飞石"
+    assert lc.find_item("金丹").page == 2
+    assert lc.find_item("不存在的物品") is None
+
+    monkeypatch.setattr(sb, "log", lambda *a, **k: None)
+    monkeypatch.setattr(sb, "COURTYARD_CRAFT_ATTEMPTS", 1)
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_item",
+                        lambda *a, **k: (False, "无"))
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: (False, "灵气不足"))
+    monkeypatch.setattr(sb, "_lingli_bag_precheck",
+                        lambda *a, **k: (False, "无"))
+    calls = []
+
+    def fake_lingli(win, name, prefix=""):
+        calls.append(name)
+        return True, "ok"
+
+    monkeypatch.setattr(sb.lingli_craft, "craft_item", fake_lingli)
+    items = [("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+             ("快去找到一个灵宝天威印(7点雅誉），并将其交给殷丞相",
+              (30, 252, 300, 275), 0.99)]
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard_impl(None, items, None)
+    assert calls == ["灵宝天威印"]
+    assert sb._CRAFT_TASK_STATE["done"] is True
+
+    calls.clear()
+    items_jd = [("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+                ("快去找到一个金丹(40点雅誉），并将其交给殷丞相",
+                 (30, 252, 300, 275), 0.99)]
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard_impl(None, items_jd, None)
+    assert calls == ["金丹"]
+
+    calls.clear()
+    items_multi = [
+        ("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+        ("快去找到一个千年魂石(40点雅誉)或天书残卷一或二(3点雅誉)"
+         "，并将其交给殷丞相", (30, 252, 330, 295), 0.99)]
+    sb._courtyard_craft_guard_impl(None, items_multi, None)
+    assert calls == [] and sb._CRAFT_TASK_STATE["key"] is None
+
+    offers = [sb.task_info.GiveOffer(name="千年魂石", honor=40),
+              sb.task_info.GiveOffer(name="天书残卷一", honor=3)]
+    _k, name, route = sb._choice_craft_key(offers, "殷丞相")
+    assert route == "lingli" and name == "千年魂石"
+    offers2 = [sb.task_info.GiveOffer(name="千年魂石", honor=40),
+               sb.task_info.GiveOffer(name="灵宝天威印", honor=3)]
+    _k, name, route = sb._choice_craft_key(offers2, "殷丞相")
+    assert route == "courtyard" and name == "灵宝天威印"
+
+    # ⑥ 打造开关（2026-12-19 用户规则，默认均开）：
+    # 庭院关 → 重叠物品（灵宝天威印）直接走灵力打造
+    calls.clear()
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: False)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: True)
+    sb._courtyard_craft_guard_impl(None, items, None)
+    assert calls == ["灵宝天威印"]
+    # 灵力关 → 只走庭院（庭院失败也不走灵力兜底）
+    calls.clear()
+    called_cy = []
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: False)
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda win, name, prefix="":
+                        called_cy.append(name) or (False, "灵气不足"))
+    sb._courtyard_craft_guard_impl(None, items, None)
+    assert called_cy == ["灵宝天威印"] and calls == []
+    # 都关 → 跳过打造（不调任何 craft_item）
+    called_cy.clear()
+    calls.clear()
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: False)
+    sb._courtyard_craft_guard_impl(None, items, None)
+    assert called_cy == [] and calls == []
+    assert sb._CRAFT_TASK_STATE["key"] is None
+    # 双选一 _choice_craft_key 同样服从开关
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: True)
+    _k, name, route = sb._choice_craft_key(offers, "殷丞相")
+    assert route == "lingli" and name == "千年魂石"
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: False)
+    assert sb._choice_craft_key(offers, "殷丞相") == (None, "", "")
+    _k, name, route = sb._choice_craft_key(offers2, "殷丞相")
+    assert route == "courtyard" and name == "灵宝天威印"

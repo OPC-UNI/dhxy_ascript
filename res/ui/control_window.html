@@ -2627,6 +2627,16 @@
                         <span class="switch-track"></span>
                         <span>给与物品高雅誉值优先（关闭则低雅誉值优先；如千年魂石 40 雅誉 / 天书残卷 3 雅誉）</span>
                     </label>
+                    <label class="switch-row">
+                        <input type="checkbox" id="sanbaihuan-courtyard-craft">
+                        <span class="switch-track"></span>
+                        <span>庭院打造（缺可打造物品时去庭院聚灵台打造，耗灵气；默认开启）</span>
+                    </label>
+                    <label class="switch-row">
+                        <input type="checkbox" id="sanbaihuan-lingli-craft">
+                        <span class="switch-track"></span>
+                        <span>灵力打造（庭院不可打造/失败时去老君丹房周易灵力打造，耗灵力；默认开启）</span>
+                    </label>
                 </div>
             </div>
             <div class="task-card" data-mode="仅战斗">
@@ -3987,6 +3997,8 @@
     const taskLockBanner = document.getElementById('task-lock-banner');
     const useSyx = document.getElementById('use-syx');
     const giveHonorHighFirst = document.getElementById('give-honor-high-first');
+    const sanbaihuanCourtyardCraft = document.getElementById('sanbaihuan-courtyard-craft');
+    const sanbaihuanLingliCraft = document.getElementById('sanbaihuan-lingli-craft');
     const debugOverlay = document.getElementById('debug-overlay');
     const debugCard = document.getElementById('debug-card');  // 「显示与调试」卡片（默认隐藏，连点版本号解锁）
     const devTools = document.getElementById('nav-diag');  // 调试信息开关控制「诊断」导航显隐
@@ -7070,6 +7082,13 @@
     giveHonorHighFirst.addEventListener('change', () => {
         callPython('save_give_honor_high_first', giveHonorHighFirst.checked);
     });
+    // 300环打造开关：庭院打造（聚灵台）/ 灵力打造（老君丹房周易），默认均开
+    sanbaihuanCourtyardCraft.addEventListener('change', () => {
+        callPython('save_sanbaihuan_courtyard_craft', sanbaihuanCourtyardCraft.checked);
+    });
+    sanbaihuanLingliCraft.addEventListener('change', () => {
+        callPython('save_sanbaihuan_lingli_craft', sanbaihuanLingliCraft.checked);
+    });
 
     // 调试信息开关变更：立即保存（任务运行中切换后数秒生效），
     // 同时控制「诊断」导航入口显隐（默认关闭不展示）
@@ -8157,6 +8176,8 @@
         }
         useSyx.checked = !!info.use_sheyaoxiang;
         giveHonorHighFirst.checked = !!info.give_honor_high_first;
+        sanbaihuanCourtyardCraft.checked = !!info.sanbaihuan_courtyard_craft;
+        sanbaihuanLingliCraft.checked = !!info.sanbaihuan_lingli_craft;
         debugOverlay.checked = !!info.debug_overlay;
         // 「显示与调试」卡片：已解锁或调试信息已开时展示（升级用户
         // config.json 只有 debug_overlay=true，卡片须一并出现才能关闭）

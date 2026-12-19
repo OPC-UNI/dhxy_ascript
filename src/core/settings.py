@@ -154,6 +154,35 @@ def save_give_honor_high_first(on):
     return {"status": "success"}
 
 
+# ---- 300环打造开关（UI 开关，角色设置持久化，默认均开启；用户 2026-12-19）----
+# 庭院打造：庭院聚灵台打造 300环所需物品（耗时耗灵气）
+_SANBAIHUAN_COURTYARD_CRAFT_KEY = "sanbaihuan_courtyard_craft"
+# 灵力打造：老君丹房周易灵力打造 300环所需物品（耗时耗灵力）
+_SANBAIHUAN_LINGLI_CRAFT_KEY = "sanbaihuan_lingli_craft"
+
+
+def load_sanbaihuan_courtyard_craft():
+    """读取 300环庭院打造开关（首次默认开启）。"""
+    return bool(role_settings.get(_SANBAIHUAN_COURTYARD_CRAFT_KEY, True))
+
+
+def save_sanbaihuan_courtyard_craft(on):
+    """保存 300环庭院打造开关，返回操作结果。"""
+    role_settings.set_value(_SANBAIHUAN_COURTYARD_CRAFT_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_sanbaihuan_lingli_craft():
+    """读取 300环灵力打造开关（首次默认开启）。"""
+    return bool(role_settings.get(_SANBAIHUAN_LINGLI_CRAFT_KEY, True))
+
+
+def save_sanbaihuan_lingli_craft(on):
+    """保存 300环灵力打造开关，返回操作结果。"""
+    role_settings.set_value(_SANBAIHUAN_LINGLI_CRAFT_KEY, bool(on))
+    return {"status": "success"}
+
+
 def load_debug_overlay():
     """读取调试信息悬浮开关（首次默认关闭）。"""
     return bool(KeyValue.get(_DEBUG_OVERLAY_KEY, False))

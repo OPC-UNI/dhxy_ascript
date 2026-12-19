@@ -37,8 +37,9 @@ def _patch_courtyard_entry(monkeypatch):
     monkeypatch.setattr(cc, "_close_residual_ui", lambda win: False)
 
 
-def test_craft_item_already_crafted_is_success(monkeypatch):
-    """点「我要打造物品」后游戏提示已打造过 → 成功退出、不再确认/等待。"""
+def test_craft_item_already_crafted_and_no_panel(monkeypatch):
+    """craft_item 两条早退：①已打造过提示 → 成功退出、不再确认/等待；
+    ②面板未出现 → 失败返回并关闭残留面板（失败收尾）。"""
     _patch_courtyard_entry(monkeypatch)
     monkeypatch.setattr(cc, "_wait_panel_or_done",
                         lambda win: ("already", None))
@@ -49,9 +50,6 @@ def test_craft_item_already_crafted_is_success(monkeypatch):
     assert ok and "已打造过" in info
     assert called == []
 
-
-def test_craft_item_no_panel_fails_and_closes_panel(monkeypatch):
-    """面板未出现 → 失败返回，并尝试关闭残留面板（失败收尾）。"""
     _patch_courtyard_entry(monkeypatch)
     monkeypatch.setattr(cc, "_wait_panel_or_done", lambda win: (None, None))
     closed = []

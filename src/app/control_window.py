@@ -65,6 +65,7 @@ from ..core.settings import (
     load_debug_ui_unlocked, load_high_perf, load_kicked_detect, load_selected_modes, load_silent_mode,
     load_task_counts, load_thresholds, load_ui_always_on_top, load_ui_sidebar_collapsed, load_ui_theme, load_update_auto_check, load_update_feed_url,
     load_give_honor_high_first,
+    load_sanbaihuan_courtyard_craft, load_sanbaihuan_lingli_craft,
     load_update_last_check, load_update_skipped_version, load_use_sheyaoxiang,
     load_wubei_auto_create_team, load_wubei_auto_kick_away, load_wubei_kick_away_minutes,
     load_wubei_auto_rejoin, load_wubei_auto_repair, load_wubei_auto_wuyi, load_wubei_check_team,
@@ -290,6 +291,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.clear_task_stats)
         self.expose(self.save_use_sheyaoxiang)
         self.expose(self.save_give_honor_high_first)
+        self.expose(self.save_sanbaihuan_courtyard_craft)
+        self.expose(self.save_sanbaihuan_lingli_craft)
         self.expose(self.save_threshold)
         self.expose(self.save_battle_action)
         self.expose(self.save_xiuluo_min)
@@ -828,6 +831,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 "task_counts": load_task_counts(),
                 "use_sheyaoxiang": load_use_sheyaoxiang(),
                 "give_honor_high_first": load_give_honor_high_first(),
+                "sanbaihuan_courtyard_craft": load_sanbaihuan_courtyard_craft(),
+                "sanbaihuan_lingli_craft": load_sanbaihuan_lingli_craft(),
                 "thresholds": load_thresholds(),
                 "battle": load_battle_actions(),
                 "group_check_team": {"xiuluo": load_xiuluo_check_team(),

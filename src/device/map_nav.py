@@ -167,6 +167,30 @@ SPECIAL_MAP_ENTRIES = {
         # 洞内进出光圈（用户 2026-11-24 实测；走进会退出山洞）
         "portal": (13, 5),
     },
+    "老君丹房": {
+        # 天宫室内场景：同心椭圆——外椭圆是房间边界（中间丹炉台是障碍，
+        # 目标坐标一定是可走地面，障碍由客户端自动绕障，与其他特殊地图
+        # 同一套外边界模型；2026-12-19 用户规则）。路网见
+        # res/special_map_routes.json（2026-12-19 人工描边外圈，内圈轨迹
+        # 只并入锚点样品）。
+        # 入口（2026-12-19 用户实机规则）：走到长安 (385,9)（门派使者
+        # 聚集处）→ 找「门派」牌匾模板（同屏多块，优先点 y 第二大的）→
+        # 标准对话框头像匹配太上老君即点对 → 选选项「天宫」直接传送进
+        # 老君丹房（实测落点 [41,43]）；头像不对 → 点「我还是去找别的
+        # 使者吧」关对话框换下一块（其余按 y 从大到小）。见
+        # _enter_special_by_dialog。
+        "parent": "长安城",
+        "entry": (385, 9),
+        "dialog_entry": {
+            "template": "laojun_menpai.png",     # 「门派」牌匾（41×20）
+            "portrait": "laojun_avatar.png",     # 太上老君对话框头像（70×127）
+            "option": "天宫",                     # 正确使者的传送选项
+            "cancel_option": "我还是去找别的使者吧",  # 选错使者时关闭选项
+        },
+        # 房间出口光圈（2026-12-19 用户实测：老君丹房 92,17；走进退出到
+        # 天宫 19,96 一带）——路网避让，防途中误踩传送出图
+        "portal": (92, 17),
+    },
 }
 # 到达父地图入口后等待自动进门的短窗口（光圈触发通常在 1s 内）
 SPECIAL_AUTO_ENTER_WAIT = 6.0
@@ -179,6 +203,23 @@ SPECIAL_ENTER_TIMEOUT = 180.0
 # 地图已关闭时不再补点（避免点进世界画面取消寻路）
 SPECIAL_CLICK_START_WAIT = 3.0
 SPECIAL_CLICK_ATTEMPTS = 3
+
+# ---- 门派使者模板对话入口（老君丹房，2026-12-19 用户规则 + 实机标定）----
+# 长安 (385,9) 一带同屏多块「门派」牌匾（每块对应一位使者，对话框选项
+# 因种族而异）。点击顺序：找到多块时优先点 y 第二大的牌匾（实测正确的
+# 那块通常从底往上数第二块）；点错关掉对话框后按 y 从大到小试其余。
+# 点牌匾出现标准对话框（dialog_frame_score 实测 0.986）：头像匹配太上
+# 老君（模板 70×127，实测正确对话框 1.00、其他使者对话框 ≤0.56）→ 选
+# 「天宫」直接传送进老君丹房（实测落点 [41,43]，0.35s 内 HUD 改名）；
+# 头像不对 → 点「我还是去找别的使者吧」关闭对话框换下一块。
+SPECIAL_DIALOG_MENPAI_THRESHOLD = 0.8   # 牌匾模板阈值（实测命中 0.99+，
+#                                         老君丹房内/无牌匾帧 ≤0.41）
+SPECIAL_DIALOG_AVATAR_THRESHOLD = 0.8   # 太上老君头像阈值（见上实测）
+SPECIAL_DIALOG_WAIT = 4.0               # 点牌匾后等标准对话框出现上限（s）
+SPECIAL_DIALOG_CLOSE_WAIT = 3.0         # 点关闭选项后等对话框消失上限（s）
+SPECIAL_DIALOG_ENTER_TIMEOUT = 20.0     # 选「天宫」后等传送进图上限（s）
+SPECIAL_DIALOG_MAX_CLICKS = 8           # 牌匾点击总次数上限（防死循环）
+SPECIAL_DIALOG_ENTRY_DEADLINE = 120.0   # 整个门派入口流程总时限（s）
 
 # ---- 特殊地图洞内按坐标步行（无小地图、无角色名可用）----
 # 用户 2026-11-23 规则：洞内小步走一律**右键**（左键是选择/交互）；
@@ -239,6 +280,13 @@ SPECIAL_WALK_SCREEN_STEP = 320
 SPECIAL_ANCHOR_MODEL_MAX_DIST = 12.0   # 锚点样品覆盖半径（格）
 SPECIAL_ANCHOR_MODEL_K = 6             # 近邻样品数
 SPECIAL_ANCHOR_MODEL_WIN_TOL = 8       # 窗口尺寸容差（px）
+# 模型信任半径（格）：距最近锚点样品超过该值时 K 近邻插值不可信——
+# 样品稀疏（老君丹房只描了外/内两圈，环带中部距最近样品 ~10 格）时
+# 插值会把不同相机钳制段的样品混在一起（2026-12-19 实测 (33,32)：
+# 模型 (557,485) vs 名字标签真值 (685,464)，偏差 130px+，点击全偏）。
+# 稀疏处运行期先用名字标签 OCR（按模型预测附近小框 2x 裁剪优先）取
+# 真值，OCR 失败再退模型；密集处（≤ 该值）仍直接用模型免 OCR。
+SPECIAL_ANCHOR_MODEL_TRUST_DIST = 5.0
 # 角色名字标签（显示在角色脚下，小号彩色字）用「裁剪 2x 放大 + ocr_zoom
 # 引擎」识别：全帧引擎时好时坏、区域快引擎基本读不到（2026-11-23 实机），
 # 2x 裁剪实测 0.07~0.5s、置信度 0.9；允许 1 字误识别（可乐可口→同乐可口）。
@@ -267,6 +315,11 @@ SPECIAL_WALK_MIN_Y, SPECIAL_WALK_MAX_Y = 140, 760
 # 首步等停稳测一次映射偏差（aim_bias，地形/锚点定义造成的固定偏移），
 # 之后不再等待停稳。停滞判定用「连续 N 轮位置不变」而不是单次点击。
 SPECIAL_WALK_CLICK_INTERVAL = 0.5   # 两次右键最小间隔（s）
+# 行走中段名字标签复标定间隔（s）：相位相关逐帧跟踪会积累漂移，长距离
+# 行走（老君丹房环带 40+ 格）漂移可达数格——点击全偏、越走越偏还反复
+# 「点击无位移」（2026-12-19 实测）。每隔该间隔用本帧名字标签 OCR（小框
+# 围绕预测屏幕位置，0.3~0.6s）绝对校准一次 B；读不到不影响跟踪。
+SPECIAL_WALK_REANCHOR_INTERVAL = 3.0
 SPECIAL_WALK_STALL_POLLS = 4        # 连续 N 轮位置不变 → 记一次点击无效
 # 首步停稳校准（默认关闭，用户 2026-11-24：每次导航开头都先走一步停一下）。
 # 改为**终点闭环**：接近目标时停稳复核，误差超容差按最终误差修正点击偏置
@@ -2362,16 +2415,131 @@ def _enter_special_by_npc(win, target, entry, emit):
     return False, f"点击「{anchor}」入口 NPC 后未进入{target}"
 
 
-def _special_model_anchor(win, target, pos):
-    """描边采集的角色屏幕锚点模型 → 当前位置的角色屏幕位置；无则 None。
+def _special_dialog_template_order(img, icon, threshold):
+    """同帧找全部入口牌匾模板中心，按点击顺序返回 [(x, y), ...]。
 
-    用户 2026-11-23：人工描边时（scripts/trace_special_map.py）顺带 OCR
-    角色名字标签，按「世界坐标 → 角色屏幕位置」记录样品，由建图脚本写入
-    路网 ``self_anchor``。运行期给当前 HUD 坐标就近查表（K 近邻反距离
-    加权）即可得到角色屏幕位置——采集时与运行时条件一致，故运行期不再
-    依赖名字 OCR（人多读不到名字时同样可用）/探针/热启动。
-    窗口尺寸与采集不一致、或附近没有样品覆盖时返回 None（退回其余路径）。
+    用户 2026-12-19 规则：同屏多块「门派」牌匾时**优先点 y 第二大的
+    模板**（实测正确的那块通常是从底往上数第二块）；点错关掉对话框后
+    按 y 从大到小依次试其余模板。不足两块按现有顺序（单块直接点）。
     """
+    hits = game_map.match_frame_all(
+        game_map.bgr_frame(img), icon, threshold=threshold)
+    pts = sorted(((int(cx), int(cy)) for _score, cx, cy in hits),
+                 key=lambda p: p[1], reverse=True)
+    if len(pts) >= 2:
+        return [pts[1], pts[0]] + pts[2:]
+    return pts
+
+
+def _special_wait_standard_dialog(win, timeout):
+    """等标准对话框出现，返回命中的帧；超时返回 None。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        _check_cancel()
+        img = win.capture(force_activate=False)
+        if img is not None and _special_dialog_open(img):
+            return img
+        time.sleep(0.25)
+    return None
+
+
+def _special_wait_dialog_closed(win, timeout):
+    """等标准对话框消失（点关闭选项后）；返回是否已关闭。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        _check_cancel()
+        img = win.capture(force_activate=False)
+        if img is not None and not _special_dialog_open(img):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _enter_special_by_dialog(win, target, entry, emit):
+    """门派使者模板对话入口（老君丹房，2026-12-19 用户规则）。
+
+    配置见 entry["dialog_entry"]：template（「门派」牌匾模板）、
+    portrait（太上老君对话框头像模板）、option（正确选项「天宫」）、
+    cancel_option（选错使者时关闭选项「我还是去找别的使者吧」）。
+    流程：截帧找全部牌匾 → 按「y 第二大优先、其余 y 从大到小」点未试
+    过的牌匾 → 等标准对话框 → 头像匹配模板即点对，选 option 传送进图
+    （等 HUD 地名变为 target）；不匹配点 cancel_option 关对话框换下一
+    块。返回 (ok, info)。
+    """
+    cfg = entry.get("dialog_entry") or {}
+    tpl = cfg.get("template")
+    portrait = cfg.get("portrait")
+    ok_option = cfg.get("option") or "天宫"
+    cancel_option = cfg.get("cancel_option") or "我还是去找别的使者吧"
+    if not tpl or not portrait:
+        return False, "门派使者入口配置缺少模板"
+    # 延迟导入：dialog_common 依赖 map/task_tracker，避免模块级耦合
+    from . import dialog_common
+
+    tried = []   # 已点过的牌匾屏幕坐标（防重复点同一块）
+    clicks = 0
+    deadline = time.time() + SPECIAL_DIALOG_ENTRY_DEADLINE
+    while clicks < SPECIAL_DIALOG_MAX_CLICKS and time.time() < deadline:
+        _check_cancel()
+        img = win.capture(force_activate=False)
+        if img is None:
+            time.sleep(0.3)
+            continue
+        if _special_dialog_open(img):
+            # 标准对话框在场：先判头像（正确=太上老君），再选选项
+            score, _pt = game_map.best_match_np(
+                game_map.bgr_frame(img), portrait)
+            if score >= SPECIAL_DIALOG_AVATAR_THRESHOLD:
+                emit(f"门派使者对话框：头像匹配（{score:.2f}）→ "
+                     f"选择选项「{ok_option}」")
+                ok_c, info_c = dialog_common.click_dialog_green_option(
+                    win, ok_option, timeout=4.0, prefix="地图导航")
+                if not ok_c:
+                    return False, f"门派入口选项「{ok_option}」点击失败：{info_c}"
+                if not _wait_special_enter(win, target,
+                                           SPECIAL_DIALOG_ENTER_TIMEOUT,
+                                           emit):
+                    return False, f"选择选项「{ok_option}」后未进入{target}"
+                return True, f"已通过门派使者入口进入{target}"
+            # 头像不匹配 = 点错使者：点关闭选项换下一块牌匾
+            emit(f"门派使者对话框：头像不匹配（{score:.2f}，疑为其他使者）"
+                 f"→ 点「{cancel_option}」换下一块牌匾")
+            ok_c, info_c = dialog_common.click_dialog_green_option(
+                win, cancel_option, timeout=4.0, prefix="地图导航")
+            if not ok_c:
+                return False, f"门派使者对话框关闭选项点击失败：{info_c}"
+            if not _special_wait_dialog_closed(win, SPECIAL_DIALOG_CLOSE_WAIT):
+                emit("门派使者对话框未在预期时间内关闭（继续按当前帧处理）")
+            continue
+        # 无对话框：找全部牌匾，按用户规则顺序点下一块未试过的
+        order = _special_dialog_template_order(
+            img, tpl, SPECIAL_DIALOG_MENPAI_THRESHOLD)
+        cand = None
+        for pt in order:
+            if any(abs(pt[0] - tx) <= 24 and abs(pt[1] - ty) <= 24
+                   for tx, ty in tried):
+                continue
+            cand = pt
+            break
+        if cand is None:
+            if not order:
+                return False, ("未找到「门派」牌匾模板（不在长安 385,9 "
+                               "门派使者处？）")
+            return False, f"已尝试全部 {len(order)} 块门派牌匾，未进入{target}"
+        tried.append(cand)
+        clicks += 1
+        emit(f"点击门派牌匾 @({cand[0]},{cand[1]})（第 {clicks} 次）")
+        human_click(win, cand[0], cand[1])
+        if _special_wait_standard_dialog(win, SPECIAL_DIALOG_WAIT) is None:
+            emit(f"点击门派牌匾 @({cand[0]},{cand[1]}) 后未出现标准对话框，"
+                 f"换下一块")
+    if clicks >= SPECIAL_DIALOG_MAX_CLICKS:
+        return False, f"门派牌匾点击次数超过上限（{SPECIAL_DIALOG_MAX_CLICKS}）"
+    return False, "门派使者入口流程超时"
+
+
+def _special_anchor_model_samples(win, target):
+    """锚点模型的有效样品与采集窗口尺寸；无模型/窗口尺寸不符返回 None。"""
     route = special_map_route(target)
     model = (route or {}).get("self_anchor")
     if not isinstance(model, dict):
@@ -2394,6 +2562,25 @@ def _special_model_anchor(win, target, pos):
             win_w, win_h = int(size[0]), int(size[1])
         except Exception:  # noqa: BLE001 —— 窗口尺寸不可读按不匹配处理
             return None
+    return samples, win_w, win_h
+
+
+def _special_model_anchor(win, target, pos):
+    """描边采集的角色屏幕锚点模型 → 当前位置的角色屏幕位置；无则 None。
+
+    用户 2026-11-23：人工描边时（scripts/trace_special_map.py）顺带 OCR
+    角色名字标签，按「世界坐标 → 角色屏幕位置」记录样品，由建图脚本写入
+    路网 ``self_anchor``。运行期给当前 HUD 坐标就近查表（K 近邻反距离
+    加权）即可得到角色屏幕位置——采集时与运行时条件一致，故运行期不再
+    依赖名字 OCR（人多读不到名字时同样可用）/探针/热启动。
+    窗口尺寸与采集不一致、或附近没有样品覆盖时返回 None（退回其余路径）。
+    注意：样品稀疏处插值不可信，运行期标定请走 ``_special_live_anchor``
+    （按最近样品距离决定是否先用名字标签 OCR 求真值）。
+    """
+    got = _special_anchor_model_samples(win, target)
+    if got is None:
+        return None
+    samples, win_w, win_h = got
     wx, wy = pos[1], pos[2]
     cand = []
     for s in samples:
@@ -2421,6 +2608,62 @@ def _special_model_anchor(win, target, pos):
         ax += sx * wgt
         ay += sy * wgt
     return ax / wsum, ay / wsum
+
+
+def _special_model_nearest_dist(win, target, pos):
+    """当前 HUD 坐标离最近合法锚点样品的距离（格）；无模型返回 inf。"""
+    got = _special_anchor_model_samples(win, target)
+    if got is None:
+        return float("inf")
+    samples, win_w, win_h = got
+    wx, wy = pos[1], pos[2]
+    best = float("inf")
+    for s in samples:
+        if not isinstance(s, (list, tuple)) or len(s) < 4:
+            continue
+        try:
+            d = math.hypot(float(s[0]) - wx, float(s[1]) - wy)
+            sx, sy = float(s[2]), float(s[3])
+        except (TypeError, ValueError):
+            continue
+        if win_w is not None and not (0 <= sx <= win_w and 0 <= sy <= win_h):
+            continue
+        if d < best:
+            best = d
+    return best
+
+
+def _special_live_anchor(win, target, pos, emit, allow_name=True):
+    """当前站位的角色屏幕锚点（运行期标定）；返回 (anchor, "model"|"name")。
+
+    描边锚点模型在样品密集处（距最近样品 ≤ SPECIAL_ANCHOR_MODEL_TRUST_DIST）
+    足够准，直接用（免 OCR）；样品稀疏处 K 近邻插值会把不同相机钳制段
+    混在一起（2026-12-19 老君丹房实测 (33,32)：模型锚点 (557,485) vs 名字
+    标签真值 (685,464)，偏差 130px+，点击全偏），此时名字标签 OCR 优先：
+    先按模型预测位置附近小框 2x OCR（0.3~0.6s），没读到再扩大框、最后
+    全区域扫；OCR 失败（人多/遮挡）仍退模型。无可返回 (None, None)。
+    """
+    model = _special_model_anchor(win, target, pos)
+    if model is not None and (_special_model_nearest_dist(win, target, pos)
+                              <= SPECIAL_ANCHOR_MODEL_TRUST_DIST):
+        return model, "model"
+    if allow_name:
+        boxes = []
+        if model is not None:
+            l0, t0, r0, b0 = SPECIAL_NAME_REGION
+            for hw, hh in ((160, 120), (260, 190)):
+                boxes.append((max(l0, int(model[0]) - hw),
+                              max(t0, int(model[1]) - hh),
+                              min(r0, int(model[0]) + hw),
+                              min(b0, int(model[1]) + hh)))
+        boxes.append(None)   # 全区域兜底（SPECIAL_NAME_REGION）
+        for box in boxes:
+            anchor = _special_self_anchor(win, emit, box)
+            if anchor is not None:
+                return anchor, "name"
+    if model is not None:
+        return model, "model"
+    return None, None
 
 
 # ---- 任务坐标反查屏幕点（2026-11-24 用户规则）----
@@ -2463,7 +2706,8 @@ def special_coord_screen_point(win, map_name, x, y, emit=None):
                 break
         else:
             return None
-    anchor = _special_model_anchor(win, map_name, pos)
+    anchor, _src = _special_live_anchor(win, map_name, pos,
+                                        emit or (lambda m: None))
     if anchor is None:
         return None
     sx = anchor[0] + (x - pos[1]) / SPECIAL_WALK_SX
@@ -2559,24 +2803,63 @@ def player_screen_anchor(win, img=None, box=None):
     return (best[1], best[2]) if best else None
 
 
-def _special_self_anchor(win, emit):
+def _special_window_role_name(win):
+    """窗口标题「… - 「角色名」（ID：…）」→ 角色名；解析不到返回 None。"""
+    m = re.search(r"「([^」]+)」（ID：", getattr(win, "title", "") or "")
+    name = m.group(1) if m else None
+    return name or None
+
+
+def _special_reanchor_on_frame(img, win, pos, B):
+    """用同一帧上的角色名字标签绝对校准 B；读不到返回 None。
+
+    行走中相机位移跟踪（相位相关）会积累漂移，隔几秒用本帧名字标签
+    OCR（小框围绕按当前 B 预测的屏幕位置，逐级放大 180→300px）重标定
+    B = W - M*A。必须用与 pos 同一帧的 img（行走中人物在动，另截帧
+    会错位）。读不到名字不影响跟踪，返回 None。
+    """
+    if img is None or B is None:
+        return None
+    name = _special_window_role_name(win)
+    if not name:
+        return None
+    try:
+        w, h = img.size
+    except Exception:  # noqa: BLE001 —— 非图像按不可用处理
+        return None
+    ax = (pos[1] - B[0]) / SPECIAL_WALK_SX
+    ay = (pos[2] - B[1]) / SPECIAL_WALK_SY
+    for hw, hh in ((180, 130), (300, 220)):
+        l = int(max(0, ax - hw))
+        t = int(max(0, ay - hh))
+        r = int(min(w, ax + hw))
+        b = int(min(h, ay + hh))
+        if r - l < 60 or b - t < 40:
+            continue
+        best = _name_label_anchor(img, name, (l, t, r, b))
+        if best is not None:
+            return (pos[1] - SPECIAL_WALK_SX * best[1],
+                    pos[2] - SPECIAL_WALK_SY * best[2])
+    return None
+
+
+def _special_self_anchor(win, emit, box=None):
     """用角色名字标签估计角色屏幕位置（可选；找不到返回 None）。
 
     用户 2026-11-23 指出：导航缺了「角色在屏幕中的位置」，一直按远目标的
     屏幕点点击会点到空洞。名字标签可见时直接得到锚点 → B = W - M*A，
     免探针绕路；人多 OCR 不到名字时退回探针/热启动。标签是小号彩色字，
     用画面中部 2x 放大 + ocr_zoom 引擎识别（见 _name_label_anchor）。
+    box 为搜索框（窗口坐标，默认 SPECIAL_NAME_REGION）：模型有预测时
+    先传预测附近小框（2x 裁剪小、OCR 快 0.3~0.6s）。
     """
-    m = re.search(r"「([^」]+)」（ID：", win.title or "")
-    if not m:
-        return None
-    name = m.group(1)
+    name = _special_window_role_name(win)
     if not name:
         return None
     img = win.capture(force_activate=False)
     if img is None:
         return None
-    best = _name_label_anchor(img, name)
+    best = _name_label_anchor(img, name, box)
     if best is None:
         return None
     emit(f"名字锚点：角色屏幕位置 ≈ ({best[1]},{best[2]}) "
@@ -2920,6 +3203,8 @@ def _special_boundary_contains(boundary, px, py,
 
     用户 2026-11-23 规则：描边数据以内都可以走、以外不能走。描边是
     用户实际走出来的边界折线，用它做点包含判定，比沿折线绕一圈快得多。
+    （老君丹房等带中间障碍的地图：目标坐标一定是可走地面，障碍由客户端
+    自动绕障，不需要孔洞模型——2026-12-19 用户规则，对齐其他特殊地图。）
     """
     poly = [(float(p[0]), float(p[1])) for p in boundary
             if isinstance(p, (list, tuple)) and len(p) == 2]
@@ -3498,19 +3783,19 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
             else:
                 emit("传送后名字/探针标定失败，退回描边锚点模型")
     if B is None and pos0 is not None:
-        # 描边采集的锚点模型优先（免 OCR/探针，人多也不受影响）
-        anchor = _special_model_anchor(win, target, pos0)
+        # 描边锚点模型：样品密集处直接用（免 OCR）；稀疏处名字标签 OCR
+        # 优先（老君丹房环带中部模型插值偏差 130px+，实测点击全偏）
+        anchor, src = _special_live_anchor(win, target, pos0, emit,
+                                           allow_name=not name_tried)
         if anchor is not None:
             B = (pos0[1] - SPECIAL_WALK_SX * anchor[0],
                  pos0[2] - SPECIAL_WALK_SY * anchor[1])
-            emit(f"描边锚点模型：角色屏幕 ≈({anchor[0]:.0f},{anchor[1]:.0f})"
-                 f" → B=({B[0]:.2f},{B[1]:.2f})")
-        if B is None and not name_tried:
-            anchor = _special_self_anchor(win, emit)
-            if anchor is not None:
-                B = (pos0[1] - SPECIAL_WALK_SX * anchor[0],
-                     pos0[2] - SPECIAL_WALK_SY * anchor[1])
+            if src == "name":
+                name_tried = True
                 emit(f"名字锚点标定 → B=({B[0]:.2f},{B[1]:.2f})")
+            else:
+                emit(f"描边锚点模型：角色屏幕 ≈({anchor[0]:.0f},{anchor[1]:.0f})"
+                     f" → B=({B[0]:.2f},{B[1]:.2f})")
     lv = _LAST_SPECIAL_VIEW
     if (B is None and lv.get("map") == target and lv.get("frame") is not None
             and lv.get("B") is not None
@@ -3557,6 +3842,8 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
     direct_rescued = False
     endpoint_last = None     # 上次终点复核查过的站位（同一站位不重复停稳）
     last = None
+    last_reanchor_t = time.time()
+    force_reanchor = False   # 点击无位移停滞时强制下一轮复标定
     # 连续步行：每轮都算点击点并右击，不再等走到位停稳。
     for _step in range(SPECIAL_WALK_MAX_STEPS * 4):
         _check_cancel()
@@ -3579,6 +3866,7 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
         if img is not None:
             prev_img = img
         pos = game_map.read_map_position(None, img=img) if img is not None else None
+        pos_on_frame = pos is not None
         if pos is None:
             pos = _special_read_pos(win)
         if pos is None:
@@ -3594,30 +3882,53 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
             # 触发点途中/到达瞬间就完成传送：本次步行目标已不存在，
             # 交回 _walk_special_zones 从落点继续下一段
             return True, f"已传送到{_special_zone_name(zone_state['zone'])}区"
+        # 行走中段名字标签绝对复标定：相位相关逐帧跟踪有漂移，长距离行走
+        # （老君丹房环带 40+ 格）会累积数格偏差导致点击全偏/越走越偏；
+        # 每隔几秒（或停滞强制）用本帧名字标签 OCR 重标定 B。
+        if (B is not None and img is not None and pos_on_frame
+                and (force_reanchor or time.time() - last_reanchor_t
+                     >= SPECIAL_WALK_REANCHOR_INTERVAL)):
+            force_reanchor = False
+            last_reanchor_t = time.time()
+            B_new = _special_reanchor_on_frame(img, win, pos, B)
+            if B_new is not None:
+                B = B_new
+                if verbose:
+                    emit(f"  [{pos[1]},{pos[2]}] 名字标签复标定 "
+                         f"B=({B[0]:.2f},{B[1]:.2f})")
         if not shift_ok:
-            # 相位相关不可用（画面变化大/遮挡）：用当前站位查锚点模型
-            # 重标定 B，避免点击点按旧视图换算。
-            alt = _special_model_anchor(win, target, pos)
-            if alt is not None:
-                B = (pos[1] - SPECIAL_WALK_SX * alt[0],
-                     pos[2] - SPECIAL_WALK_SY * alt[1])
-                emit("  相机位移不可测 → 按描边锚点模型重标定 "
+            # 相位相关不可用（画面变化大/遮挡）：先用本帧名字标签复标定 B；
+            # 读不到再按当前站位退锚点模型/名字 OCR，避免点击点按旧视图换算。
+            B_new = _special_reanchor_on_frame(img, win, pos, B)
+            if B_new is not None:
+                B = B_new
+                last_reanchor_t = time.time()
+                emit(f"  相机位移不可测 → 按名字标签复标定 "
                      f"B=({B[0]:.2f},{B[1]:.2f})")
             else:
-                emit("  相机位移不可测（本次不更新 B）")
+                alt, src = _special_live_anchor(win, target, pos, emit)
+                if alt is not None:
+                    B = (pos[1] - SPECIAL_WALK_SX * alt[0],
+                         pos[2] - SPECIAL_WALK_SY * alt[1])
+                    src_txt = "名字锚点" if src == "name" else "描边锚点模型"
+                    emit(f"  相机位移不可测 → 按{src_txt}重标定 "
+                         f"B=({B[0]:.2f},{B[1]:.2f})")
+                else:
+                    emit("  相机位移不可测（本次不更新 B）")
         # 角色屏幕位置越界 = B 已被错误位移（长距离/传送/混叠）带偏：
-        # 用锚点模型按当前站位重标定，避免后续点击全落到屏幕边缘。
+        # 按当前站位重标定，避免后续点击全落到屏幕边缘。
         if B is not None:
             ax = (pos[1] - B[0]) / SPECIAL_WALK_SX
             ay = (pos[2] - B[1]) / SPECIAL_WALK_SY
             if not (SPECIAL_WALK_MIN_X - 80 <= ax <= SPECIAL_WALK_MAX_X + 80
                     and SPECIAL_WALK_MIN_Y - 80 <= ay
                     <= SPECIAL_WALK_MAX_Y + 80):
-                alt = _special_model_anchor(win, target, pos)
+                alt, src = _special_live_anchor(win, target, pos, emit)
                 if alt is not None:
                     B = (pos[1] - SPECIAL_WALK_SX * alt[0],
                          pos[2] - SPECIAL_WALK_SY * alt[1])
-                    emit("  角色屏幕位置越界（B 不可靠）→ 按描边锚点模型"
+                    src_txt = "名字锚点" if src == "name" else "描边锚点模型"
+                    emit("  角色屏幕位置越界（B 不可靠）→ 按" + src_txt +
                          f"重标定 B=({B[0]:.2f},{B[1]:.2f})")
         # 位移/停滞判定：连续走时以「连续 N 轮位置不变」为准
         if prev_pos is not None and (pos[1], pos[2]) != prev_pos:
@@ -3639,8 +3950,14 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
         fdx = final_target[0] - pos[1]
         fdy = final_target[1] - pos[2]
         arrive_gate = max(tol, SPECIAL_WALK_ARRIVE_CHECK)
+        # 停稳复核/终点偏置修正只在直线可达时成立（连线不穿空洞/光圈）：
+        # 绕行途中即便进了 ±arrive_gate 框也还没到终点，不能把剩余距离
+        # 当点击映射偏置去修正（老君丹房实测偏置拉到上限后来回打转）
         if (abs(fdx) <= arrive_gate and abs(fdy) <= arrive_gate
-                and endpoint_last != (pos[1], pos[2])):
+                and endpoint_last != (pos[1], pos[2])
+                and (route_boundary is None or _special_segment_inside(
+                    route_boundary, (pos[1], pos[2]), final_target,
+                    portal=portal))):
             # 接近目标：等停稳用最终落点复核（连续走时半路位置可能还在走，
             # 日志/成功判定都必须用停稳后的真实站位）
             final_pos = _special_settle_pos(win, pos)
@@ -3775,6 +4092,7 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
                 wp_fail = 0
                 continue
             emit(f"洞内步行点击无位移（{misses}/4），换点重试")
+            force_reanchor = True   # 下一轮先按名字标签复标定 B 再点
             if misses >= 4:
                 B = _special_probe(win, target, emit, deadline)
                 if B is None:
@@ -3830,6 +4148,23 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
                 step_world = (SPECIAL_WALK_SX * raw_px + B[0],
                               SPECIAL_WALK_SY * raw_py + B[1])
                 slen = SPECIAL_WALK_CALIB_STEP
+        # 点击前刷新相机映射：本轮的 img 是轮询开头截的，读位置/复标定 OCR
+        # 期间人物还在跑（坐骑 ~9 格/s），旧帧的 B 已落后数格——按旧 B 换算
+        # 点击像素会落到目标之后（用户 2026-12-19 实机：跨度太大走过了目标
+        # 点，终点偏置 ±6 来回震荡）。点击前现截一帧测位移更新 B，再按新 B
+        # 换算同一世界点 step_world 的像素，把「截帧→点击」缩到 ~50ms。
+        if img is not None:
+            img_now = win.capture(force_activate=False)
+            if img_now is not None:
+                sh = _special_frame_shift(img, img_now)
+                if sh is not None:
+                    B = _special_apply_shift(B, sh)
+                    img = img_now
+                    prev_img = img_now
+                    raw_px = int(round((step_world[0] - B[0])
+                                       / SPECIAL_WALK_SX))
+                    raw_py = int(round((step_world[1] - B[1])
+                                       / SPECIAL_WALK_SY))
         ox, oy = retry_offsets[min(miss_idx, len(retry_offsets) - 1)]
         px = max(SPECIAL_WALK_MIN_X,
                  min(SPECIAL_WALK_MAX_X, raw_px + ox))
@@ -3865,11 +4200,13 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
                          f"resp={shift[2]:.2f} → B=({B[0]:.2f},{B[1]:.2f})")
                 else:
                     post = after if (moved and after is not None) else pos
-                    alt = _special_model_anchor(win, target, post)
+                    alt, src = _special_live_anchor(win, target, post, emit)
                     if alt is not None:
                         B = (post[1] - SPECIAL_WALK_SX * alt[0],
                              post[2] - SPECIAL_WALK_SY * alt[1])
-                        emit("  首步相机位移不可测 → 按描边锚点模型重标定 "
+                        src_txt = ("名字锚点" if src == "name"
+                                   else "描边锚点模型")
+                        emit(f"  首步相机位移不可测 → 按{src_txt}重标定 "
                              f"B=({B[0]:.2f},{B[1]:.2f})")
                 prev_img = img1
             if moved and after is not None and after != pos:
@@ -4204,8 +4541,11 @@ def _navigate_special_map(win, target, x, y, entry, emit, verbose=False,
     入口两条路（用户 2026-11-23 明确为两种进入方式）：① 父地图入口
     坐标（平顶山 102,42）走近光圈自动进场；② 未自动进门时打开父地图
     场景地图、勾选「普通」、点入口 NPC（金角大王/银角大王）自动寻路
-    进入。进入后洞内无小地图，用 _walk_special_zones 右键小步按 HUD
-    坐标走到目标（分区图先经洞口传送，±3 格即可）。
+    进入。带 dialog_entry 配置的特殊地图（老君丹房）：先到父地图入口
+    坐标（长安 385,9 门派使者聚集处）再走门派牌匾模板对话入口
+    （_enter_special_by_dialog）。进入后洞内无小地图，用
+    _walk_special_zones 右键小步按 HUD 坐标走到目标（分区图先经洞口
+    传送，±3 格即可）。
     """
     t_start = time.time()
 
@@ -4216,13 +4556,27 @@ def _navigate_special_map(win, target, x, y, entry, emit, verbose=False,
                                    verbose=verbose)
     parent = entry["parent"]
     ex, ey = entry["entry"]
-    emit(f"{target} 世界地图无标签：经{parent}入口 ({ex},{ey}) 进入")
+    dialog_entry = entry.get("dialog_entry")
+    if dialog_entry:
+        emit(f"{target} 经{parent} ({ex},{ey}) 门派使者入口进入")
+    else:
+        emit(f"{target} 世界地图无标签：经{parent}入口 ({ex},{ey}) 进入")
     ok, info = _navigate_impl(win, parent, ex, ey, emit, verbose=verbose,
                               allow_restart=True,
                               on_walk_start=on_walk_start,
                               enter_name=target)
     pos = _read_pos(win)
     entered = pos is not None and _special_map_name_match(pos[0], target)
+    if not entered and dialog_entry:
+        # 门派使者入口（老君丹房）：到达长安 385,9 后点门派牌匾对话传送
+        emit(f"到达{parent}入口（{info if ok else '寻路未完成：' + info}），"
+             f"走门派牌匾对话入口")
+        ok2, info2 = _enter_special_by_dialog(win, target, entry, emit)
+        if not ok2:
+            return False, (f"{target} 进入失败（入口：{info}；"
+                           f"门派入口：{info2}）")
+        emit(f"{info2}（总耗时 {time.time() - t_start:.1f}s）")
+        entered = True
     if ok and not entered:
         # 到达入口坐标但还没自动进门：给光圈一个短窗口（走近即触发），
         # 仍不进再走场景地图 NPC 入口（用户 2026-11-23 兜底）

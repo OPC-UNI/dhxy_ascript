@@ -338,6 +338,10 @@ def main(argv=None):
                     help="保留旧 center/arms 字段（作为无描边时的兜底）")
     ap.add_argument("--boundary-trace", default=None,
                     help="边界描边 JSONL（描边外不可走；默认用 --trace 本身做边界）")
+    ap.add_argument("--anchor-trace", action="append", default=None,
+                    help="额外描边记录的 JSONL（只把其中的锚点样品并入 "
+                         "self_anchor，不写 trace/boundary；如老君丹房内圈"
+                         "补描只用来补锚点样品）")
     ap.add_argument("--no-boundary", action="store_true",
                     help="不写 boundary 边界（旧模式：仅按描边折线走）")
     ap.add_argument("--no-self-anchor", action="store_true",
@@ -387,8 +391,19 @@ def main(argv=None):
         route["boundary"] = boundary
         print(f"边界多边形：{len(boundary)} 点（内部可走，外部不可走）")
 
+    # 额外描边记录只并入锚点样品（如老君丹房内圈补描：只补中部锚点
+    # 覆盖，不参与 trace/boundary）
+    extra_anchors = []
+    for ap_path in (args.anchor_trace or []):
+        xt = Path(ap_path)
+        if not xt.is_absolute():
+            xt = REPO / xt
+        got = _load_anchors(xt, args.map)
+        extra_anchors.extend(got)
+        print(f"附加锚点：{xt.name} {len(got)} 个")
+
     # 锚点样品（分区落点可信度也要用；--no-self-anchor 只是不写模型）
-    anchors = _load_anchors(trace_path, args.map)
+    anchors = _load_anchors(trace_path, args.map) + extra_anchors
 
     # 多分区（同一坐标平面上的 A/B 区，洞口传送连接；见 map_nav
     # _walk_special_zones）。zones 每区独立边界，links 记录传送触发点/

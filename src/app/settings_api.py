@@ -94,6 +94,14 @@ class SettingsApiMixin(ControlHost):
         """300环给与设置变更：保存「高雅誉值优先」开关状态。"""
         return settings_module.save_give_honor_high_first(on)
 
+    def save_sanbaihuan_courtyard_craft(self, on):
+        """300环设置变更：保存「庭院打造」开关状态（默认开启）。"""
+        return settings_module.save_sanbaihuan_courtyard_craft(on)
+
+    def save_sanbaihuan_lingli_craft(self, on):
+        """300环设置变更：保存「灵力打造」开关状态（默认开启）。"""
+        return settings_module.save_sanbaihuan_lingli_craft(on)
+
     def save_wubei_auto_create_team(self, on):
         """五倍设置变更：保存自动创建队伍开关状态。"""
         return settings_module.save_wubei_auto_create_team(on)

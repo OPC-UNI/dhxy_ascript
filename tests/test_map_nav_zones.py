@@ -141,7 +141,7 @@ def _recal_env(monkeypatch, model_raises=True, probe_raises=False,
     monkeypatch.setattr(map_nav.game_map, "read_map_position",
                         lambda win, img=None: None)
     monkeypatch.setattr(map_nav, "_special_self_anchor",
-                        lambda win, emit: name_anchor)
+                        lambda win, emit, box=None: name_anchor)
     if model_raises:
         def _no_model(*a, **k):
             raise AssertionError("recalibrate 不应调用描边锚点模型")

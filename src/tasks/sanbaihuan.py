@@ -110,6 +110,7 @@ from ..minigames import sanbaihuan_jigsaw as jigsaw
 from ..minigames import tianxiawuzei as txwz
 from ..workflows import claim_flow
 from ..workflows import courtyard_craft
+from ..workflows import lingli_craft
 from ..workflows import give_flow
 from ..workflows import item_use
 from ..workflows.follow import (DEFAULT_KNOWN_GREEN_OPTIONS, follow_task,
@@ -1530,9 +1531,11 @@ def run_loop(win, cycle_interval=3.0):
             # 物品名（无下划线）点了不寻路，必须点「交给」后的目标名
             # （2026-11-28 实机，见 _give_link_picker）
             green_picker=_give_link_picker,
-            # 灵宝给与环（急人所急等）在点追踪链接前先去庭院聚灵台打造
-            # 所需物品（用户 2026-11-27 规则；pre_click 保证人物不会先被
-            # 自动寻路到给与 NPC，而是先打造再前往）
+            # 灵宝给与环（急人所急等）在点追踪链接前先查背包、缺物去打造
+            # （用户 2026-11-27 规则；2026-12-19 庭院优先、灵力兜底：
+            # 庭院可打造走庭院聚灵台，否则/失败且周易清单有则走老君丹房
+            # 灵力打造；pre_click 保证人物不会先被自动寻路到给与 NPC，
+            # 而是先打造再前往）
             pre_click_handler=_courtyard_craft_guard,
             # 未配置选项的对话框默认点第一个选项（用户 2026-11-28 规则）：
             # 300环对话表逐环实机补录，未收录的对话（如千古一题的常识/
@@ -2062,46 +2065,148 @@ def _courtyard_craft_guard(win, items, img_np):
         resume_round_timer()
 
 
-def _courtyard_craft_guard_impl(win, items, img_np):
-    """follow.pre_click_handler：可打造给与环先查背包，缺物再去庭院打造。
+def _is_multi_offer_text(text):
+    """给与文案是否多选一（「A(40雅誉)或B(3雅誉)」多个可选物品）。
 
-    非可打造给与环直接复位状态返回（零开销）；同一任务键处理成功后不再
-    重复（游戏侧也会提示「已经打造过需要的任务品了」）。背包里已有任务
-    物品则跳过打造（用户 2026-11-28）；类别型属性给与（「属性13的炼妖
-    石」）用 bag_has_category_item 检索类别下全部物品，任意一件属性达标
-    即算已有（用户 2026-11-30）。背包检查无法判定（物品未登记图标/
-    开包失败）时按需要打造继续。打造失败重试
-    COURTYARD_CRAFT_ATTEMPTS 次，连续 3 次失败升级 ERROR（用户规则）。
+    多选一环交给给与面板/双选一链路处理：pre_click 不按首个物品提前
+    打造（防越过面板选到贵物品——实机「千年魂石(40)或天书残卷(3)」
+    若按首个物品去灵力打造 千年魂石要 57,730 灵力而天书残卷只要
+    6,910）。天书同物品多卷（「天书残卷一或二」）不算多选一。
     """
-    key, item, target = _courtyard_craft_key(items)
-    if key is None:
+    offers = task_info.parse_give_offers(text)
+    families = set()
+    for o in offers:
+        n = getattr(o, "name", "") or ""
+        families.add("天书残卷" if "天书残卷" in n else n)
+    if len(families) > 1:
+        return True
+    return len(re.findall(r"\d+\s*点雅", text or "")) >= 2
+
+
+def _lingli_craft_key(items):
+    """追踪文本 → (任务键, 物品名, 给与目标, 周易条目) 或全空。
+
+    给与物品在周易灵力打造清单内（lingli_craft.find_item 映射面板
+    别名/属性/天书卷号/等级类别）才返回；目标未读出时不触发。
+    """
+    text = _task_text_from_items(items)
+    item = parse_required_item(text)
+    target = _stable_give_target(items, text)
+    if not item or not target:
+        return None, "", "", None
+    entry = lingli_craft.find_item(item) or lingli_craft.find_item(text)
+    if entry is None:
+        return None, "", "", None
+    key = ("lingli", norm_text(entry.name), norm_text(target))
+    return key, item, target, entry
+
+
+def _lingli_bag_precheck(win, item, text, entry):
+    """灵力打造前置背包预检（有则跳过打造）：返回 (found, info)。
+
+    能用登记图标/类别规则复查的走 courtyard_craft 既有检索（只识别
+    不打造）；未登记模板（金丹/灵心要诀/11级装备/天书卷号）返回
+    (None, 说明) 按需要打造继续（不白耗灵力靠后续打造面板核对）。
+    """
+    if "天书残卷" in (item or ""):
+        return None, "天书残卷按卷号选物，跳过背包预检"
+    if "超级变身卡" in (item or ""):
+        return courtyard_craft.bag_has_alias(win, "超级变身卡", prefix=TAG)
+    if "不可培养配饰" in (item or "") or "佩饰盒子" in (item or ""):
+        return courtyard_craft.bag_has_registered(
+            win, "三级佩饰盒子", prefix=TAG)
+    if "宝宝装备" in (item or "") or "孩子装备" in (item or ""):
+        lvl = parse_required_level_item(text)
+        if lvl is not None:
+            return courtyard_craft.bag_has_category_level(
+                win, lvl[2], lvl[0], lvl[1], prefix=TAG)
+    ent = item_catalog.find_by_name(entry.name if entry else item) \
+        or item_catalog.find_by_name(item)
+    if ent is not None and ent.icon:
+        return courtyard_craft.bag_has_registered(win, ent.name, prefix=TAG)
+    return None, f"「{item}」未登记背包图标模板，跳过背包检查"
+
+
+def _courtyard_craft_guard_impl(win, items, img_np):
+    """follow.pre_click_handler：可打造给与环先查背包，缺物再去打造。
+
+    用户 2026-12-19 规则「庭院优先，灵力兜底」：
+    - 庭院聚灵台可打造（物品目录 craftable / 灵宝前缀 / 属性炼妖石
+      类别）→ 先走庭院打造（courtyard_craft，耗灵气）；
+    - 庭院不可打造或庭院失败 → 若物品在周易灵力打造清单内（
+      lingli_craft.find_item）→ 去老君丹房找周易走灵力打造（耗灵力）；
+    - 两者都不是非可打造环，直接复位状态返回（零开销）。
+    两个开关 settings.load_sanbaihuan_courtyard_craft /
+    load_sanbaihuan_lingli_craft（默认均开）分别关闭对应路线：庭院关→
+    直接按灵力打造清单判定（重叠物品走灵力打造）；灵力关→只走庭院；
+    都关→跳过打造（提示一次）。
+    多选一给与（「A或B」两件可选）交给给与面板/双选一链路
+    （_choice_craft_fallback），这里不按首个物品提前打造。
+    同一任务键处理成功后不再重复；背包里已有任务物品则跳过打造
+    （用户 2026-11-28）。背包检查无法判定时按需要打造继续。打造失败
+    重试 COURTYARD_CRAFT_ATTEMPTS 次（灵力不足不重试），连续 3 次失败
+    升级 ERROR（用户规则）。
+    """
+    text = _task_text_from_items(items)
+    cy_key, cy_item, cy_target = _courtyard_craft_key(items)
+    ll_key, ll_item, ll_target, ll_entry = _lingli_craft_key(items)
+    if cy_key is None and ll_key is None:
         _CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
         return
+    if _is_multi_offer_text(text):
+        _CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+        return
+    # 300环打造开关（2026-12-19 用户规则，默认均开）：庭院打造/灵力打造
+    cy_on = settings.load_sanbaihuan_courtyard_craft()
+    ll_on = settings.load_sanbaihuan_lingli_craft()
+    if not cy_on and not ll_on:
+        disp_name = cy_item or ll_item
+        disp_target = cy_target or ll_target
+        note_key = ("off", norm_text(disp_name), norm_text(disp_target))
+        if _CRAFT_TASK_STATE.get("note_key") != note_key:
+            _CRAFT_TASK_STATE.update(key=None, done=False, fails=0,
+                                     note_key=note_key)
+            log(f"{TAG}庭院打造/灵力打造开关均已关闭，跳过打造"
+                f"「{disp_name}」（交给{disp_target}）", "INFO")
+        return
+    if not cy_on:
+        cy_key, cy_item, cy_target = None, "", ""
+    if not ll_on:
+        ll_key, ll_item, ll_target, ll_entry = None, "", "", None
+    if cy_key is None and ll_key is None:
+        # 开关关闭后剩余路线也不适用：不打造（等 follow 走原流程）
+        _CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+        return
+    if cy_key is not None:
+        key, item, target = cy_key, cy_item, cy_target
+    else:
+        key, item, target = ll_key, ll_item, ll_target
     if _CRAFT_TASK_STATE["key"] == key and _CRAFT_TASK_STATE["done"]:
         return
-    text = _task_text_from_items(items)
     spec = _craftable_attr_category(text)
     name = item  # 规范名兜底：预检异常时日志/打造仍用解析名
     try:
-        if spec is not None:
-            # 类别型属性给与（「属性13的炼妖石」/「9-12属性的炼妖石」）：
-            # 背包里任意一件属性达标的同类物品都算已有（含聚灵台打造的
-            # 「属性N的<石名>」任务道具，用户 2026-11-30）
-            cat, low, high = spec
-            name = item
-            found, binfo = courtyard_craft.bag_has_category_item(
-                win, cat, low, high, prefix=TAG)
+        if cy_key is not None:
+            if spec is not None:
+                # 类别型属性给与（「属性13的炼妖石」/「9-12属性的炼妖
+                # 石」）：背包里任意一件属性达标的同类物品都算已有（含
+                # 聚灵台打造的「属性N的<石名>」任务道具，用户 2026-11-30）
+                cat, low, high = spec
+                found, binfo = courtyard_craft.bag_has_category_item(
+                    win, cat, low, high, prefix=TAG)
+            else:
+                name = _courtyard_craft_item_name(item, text)
+                attr = _courtyard_craft_attr(item, text)
+                found, binfo = courtyard_craft.bag_has_item(
+                    win, name, prefix=TAG, attr_value=attr)
         else:
-            name = _courtyard_craft_item_name(item, text)
-            attr = _courtyard_craft_attr(item, text)
-            found, binfo = courtyard_craft.bag_has_item(
-                win, name, prefix=TAG, attr_value=attr)
+            name = ll_entry.name if ll_entry is not None else item
+            found, binfo = _lingli_bag_precheck(win, item, text, ll_entry)
     except Exception as e:  # noqa: BLE001 —— 背检异常按无法判定处理，不中断跟踪
         found, binfo = None, f"背包预检异常: {e}"
     if found:
         _CRAFT_TASK_STATE.update(key=key, done=True, fails=0)
-        log(f"{TAG}任务物品「{name}」（交给{target}）{binfo}，跳过庭院打造",
-            "SYS")
+        log(f"{TAG}任务物品「{name}」（交给{target}）{binfo}，跳过打造", "SYS")
         return
     if found is None:
         log(f"{TAG}背包预检未完成：{binfo}，按需要打造继续", "WARN")
@@ -2109,26 +2214,52 @@ def _courtyard_craft_guard_impl(win, items, img_np):
         # 未命中也要留痕：预检报「只扫当前储物格」「面板不在前台」等
         # 过程信息是排查漏检（伍格未扫/提示框遮挡）的关键证据
         log(f"{TAG}背包预检：{binfo}", "INFO")
-    log(f"{TAG}任务需要可打造物品「{name}」（交给{target}），"
-        f"先到庭院聚灵台打造", "SYS")
-    ok, info = False, ""
-    for attempt in range(1, COURTYARD_CRAFT_ATTEMPTS + 1):
-        ok, info = courtyard_craft.craft_item(win, name, prefix=TAG)
+    routes = []
+    if cy_key is not None:
+        routes.append(("courtyard", name))
+        if ll_entry is not None:
+            routes.append(("lingli", ll_entry.name))
+    else:
+        routes.append(("lingli", ll_entry.name))
+    ok, info, last_label = False, "", ""
+    for route, craft_name in routes:
+        label = "庭院打造" if route == "courtyard" else "灵力打造"
+        last_label = label
+        if route == "courtyard":
+            log(f"{TAG}任务需要可打造物品「{name}」（交给{target}），"
+                f"先到庭院聚灵台打造", "SYS")
+            for attempt in range(1, COURTYARD_CRAFT_ATTEMPTS + 1):
+                ok, info = courtyard_craft.craft_item(win, craft_name,
+                                                      prefix=TAG)
+                if ok:
+                    break
+                if attempt < COURTYARD_CRAFT_ATTEMPTS:
+                    log(f"{TAG}庭院打造第 {attempt} 次失败：{info}，"
+                        f"{COURTYARD_CRAFT_RETRY_GAP:.0f}s 后重试", "WARN")
+                    time.sleep(COURTYARD_CRAFT_RETRY_GAP)
+        else:
+            tip = "庭院打造失败，改走" if cy_key is not None else ""
+            log(f"{TAG}任务需要可打造物品「{name}」（交给{target}），"
+                f"{tip}老君丹房灵力打造「{craft_name}」", "SYS")
+            for attempt in range(1, COURTYARD_CRAFT_ATTEMPTS + 1):
+                ok, info = lingli_craft.craft_item(win, craft_name, prefix=TAG)
+                if ok or "灵力不足" in (info or "") \
+                        or "不是当前任务所需物品" in (info or ""):
+                    break  # 灵力不足/非任务所需物品不重试（重试结论相同）
+                if attempt < COURTYARD_CRAFT_ATTEMPTS:
+                    log(f"{TAG}灵力打造第 {attempt} 次失败：{info}，"
+                        f"{COURTYARD_CRAFT_RETRY_GAP:.0f}s 后重试", "WARN")
+                    time.sleep(COURTYARD_CRAFT_RETRY_GAP)
         if ok:
-            break
-        if attempt < COURTYARD_CRAFT_ATTEMPTS:
-            log(f"{TAG}庭院打造第 {attempt} 次失败：{info}，"
-                f"{COURTYARD_CRAFT_RETRY_GAP:.0f}s 后重试", "WARN")
-            time.sleep(COURTYARD_CRAFT_RETRY_GAP)
-    if ok:
-        _CRAFT_TASK_STATE.update(key=key, done=True, fails=0)
-        log(f"{TAG}庭院打造完成：{info}", "SYS")
-        return
+            _CRAFT_TASK_STATE.update(key=key, done=True, fails=0)
+            log(f"{TAG}{label}完成：{info}", "SYS")
+            return
+        log(f"{TAG}{label}失败：{info}", "WARN")
     _CRAFT_TASK_STATE.update(key=key, done=False)
     _CRAFT_TASK_STATE["fails"] += 1
     level = "ERROR" if _CRAFT_TASK_STATE["fails"] >= 3 else "WARN"
-    log(f"{TAG}庭院打造失败（连续 {_CRAFT_TASK_STATE['fails']} 次）：{info}",
-        level)
+    log(f"{TAG}{last_label}失败（连续 {_CRAFT_TASK_STATE['fails']} 次）："
+        f"{info}", level)
 
 
 # ---- 类别型给与：属性炼妖石（用户 2026-11-27）----
@@ -3441,65 +3572,98 @@ def _choice_catalog_possible(offers):
 
 
 def _choice_craft_key(offers, target):
-    """缺物时可庭院打造的候选 → (状态键, 打造名)；无 → (None, "")。
+    """缺物时可打造的候选 → (状态键, 打造名, 路线)；无 → (None, "", "")。
 
-    等级类别装备（「11~14级装备」）与目录 craftable 物品在庭院聚灵台可
-    打造。键用稳定的结构化要素（等级区间/物品 key + 给与目标），不受
-    任务文案 OCR 抖动影响（防同环重复打造）。
+    用户 2026-12-19「庭院优先，灵力兜底」：先扫庭院可打造（等级类别
+    装备/目录 craftable 物品/属性炼妖石类别），都没有再扫周易灵力打造
+    清单（天书残卷/千年魂石/金丹等）。路线 "courtyard"（庭院打造）/
+    "lingli"（灵力打造）。两个打造开关（默认均开）关闭时跳过对应路线。
+    键用稳定结构化要素（等级区间/物品 key/周易条目名 + 给与目标），
+    不受任务文案 OCR 抖动影响（防同环重复）。
     """
-    for offer in offers or ():
-        level = parse_required_level_item(offer.name)
-        if level is not None and level[2].endswith("装备") \
-                and level[0] <= GIVE_LEVEL_MAX \
-                and level[1] <= GIVE_LEVEL_MAX:
-            return (("level", level[0], level[1], norm_text(target)),
-                    offer.name)
-        ent = item_catalog.find_craftable(offer.name)
-        if ent is not None:
-            return ("item", ent.key, norm_text(target)), offer.name
-        # 类别型属性候选（「属性13的炼妖石」）：类别下条目可打造，缺物时
-        # 同样去庭院打造（用户 2026-11-30）
-        spec = _craftable_attr_category(offer.name)
-        if spec is not None:
-            cat, low, high = spec
-            return (("attr", cat, low, high, norm_text(target)),
-                    offer.name)
-    return None, ""
+    offers = list(offers or ())
+    if settings.load_sanbaihuan_courtyard_craft():
+        for offer in offers:
+            level = parse_required_level_item(offer.name)
+            if level is not None and level[2].endswith("装备") \
+                    and level[0] <= GIVE_LEVEL_MAX \
+                    and level[1] <= GIVE_LEVEL_MAX:
+                return (("level", level[0], level[1], norm_text(target)),
+                        offer.name, "courtyard")
+            ent = item_catalog.find_craftable(offer.name)
+            if ent is not None:
+                return (("item", ent.key, norm_text(target)), offer.name,
+                        "courtyard")
+            # 类别型属性候选（「属性13的炼妖石」）：类别下条目可打造，
+            # 缺物时同样去庭院打造（用户 2026-11-30）
+            spec = _craftable_attr_category(offer.name)
+            if spec is not None:
+                cat, low, high = spec
+                return (("attr", cat, low, high, norm_text(target)),
+                        offer.name, "courtyard")
+    if settings.load_sanbaihuan_lingli_craft():
+        for offer in offers:
+            entry = lingli_craft.find_item(offer.name)
+            if entry is not None:
+                return (("lingli", entry.name, norm_text(target)),
+                        entry.name, "lingli")
+    return None, "", ""
 
 
 def _choice_craft_fallback(win, offers, target):
-    """双选一面板无可交物品 → 关面板 → 庭院打造（用户 2026-11-28）。
+    """双选一面板无可交物品 → 关面板 → 打造（庭院优先，灵力兜底）。
 
     不可打造的候选不触发（返回 False）。返回是否发起了打造流程。
+    庭院打造失败且物品在周易灵力清单内时改走老君丹房灵力打造。
     """
-    craft_key, craft_name = _choice_craft_key(offers, target)
+    ordered = task_info.order_give_offers(
+        offers, high_first=settings.load_give_honor_high_first()) \
+        if offers else []
+    craft_key, craft_name, route = _choice_craft_key(ordered, target)
     if craft_key is None:
         return False
     st = _CHOICE_CRAFT_STATE
     if st["key"] != craft_key:
         st.update(key=craft_key, done=False, fails=0, last_try=0.0)
+    label = "灵力打造" if route == "lingli" else "庭院打造"
     if st["done"]:
-        log(f"{TAG}本环已庭院打造过仍无可交物品"
+        log(f"{TAG}本环已{label}过仍无可交物品"
             f"（{craft_name}），等待任务变化", "INFO")
         return True
     now = time.time()
     if st["fails"] and now - st["last_try"] < CHOICE_CRAFT_RETRY_INTERVAL:
         return True
     st["last_try"] = now
-    log(f"{TAG}给与面板没有可交物品，先关面板再去庭院打造「{craft_name}」",
+    log(f"{TAG}给与面板没有可交物品，先关面板再去{label}「{craft_name}」",
         "SYS")
     if not give_flow.close_choice_panel(win, prefix=TAG):
         st["fails"] += 1
-        log(f"{TAG}关闭给与面板失败，暂不去庭院打造", "WARN")
+        log(f"{TAG}关闭给与面板失败，暂不去{label}", "WARN")
         return True
-    ok, info = courtyard_craft.craft_item(win, craft_name, prefix=TAG)
+    done_label = label
+    if route == "lingli":
+        ok, info = lingli_craft.craft_item(win, craft_name, prefix=TAG)
+    else:
+        ok, info = courtyard_craft.craft_item(win, craft_name, prefix=TAG)
+        if not ok:
+            entry = lingli_craft.find_item(craft_name)
+            if entry is not None:
+                log(f"{TAG}庭院打造失败（{info}），改走老君丹房灵力打造"
+                    f"「{entry.name}」", "SYS")
+                done_label = "灵力打造"
+                ok2, info2 = lingli_craft.craft_item(
+                    win, entry.name, prefix=TAG)
+                if ok2:
+                    ok, info = ok2, info2
+                else:
+                    info = f"{info}；灵力打造：{info2}"
     if ok:
         st.update(done=True, fails=0)
-        log(f"{TAG}庭院打造完成：{info}", "SYS")
+        log(f"{TAG}{done_label}完成：{info}", "SYS")
         return True
     st["fails"] += 1
     level = "ERROR" if st["fails"] >= CHOICE_GIVE_ALERT else "WARN"
-    log(f"{TAG}庭院打造失败（连续 {st['fails']} 次）：{info}", level)
+    log(f"{TAG}{done_label}失败（连续 {st['fails']} 次）：{info}", level)
     return True
 
 

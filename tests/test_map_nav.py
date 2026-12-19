@@ -204,30 +204,12 @@ XUNLU_TOP_OCR_LAYER2 = [
 ]
 
 
-def _patch_nav_happy(monkeypatch):
-    """把导航后半程全部打桩为成功（标定/点击/到达）。"""
-    monkeypatch.setattr(map_nav.game_map, "resolve_world_map_name",
-                        lambda n: n)
-    monkeypatch.setattr(map_nav, "_read_pos", lambda win: ("长安", 1, 2))
-    monkeypatch.setattr(map_nav, "locate_search_bar",
-                        lambda win: {"x": 100, "y": 200})
-    monkeypatch.setattr(map_nav, "affine_for",
-                        lambda win, key: {"sx": 3.0, "sy": -3.0,
-                                          "ax": 10.0, "ay": 600.0})
-    monkeypatch.setattr(map_nav, "_aim_and_click",
-                        lambda *a, **k: (True, (500, 400), ""))
-    monkeypatch.setattr(map_nav, "_wait_movement", lambda *a, **k: True)
-    monkeypatch.setattr(map_nav, "_wait_arrival",
-                        lambda *a, **k: (True, "到达 洛阳城 (10,20)"))
-    monkeypatch.setattr(map_nav.game_map, "close_maps",
-                        lambda *a, **k: None)
-    monkeypatch.setattr(map_nav, "_close_xunlu_panel_if_open",
-                        lambda *a: False)
-
-
-def test_find_destination_link_rejects_other_layer_band(monkeypatch):
-    """回归 2026-11-20 23:39：目的地行还没滚进可视区时，最靠下的黄带
-    是别的层的链接（真机 灵兽村→大雁塔四层 点成「大雁塔三层」开错图）。"""
+def test_xunlu_destination_link_guards(monkeypatch):
+    """大雁塔寻路面板目的地链接两道门：①目的地行还没滚进可视区时，
+    最靠下的黄带是别的层的链接（真机 灵兽村→大雁塔四层 点成「大雁塔
+    三层」开错图）→ 文本校验后拒绝；②链接点错层（开出三层地图）必须
+    失败并关图，不能带着错图点坐标。"""
+    # ① 文本校验拒绝别的层的黄带链接
     img = np.zeros((140, 420, 3), dtype=np.uint8)
     img[30:44, 33:106] = (255, 255, 0)   # 「大雁塔二层」
     img[60:74, 33:106] = (255, 255, 0)   # 「大雁塔三层」（更靠下）
@@ -244,9 +226,7 @@ def test_find_destination_link_rejects_other_layer_band(monkeypatch):
                                          region=(0, 0, 420, 140)) is None
     assert checked  # 确实做了文本校验，而不是直接点最靠下黄带
 
-
-def test_open_xunlu_destination_fails_on_wrong_map_title(monkeypatch):
-    """链接点错层（开出三层地图）必须失败并关图，不能带着错图点坐标。"""
+    # ② 开出错层地图 → 失败并关图
     dao, search, frm = (650, 350, 675, 370), (805, 350, 851, 373), \
                        (514, 351, 533, 368)
     clicks = []
@@ -343,59 +323,7 @@ def test_wait_arrival_restart_hint_when_stalled(monkeypatch):
     assert not ok and info == map_nav.ARRIVE_RESTART_TEXT
 
 
-def _patch_start_env(monkeypatch, aim=None):
-    """打桩 start_navigation 前半段（开图/搜索条/标定/点击）。"""
-    monkeypatch.setattr(map_nav.game_map, "resolve_world_map_name",
-                        lambda n: n)
-    monkeypatch.setattr(map_nav, "_read_pos", lambda win: ("长安", 1, 2))
-    monkeypatch.setattr(map_nav, "_prewalk_if_configured",
-                        lambda *a, **k: 0.0)
-    monkeypatch.setattr(map_nav, "_open_target_map",
-                        lambda *a, **k: (True, "地图已打开"))
-    monkeypatch.setattr(map_nav, "locate_search_bar",
-                        lambda win: {"x": 100, "y": 200})
-    monkeypatch.setattr(map_nav, "affine_for",
-                        lambda win, key: {"sx": 3.0, "sy": -3.0,
-                                          "ax": 10.0, "ay": 600.0})
-    monkeypatch.setattr(map_nav, "_aim_and_click",
-                        aim or (lambda *a, **k: (True, (500, 400), "")))
-    monkeypatch.setattr(map_nav.game_map, "close_maps",
-                        lambda *a, **k: None)
-    monkeypatch.setattr(map_nav, "_close_xunlu_panel_if_open",
-                        lambda *a: None)
-
-
 # ---------------- 特殊地图（莲花洞等，世界地图无标签） ----------------
-
-
-def _fake_img(color, size=(40, 40)):
-    from PIL import Image
-    arr = np.zeros((size[1], size[0], 3), dtype=np.uint8)
-    arr[:, :, :] = color
-    return Image.fromarray(arr, "RGB")
-
-
-def _fake_filter_boxes(states):
-    """按调用序返回筛选行五框（第 3 个 =「普通」状态由 states 给出）。"""
-    calls = {"n": 0}
-
-    def fake(_img):
-        i = min(calls["n"], len(states) - 1)
-        calls["n"] += 1
-        checked = states[i]
-        return [(False, 275, 657), (False, 343, 657),
-                (checked, 411, 657), (False, 479, 657), (False, 547, 657)]
-
-    return fake
-
-
-def _npc_test_image(anchor=(100, 100, 150, 120)):
-    """构造带绿字 NPC 行的帧（锚点下方绿色像素行）。"""
-    from PIL import Image
-    arr = np.zeros((300, 500, 3), dtype=np.uint8)
-    arr[:, :, :] = (60, 60, 60)
-    arr[124:134, 110:150] = (0, 255, 0)   # 金角大王绿字行（合成）
-    return Image.fromarray(arr, "RGB")
 
 
 def test_navigate_special_enters_via_parent_entry(monkeypatch):
@@ -425,34 +353,92 @@ def test_navigate_special_enters_via_parent_entry(monkeypatch):
     assert any("经平顶山入口" in m for m in emits)
 
 
-def _patch_npc_entry_env(monkeypatch, clicks, emits, start_results):
-    """打桩 NPC 入口兜底的各环节（开图/筛选/定位/点击/起步判定）。"""
-    monkeypatch.setattr(map_nav, "_read_pos",
-                        lambda win: ("平顶山", 94, 35))
-    monkeypatch.setattr(map_nav, "_open_target_map",
-                        lambda *a, **k: (True, "地图已打开"))
-    monkeypatch.setattr(map_nav, "locate_search_bar",
-                        lambda win: {"x": 406, "y": 217})
-    monkeypatch.setattr(map_nav, "_ensure_minimap_putong_filter",
-                        lambda *a, **k: (True, "已勾选"))
-    monkeypatch.setattr(map_nav, "_find_special_entry_npc",
-                        lambda *a, **k: (514, 547))
-    monkeypatch.setattr(map_nav, "human_click",
-                        lambda win, x, y: clicks.append((x, y)))
-    it = iter(start_results)
-    monkeypatch.setattr(map_nav, "_wait_special_start",
-                        lambda *a, **k: next(it, start_results[-1]))
+def test_special_dialog_entry_orders_plaque_and_switches(monkeypatch):
+    """门派使者入口（老君丹房）：多块牌匾先点 y 第二大的；头像不匹配
+    点关闭选项换 y 最大的；头像匹配太上老君选「天宫」→ 传送进图；
+    找不到牌匾明确失败。_navigate_special_map 到达父地图入口后走该入口。"""
+    map_nav._CANCEL.clear()
+    monkeypatch.setattr(map_nav.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(
+        map_nav.game_map, "match_frame_all",
+        lambda bgr, icon, threshold=0.8, **kw: [
+            (0.99, 100, 300), (0.99, 200, 500), (0.99, 300, 400)])
+    # 牌匾候选顺序：y 从大到小 [500,400,300] → 先点第二大的 400
+    assert map_nav._special_dialog_template_order(
+        object(), "laojun_menpai.png", 0.8) == [
+            (300, 400), (200, 500), (100, 300)]
+
+    entry = map_nav.special_map_entry("老君丹房")
+    assert entry["dialog_entry"]["portrait"] == "laojun_avatar.png"
+    state = {"dialog": False, "plaque_clicks": [], "options": [],
+             "avatar": 0.55}
+
+    class _W:
+        def capture(self, force_activate=False):
+            return object()
+
+    def fake_click(win, x, y, **kw):
+        state["plaque_clicks"].append((x, y))
+        state["dialog"] = True
+        state["avatar"] = 0.55 if len(state["plaque_clicks"]) == 1 else 1.0
+
+    from src.device import dialog_common
+
+    def fake_option(win, text, timeout=10.0, abort_text=None, prefix=""):
+        state["options"].append(text)
+        state["dialog"] = False
+        return True, "ok"
+
+    monkeypatch.setattr(map_nav, "human_click", fake_click)
+    monkeypatch.setattr(map_nav, "_special_dialog_open",
+                        lambda img: state["dialog"])
+    monkeypatch.setattr(map_nav.game_map, "best_match_np",
+                        lambda bgr, icon: (state["avatar"], (0, 0)))
+    monkeypatch.setattr(dialog_common, "click_dialog_green_option",
+                        fake_option)
     monkeypatch.setattr(map_nav, "_wait_special_enter",
-                        lambda *a, **k: True)
-    monkeypatch.setattr(map_nav.game_map, "close_maps",
-                        lambda *a, **k: None)
+                        lambda win, target, timeout, emit: True)
+    monkeypatch.setattr(map_nav.time, "sleep", lambda s: None)
+    ok, info = map_nav._enter_special_by_dialog(
+        _W(), "老君丹房", entry, lambda m: None)
+    assert ok and "老君丹房" in info
+    assert state["plaque_clicks"] == [(300, 400), (200, 500)]
+    assert state["options"] == ["我还是去找别的使者吧", "天宫"]
+
+    # 找不到牌匾 → 明确失败
+    state.update(dialog=False, plaque_clicks=[], options=[])
+    monkeypatch.setattr(map_nav.game_map, "match_frame_all",
+                        lambda *a, **k: [])
+    ok, info = map_nav._enter_special_by_dialog(
+        _W(), "老君丹房", entry, lambda m: None)
+    assert not ok and "门派" in info
+
+    # _navigate_special_map：到父地图入口（长安城 385,9）后走门派对话入口
+    pos_seq = [("宝象国", 100, 100), ("长安", 385, 9)]
+    calls = []
+    monkeypatch.setattr(map_nav, "_read_pos",
+                        lambda win: pos_seq.pop(0) if pos_seq else
+                        ("长安", 385, 9))
+    monkeypatch.setattr(
+        map_nav, "_navigate_impl",
+        lambda win, target, x, y, emit, **kw: (
+            calls.append((target, x, y, kw.get("enter_name"))),
+            (True, "到达 长安 (385,9)"))[1])
+    monkeypatch.setattr(map_nav, "_enter_special_by_dialog",
+                        lambda *a, **k: (True, "已通过门派使者入口进入老君丹房"))
+    monkeypatch.setattr(map_nav, "_walk_special_zones",
+                        lambda *a, **k: (True, "已到达老君丹房 (50,30)"))
+    ok, info = map_nav._navigate_special_map(
+        object(), "老君丹房", 50, 30, entry, lambda m: None)
+    assert ok and calls == [("长安城", 385, 9, "老君丹房")]
 
 
 # ---------------- 洞内按坐标步行（无小地图/不用角色名） ----------------
 
 
-def test_walk_special_coordinate_converges_with_right_click(monkeypatch):
-    """右键小步 + 每步用到达坐标重解 B：无角色名锚点也能收敛到 ±3 格。"""
+def test_walk_special_coordinate_converges_and_probe_failure(monkeypatch):
+    """右键小步 + 每步用到达坐标重解 B：无角色名锚点也能收敛到 ±3 格；
+    探针全部无位移 → 明确失败（不空转/不无限连点）。"""
     map_nav._CANCEL.clear()
     true_b = (12.0, 40.0)   # world = M * screen + B
     state = {"pos": ("莲花洞", 30, 30), "clicks": []}
@@ -481,7 +467,7 @@ def test_walk_special_coordinate_converges_with_right_click(monkeypatch):
     monkeypatch.setattr(map_nav, "_special_probe",
                         lambda win, target, emit, deadline: true_b)
     monkeypatch.setattr(map_nav, "_special_self_anchor",
-                        lambda win, emit: None)
+                        lambda win, emit, box=None: None)
     monkeypatch.setattr(map_nav, "_special_frame_shift",
                         lambda img0, img1: None)
     monkeypatch.setattr(map_nav, "is_in_battle_frame", lambda img: False)
@@ -495,26 +481,63 @@ def test_walk_special_coordinate_converges_with_right_click(monkeypatch):
     assert state["clicks"]
     assert any("洞内步行到达" in m for m in emits)
 
-
-def test_walk_special_coordinate_probe_all_blocked(monkeypatch):
-    """探针无位移 → 明确失败（不空转/不无限连点）。"""
+    # 探针无位移 → 明确失败（不空转/不无限连点）
     map_nav._CANCEL.clear()
-
-    class _W:
-        def capture(self, force_activate=False):
-            return object()
-
-    monkeypatch.setattr(map_nav, "_special_read_pos",
-                        lambda win: ("莲花洞", 30, 30))
+    map_nav._LAST_SPECIAL_VIEW.clear()
+    state["pos"] = ("莲花洞", 30, 30)
     monkeypatch.setattr(map_nav, "_special_probe",
                         lambda win, target, emit, deadline: None)
-    monkeypatch.setattr(map_nav, "_special_self_anchor",
-                        lambda win, emit: None)
-    monkeypatch.setattr(map_nav, "is_in_battle_frame", lambda img: False)
-    monkeypatch.setattr(map_nav.time, "sleep", lambda s: None)
     ok, info = map_nav._walk_special_coordinate(
         _W(), "莲花洞", 75, 21, lambda m: None, use_route=False)
     assert not ok and "探针" in info
+
+
+def test_special_live_anchor_sparse_prefers_name_ocr(monkeypatch):
+    """锚点模型样品稀疏处不可信（老君丹房环带中部偏差 130px+）→ 名字标签
+    OCR 优先（先模型预测附近小框）；密集处直接用模型免 OCR；OCR 读不到
+    （人多/遮挡）退模型。"""
+    route = {"trace": [[0, 0], [10, 0]],
+             "self_anchor": {"window": [1378, 831],
+                             "samples": [[0, 0, 700, 500],
+                                         [10, 0, 700, 500]]}}
+    monkeypatch.setattr(map_nav, "special_map_route", lambda name: route)
+
+    class _W:
+        rect = types.SimpleNamespace(width=1378, height=831)
+
+    calls = []
+    monkeypatch.setattr(
+        map_nav, "_special_self_anchor",
+        lambda win, emit, box=None: calls.append(box) or (720.0, 480.0))
+    # 近样品 (1,1)：模型足够准，直接用模型，不触发 OCR
+    a, src = map_nav._special_live_anchor(_W(), "M", ("M", 1, 1),
+                                          lambda m: None)
+    assert src == "model" and not calls
+    assert abs(a[0] - 700.0) < 1e-6 and abs(a[1] - 500.0) < 1e-6
+    # 稀疏 (10,10)：距最近样品 10 格 > 信任半径 → 小框 OCR 真值优先
+    a, src = map_nav._special_live_anchor(_W(), "M", ("M", 10, 10),
+                                          lambda m: None)
+    assert src == "name" and a == (720.0, 480.0) and calls[0] is not None
+    # OCR 读不到 → 退模型（覆盖半径内）
+    monkeypatch.setattr(map_nav, "_special_self_anchor",
+                        lambda win, emit, box=None: None)
+    a, src = map_nav._special_live_anchor(_W(), "M", ("M", 10, 10),
+                                          lambda m: None)
+    assert src == "model" and a is not None
+
+    # 行走中段同帧名字标签复标定：B = W - M*A（长距离行走防相位相关漂移）
+    class _WT:
+        title = "… - 「可乐可口」（ID：1）"
+
+    img = types.SimpleNamespace(size=(1378, 831))
+    monkeypatch.setattr(map_nav, "_name_label_anchor",
+                        lambda im, name, box=None: (0.99, 685, 464))
+    b0 = (33 - map_nav.SPECIAL_WALK_SX * 680,
+          32 - map_nav.SPECIAL_WALK_SY * 465)
+    b1 = map_nav._special_reanchor_on_frame(img, _WT(), ("M", 33, 32), b0)
+    assert b1 is not None
+    assert abs(b1[0] - (33 - map_nav.SPECIAL_WALK_SX * 685)) < 1e-6
+    assert abs(b1[1] - (32 - map_nav.SPECIAL_WALK_SY * 464)) < 1e-6
 
 
 # ---------------- 特殊地图探图路网 ----------------
