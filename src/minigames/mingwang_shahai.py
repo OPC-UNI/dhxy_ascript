@@ -4,13 +4,13 @@
 """
 import time
 
-from ...core.app_utils import log, human_click
-from ...device import map as game_map
-from ...device.map import bgr_frame as _bgr_frame
-from ...minigames import shahai as _shahai_minigame
-from ...minigames.shahai import (SHAHAI_GAME_ARM_TIMEOUT,
-                                 SHAHAI_GAME_CHECK_INTERVAL,
-                                 _shahai_game_present)
+from ..core.app_utils import log, human_click
+from ..device import map as game_map
+from ..device.map import bgr_frame as _bgr_frame
+from . import shahai as _shahai_minigame
+from .shahai import (SHAHAI_GAME_ARM_TIMEOUT,
+                     SHAHAI_GAME_CHECK_INTERVAL,
+                     _shahai_game_present)
 
 # ---- 沙海迷踪（高级任务）执行入口 ----
 # 入口对话选项「少侠准备好清理地图了吗？」→「我已经准备好了」（在
@@ -107,33 +107,12 @@ def _maybe_click_shahai_start(win):
     return clicked
 
 
-# ---- 沙海迷踪小游戏：黑点检测 / 阶段识别 / 点击净化 ----
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def play_shahai_miyong(win, first_img=None, prefix="名望"):
-    """沙海迷踪闭环（实现在 minigames/shahai.py，任务侧保留薄包装）。"""
-    return _shahai_minigame.play_shahai_miyong(
-        win, first_img=first_img, prefix=prefix)
-
-
 def _maybe_play_shahai(win):
     """armed 窗口内检测沙海迷踪小游戏弹窗并阻塞执行闭环，返回是否已处理。
 
     点击「开始」后 arm（_maybe_click_shahai_start）；检测限频
     SHAHAI_GAME_CHECK_INTERVAL，未 armed/限频未到/未命中零操作。
-    命中后捕获的帧直接传给 play_shahai_miyong 复用（不重复截窗）。
+    命中后捕获的帧直接传给 shahai.play_shahai_miyong 复用（不重复截窗）。
     """
     global _shahai_game_armed_at, _shahai_game_last_check
     if _shahai_game_armed_at <= 0:
@@ -152,7 +131,7 @@ def _maybe_play_shahai(win):
     if not _shahai_game_present(img):
         return False
     _shahai_game_armed_at = 0.0
-    ok, info = play_shahai_miyong(win, first_img=img)
+    ok, info = _shahai_minigame.play_shahai_miyong(win, first_img=img)
     log(f"[名望] {info}", "SYS" if ok else "WARN")
     return True
 

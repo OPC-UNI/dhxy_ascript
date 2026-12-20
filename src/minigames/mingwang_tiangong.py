@@ -1,15 +1,15 @@
 """名望·天宫奇遇（老君丹房门口 → 天宫(13,99) → 偷丹葫芦 → 魔取仙丹）。"""
 import time
 
-from ...core.app_utils import log, human_click
-from ...device import task_tracker
-from ...device import items as item_catalog
-from ...device.battle import is_in_battle
-from ...device.map import bgr_frame as _bgr_frame
-from ...minigames import moqushendan as _moqu_minigame
-from .common import (_bag_box_on_frame, _close_bag_quiet,
-                     _seal_dialog_blocking, _seal_link_point, _seal_pos,
-                     _seal_sig, _use_task_item)
+from ..core.app_utils import log, human_click
+from ..device import task_tracker
+from ..device import items as item_catalog
+from ..device.battle import is_in_battle
+from ..device.map import bgr_frame as _bgr_frame
+from . import moqushendan as _moqu_minigame
+from .mingwang_common import (_bag_box_on_frame, _close_bag_quiet,
+                              _seal_dialog_blocking, _seal_link_point,
+                              _seal_pos, _seal_sig, _use_task_item)
 
 # ---- 天宫奇遇（仙族·天宫）：追踪「前往老君丹房门口」→ 天宫(13,99) →
 #      任务储物格用偷丹葫芦 → 「魔取仙丹」顺序解封小游戏 ----
@@ -140,12 +140,6 @@ def _click_tgqy_link(win, items, img_np):
     return True
 
 
-def _use_toudanhulu(win):
-    """天宫奇遇：任务储物格右键使用偷丹葫芦（见 _use_task_item）。"""
-    return _use_task_item(win, TGQY_ITEM_ICON, TGQY_ITEM_LABEL,
-                          TGQY_ITEM_THRESHOLD, TGQY_ITEM_FIND_TIMEOUT)
-
-
 def _arm_tgqy_game_check():
     """用道具成功 → 开启「魔取仙丹」窗口检测（armed 门控）。"""
     global _tgqy_game_armed_at, _tgqy_game_last_check, _tgqy_game_retry_at
@@ -225,7 +219,9 @@ def _tgqy_wait_arrival(win, items, img_np, now):
         blocking, no_option = _seal_dialog_blocking(win, items, img_np)
         if blocking:
             return no_option  # 对话框在场时不操作背包
-        ok, info = _use_toudanhulu(win)
+        ok, info = _use_task_item(win, TGQY_ITEM_ICON, TGQY_ITEM_LABEL,
+                                  TGQY_ITEM_THRESHOLD,
+                                  TGQY_ITEM_FIND_TIMEOUT)
         if not ok:
             _tgqy_stable = 0
             log(f"[名望] 天宫奇遇：{info}，稍后重试", "WARN")
@@ -282,7 +278,9 @@ def _tgqy_check_outcome(win, items, img_np, now):
         if blocking:
             return no_option
         _tgqy_use_retries += 1
-        ok, info = _use_toudanhulu(win)
+        ok, info = _use_task_item(win, TGQY_ITEM_ICON, TGQY_ITEM_LABEL,
+                                  TGQY_ITEM_THRESHOLD,
+                                  TGQY_ITEM_FIND_TIMEOUT)
         log(f"[名望] 天宫奇遇：未出现魔取仙丹窗口，重试使用偷丹葫芦"
             f"（{info}，{_tgqy_use_retries}/{TGQY_USE_RETRY_MAX}）", "WARN")
         if ok:

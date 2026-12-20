@@ -223,7 +223,7 @@ dhxy2/
 │  ├─ device/               # 感知与执行：battle / map / task_tracker / dialog_common / team / tab_group
 │  ├─ workflows/            # 跨任务业务流：follow（共享任务跟踪引擎）等
 │  ├─ minigames/            # 小游戏闭环
-│  ├─ tasks/                # 任务编排（五环 / 客栈 / 修罗 / 五倍 / 玄枢 / 名望（子包）……）
+│  ├─ tasks/                # 任务编排（五环 / 客栈 / 修罗 / 五倍 / 玄枢 / 名望……）
 │  └─ app/                  # 控制面板 / 窗口名录切换器 / 进程管理 / 更新 / 热键 / 消息服务
 ├─ res/                     # 界面 HTML 与图片模板
 ├─ docs/                    # 架构、性能、约定与设计文档

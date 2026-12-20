@@ -203,9 +203,9 @@ def test_checker_sees_known_edges():
 def _task_group(module):
     """任务模块所属任务组：src.tasks.<组>.* 视为同一任务（拆包后子模块）。
 
-    任务隔离的本意是**不同任务**之间禁止互引；同一任务拆成子包
-    （如 src.tasks.mingwang 的 task/claim/shadu 子模块）后，包内共享
-    常量、状态机与编排入口是允许的（2026-12-13 名望拆包）。
+    任务隔离的本意是**不同任务**之间禁止互引；若任务拆成子包
+    （src.tasks.<任务>.*），包内共享常量与子模块是允许的（规则保留
+    兜底；2026-12-20 名望已回归单文件，具体子任务在 minigames/mingwang_*）。
     """
     parts = module.split(".")
     if len(parts) >= 3 and parts[1] == "tasks":

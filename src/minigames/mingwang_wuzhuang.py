@@ -2,12 +2,12 @@
 import re
 import time
 
-from ...core.app_utils import log, human_click
-from ...device import items as item_catalog
-from .common import (_bag_box_on_frame, _close_bag_quiet,
-                     _seal_dialog_blocking, _seal_link_color,
-                     _seal_link_point, _seal_pos, _seal_sig,
-                     _use_task_item, reset_dialog_advance_state)
+from ..core.app_utils import log, human_click
+from ..device import items as item_catalog
+from .mingwang_common import (_bag_box_on_frame, _close_bag_quiet,
+                              _seal_dialog_blocking, _seal_link_color,
+                              _seal_link_point, _seal_pos, _seal_sig,
+                              _use_task_item, reset_dialog_advance_state)
 
 # ---- 五庄封印（仙族）执行：追踪双链接 → 到达 → 任务储物格用唤风符 ----
 # 用户 2026-11-10 流程：追踪面板出现两个「X藏之位」绿字链接（五行任选
@@ -196,11 +196,6 @@ def _click_seal_link(win, items, img_np, link_idx=None):
     return True
 
 
-def _use_huanfengfu(win):
-    """五庄封印：任务储物格右键使用唤风符（见 _use_task_item）。"""
-    return _use_task_item(win, SEAL_ITEM_ICON, SEAL_ITEM_LABEL)
-
-
 def _seal_close_bag_if_open(win, items):
     """用符后残留背包清理：共享帧命中 bag_box 即关闭（限频重试）。
 
@@ -322,7 +317,7 @@ def _seal_wait_arrival(win, items, img_np, now):
         # 封印链接还没解析出来（「看看五庄观的清风」阶段，人物在对话点）：
         # 不得用符；链接出现时由状态机重新武装位移门
         return False
-    ok, info = _use_huanfengfu(win)
+    ok, info = _use_task_item(win, SEAL_ITEM_ICON, SEAL_ITEM_LABEL)
     if not ok:
         _seal_stable = 0
         log(f"[名望] 五庄封印：{info}，稍后重试", "WARN")
@@ -373,7 +368,8 @@ def _seal_check_outcome(win, items, img_np, now):
         if now - _seal_use_at >= SEAL_USE_RETRY_AFTER \
                 and _seal_use_retries < SEAL_USE_RETRY_MAX:
             _seal_use_retries += 1
-            ok, info = _use_huanfengfu(win)
+            ok, info = _use_task_item(win, SEAL_ITEM_ICON,
+                                      SEAL_ITEM_LABEL)
             log(f"[名望] 五庄封印：{link}未变红，重试用符"
                 f"（{info}，{_seal_use_retries}/{SEAL_USE_RETRY_MAX}）",
                 "WARN")

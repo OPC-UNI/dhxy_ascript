@@ -1,16 +1,16 @@
 """名望·灵力镐（大唐边境蕴灵石头 → 到达 → 任务储物格用镐 → 开采石头）。"""
 import time
 
-from ...core.app_utils import log, human_click
-from ...device import map as game_map
-from ...device.map import bgr_frame as _bgr_frame
-from ...device import task_tracker
-from ...device.battle import is_in_battle
-from ...device import items as item_catalog
-from ...minigames import pochufengyin as _pochu_minigame
-from .common import (_bag_box_on_frame, _close_bag_quiet,
-                     _seal_dialog_blocking, _seal_link_point, _seal_pos,
-                     _seal_sig, _use_task_item)
+from ..core.app_utils import log, human_click
+from ..device import map as game_map
+from ..device.map import bgr_frame as _bgr_frame
+from ..device import task_tracker
+from ..device.battle import is_in_battle
+from ..device import items as item_catalog
+from . import pochufengyin as _pochu_minigame
+from .mingwang_common import (_bag_box_on_frame, _close_bag_quiet,
+                              _seal_dialog_blocking, _seal_link_point,
+                              _seal_pos, _seal_sig, _use_task_item)
 
 # ---- 灵力镐（魔族）：追踪「前往大唐边境，使用灵力镐」→ 点蕴灵石头 → 到达 → 任务储物格用镐 ----
 # 用户 2026-11-10 流程：任务追踪出现「前往大唐边境，使用灵力镐」→ 点击
@@ -84,13 +84,6 @@ _pick_mining_armed_at = 0.0  # 用镐成功时间；>0 且未超时=开采石头
 _pick_mining_last_check = 0.0  # 上次开采石头窗口检测时间（限频）
 
 
-def _use_lingligao(win):
-    """灵力镐：任务储物格右键使用灵力镐（见 _use_task_item）。"""
-    return _use_task_item(win, PICK_ITEM_ICON, PICK_ITEM_LABEL,
-                          PICK_ITEM_THRESHOLD, PICK_ITEM_FIND_TIMEOUT)
-
-
-#      用镐 → 「开采石头」小游戏窗口 → 破除封印同款点击模式闭环）----
 def _reset_pick_state():
     """灵力镐状态机复位（新任务领取成功/跨任务防残留）。"""
     global _pick_phase, _pick_stable, _pick_last_pos, _pick_need_move, \
@@ -230,7 +223,8 @@ def _pick_wait_arrival(win, items, img_np, now):
     blocking, no_option = _seal_dialog_blocking(win, items, img_np)
     if blocking:
         return no_option  # 对话框在场时不操作背包
-    ok, info = _use_lingligao(win)
+    ok, info = _use_task_item(win, PICK_ITEM_ICON, PICK_ITEM_LABEL,
+                              PICK_ITEM_THRESHOLD, PICK_ITEM_FIND_TIMEOUT)
     if not ok:
         _pick_stable = 0
         log(f"[名望] 灵力镐：{info}，稍后重试", "WARN")
@@ -305,7 +299,9 @@ def _pick_check_outcome(win, items, img_np, now):
     if now - _pick_use_at >= PICK_USE_RETRY_AFTER \
             and _pick_use_retries < PICK_USE_RETRY_MAX:
         _pick_use_retries += 1
-        ok, info = _use_lingligao(win)
+        ok, info = _use_task_item(win, PICK_ITEM_ICON, PICK_ITEM_LABEL,
+                                  PICK_ITEM_THRESHOLD,
+                                  PICK_ITEM_FIND_TIMEOUT)
         log(f"[名望] 灵力镐：任务未推进，重试用镐"
             f"（{info}，{_pick_use_retries}/{PICK_USE_RETRY_MAX}）", "WARN")
         if ok:

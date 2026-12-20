@@ -1334,7 +1334,7 @@ def close_maps(win, quiet=False):
 # 典型用法（名望领取入口）：已在该地图直接开小地图（不要再走世界地图），
 # 勾选底部「任务」筛选使黄色任务 NPC 名显示，再点固定位置黄字——游戏
 # 自动寻路/传送并在到达后自动打开 NPC 对话框。点击点为**绝对坐标**，
-# 由调用方按场景标定后传入（见 tasks/mingwang/claim.py CLAIM_POINTS 的
+# 由调用方按场景标定后传入（见 tasks/mingwang.py CLAIM_POINTS 的
 # map_filter_pos / map_label_pos——小地图窗口位置固定，不做锚点相对换算，
 # 2026-11-16 用户规则）。
 MINI_MAP_TASK_CHECKED_MIN_WHITE = 4  # 勾选框近白像素 ≥4 = 已勾选（实测 13 vs 0）

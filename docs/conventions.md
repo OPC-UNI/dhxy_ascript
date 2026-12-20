@@ -21,8 +21,8 @@ src/
 │               # bag、status_bars、silent_click、tab_group、zuoqi、clear_screen、
 │               # team（队伍）、repair（修理）
 ├─ workflows/   # 跨任务业务流：follow、team_flow、return_flow、claim_flow（批次 1+2）、wuyi_flow（2026-12-17 洛阳城巫医抽取）；claim 主流程/入口重试骨架待抽取
-├─ minigames/   # 独立小游戏：pochufengyin、duchong、yinlv、shahai、jiguan、
-│               #               fengyin_link、moqushendan、mowangchongju、...
+├─ minigames/   # 独立小游戏/子任务状态机：pochufengyin、duchong、yinlv、
+│               #               shahai、jiguan、mingwang_*（名望子任务）、...
 ├─ tasks/       # 任务编排：xuanshu、wuhuan、kezhan、xiuluo、wubei、
 │               # zhongzu、mingwang
 └─ app/         # 外壳/UI/生命周期：control_window、diagnostics、settings_api、
@@ -67,9 +67,11 @@ core  ←  device  ←  workflows  ←  tasks
 **硬规则：**
 
 1. `tasks` 不得 import **另一个任务**的模块（CLAUDE.md 任务隔离规则）。
-   同一任务拆成子包后，包内子模块互引允许（如 `tasks/mingwang/` 的
-   `task.py` → `shadu.py`；`tests/test_import_rules.py` 按
-   `src.tasks.<任务组>` 分组判定，2026-12-13 名望拆包）。
+   同一任务的复杂具体子任务下沉 `src/minigames/<任务>_<子任务>.py`
+   （如 `tasks/mingwang.py` → `minigames/mingwang_shadu.py`），任务文件
+   只负责编排与触发。**不得把任务拆成 `src/tasks/<任务>/` 子包**
+   （2026-12-20 名望回归单文件：拆包属过度重构；`tests/test_import_rules.py`
+   的按任务组判定仅作历史兜底）。
 2. `core` / `device` / `workflows` / `minigames` 不得 import `tasks`。
    任务专属逻辑留在任务里；通用诊断用回调注入
    （例：`dialog_common.verify_dialog_detect(extra_score=...)`）。
@@ -95,12 +97,14 @@ core  ←  device  ←  workflows  ←  tasks
 **任务模块只做装配**：入口 → 领取 → 跟踪 → 返程；目标 ≤ 1200 行。
 新文件建议 ≤ 800 行；超限通常说明模块边界没切对。
 
-**任务拆包**（2026-12-13 名望先例）：单任务含多个独立子任务、超过
-~1200 行时，拆成 `src/tasks/<任务>/` 子包——`__init__.py` 只保留
-模块文档与对外公开入口（`run_loop`/`cleanup`/`verify_*` 再导出）；
-子任务一文件（如 `shadu.py`）、多子任务共用能力进包内 `common.py`、
-总调度与主循环进 `task.py`。包内子模块互引允许（按任务组判定，
-见 §2 硬规则 1）；时序常量/轮询顺序/阈值随代码原样搬迁。
+**任务保持单文件**：任务文件（`src/tasks/<任务>.py`）只放编排——入口、
+领取、跟踪、对话表、诊断；复杂的具体子任务（独立状态机/小游戏闭环、
+模板名、时序常量、内部状态）拆到 `src/minigames/<任务>_<子任务>.py`
+（如名望的 `mingwang_shadu/wuzhuang/lingligao/tiangong/jiamo/diaoyu/`
+`shahai.py`，多子任务共用能力进 `mingwang_common.py`），
+任务文件 import 并触发；**不要拆成 `src/tasks/<任务>/` 子包**——
+2026-12-20 名望回归单文件（此前 12-13 拆包属过度重构）教训。
+迁移时函数与常量原样搬迁，不改时序/阈值/轮询顺序。
 
 **小游戏自包含**：模板名、时序常量、内部状态、点击策略都归小游戏模块；
 任务模块只负责「何时 arm / 何时触发」，不得把游戏内循环写回任务文件。

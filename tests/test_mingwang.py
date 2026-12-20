@@ -1,4 +1,4 @@
-"""src/tasks/mingwang/：名望任务第一阶段（种族判定 + 魔族领取入口）。
+"""src/tasks/mingwang.py：名望任务第一阶段（种族判定 + 魔族领取入口）。
 
 验证点：
 - 模板校准：四个用户素材（renwushuxing / shijie_datangbianjing /
@@ -9,6 +9,9 @@
 - 领取点坐标判定容差
 - detect_race：面板已在时不再点按钮，OCR 区域为标题牌右侧条带，
   识别后关闭面板
+
+2026-12-20 名望回归单文件：具体子任务状态机迁入 src/minigames/mingwang_*.py，
+任务编排（领取/种族/对话表/主循环）在 src/tasks/mingwang.py。
 """
 import time
 from pathlib import Path
@@ -20,77 +23,18 @@ from PIL import Image
 from ascript.windows.system import R
 
 from src.device import map as game_map
-from src.tasks import mingwang as _mingwang_pkg
-from src.tasks.mingwang import (chuanyinshi as _mw_chuanyinshi,
-                                claim as _mw_claim,
-                                common as _mw_common,
-                                dialogs as _mw_dialogs,
-                                diaoyu as _mw_diaoyu,
-                                jiamo as _mw_jiamo,
-                                lingligao as _mw_lingligao,
-                                race as _mw_race,
-                                shadu as _mw_shadu,
-                                shahai as _mw_shahai,
-                                task as _mw_task,
-                                tiangong as _mw_tiangong,
-                                wuzhuang as _mw_wuzhuang)
+from src.minigames import (mingwang_diaoyu as _mw_diaoyu,
+                           mingwang_jiamo as _mw_jiamo,
+                           mingwang_lingligao as _mw_lingligao,
+                           mingwang_shadu as _mw_shadu,
+                           mingwang_shahai as _mw_shahai,
+                           mingwang_tiangong as _mw_tiangong,
+                           mingwang_wuzhuang as _mw_wuzhuang)
 from src.minigames import moqushendan as moqu
+from src.minigames import mowangchongju as _mw_mowang
+from src.minigames import pochufengyin as _pochu_minigame
 from src.minigames import shahai
-
-
-class _MingwangProxy:
-    """测试兼容代理：把 mingwang.X 读写转发到拆包后的子模块。
-
-    2026-12-13 名望任务拆分为 src/tasks/mingwang/ 子包（task/claim/
-    shadu/...）。本文件沿用原 `mingwang.X` 写法：
-    - 读取：按子模块顺序返回当前值（全局状态是活的，不是导入时快照）；
-    - 写入（monkeypatch/直接赋值）：写到所有定义了该名字的子模块，
-      等价于旧单模块的全局变量；未定义的名字落到包对象。
-
-    __slots__：代理必须没有实例 __dict__。pytest 9.2 起
-    monkeypatch.setattr 在非类目标上会改记 target.__dict__ 里的旧值
-    （issue #10644 防冻结描述符），undo 时旧值为 NOTSET 就走 delattr——
-    代理的 __setattr__ 不写实例 __dict__，会被误记 NOTSET，teardown 后
-    把子模块真实全局变量删掉（_shahai_armed_at 缺失，后续用例全部
-    setup 报 AttributeError；CI 装最新 pytest 复现）。slots 无 __dict__
-    时 pytest 回退用 getattr 取到的真实旧值，undo 正常还原。
-    """
-    __slots__ = ("_package", "_modules")
-
-    def __init__(self, package, modules):
-        object.__setattr__(self, "_package", package)
-        object.__setattr__(self, "_modules", tuple(modules))
-
-    def __getattr__(self, name):
-        if name == "__dict__":
-            # 不得把 __dict__ 转发到包对象：pytest 9.2 monkeypatch 会读
-            # target.__dict__ 记旧值（见类注释），拿到包 dict 里没有该
-            # 名字仍会记成 NOTSET 并在 undo 时 delattr 删掉子模块全局变量
-            raise AttributeError(name)
-        for mod in self._modules:
-            if name in vars(mod):
-                return vars(mod)[name]
-        return getattr(self._package, name)
-
-    def __setattr__(self, name, value):
-        found = False
-        for mod in self._modules:
-            if name in vars(mod):
-                setattr(mod, name, value)
-                found = True
-        if not found:
-            setattr(self._package, name, value)
-
-    def __delattr__(self, name):
-        for mod in self._modules:
-            if name in vars(mod):
-                delattr(mod, name)
-
-
-mingwang = _MingwangProxy(_mingwang_pkg, (
-    _mw_common, _mw_race, _mw_claim, _mw_dialogs, _mw_shadu, _mw_wuzhuang,
-    _mw_lingligao, _mw_chuanyinshi, _mw_tiangong, _mw_jiamo, _mw_shahai,
-    _mw_diaoyu, _mw_task))
+from src.tasks import mingwang
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +42,7 @@ def _reset_shahai_state(monkeypatch):
     """沙海迷踪全局状态跨用例隔离（入口/小游戏 armed 时间戳）。"""
     for name in ("_shahai_armed_at", "_shahai_game_armed_at",
                  "_shahai_game_last_check"):
-        monkeypatch.setattr(mingwang, name, 0.0)
+        monkeypatch.setattr(_mw_shahai, name, 0.0)
 
 
 @pytest.fixture(autouse=True)
@@ -112,7 +56,7 @@ def _reset_tgqy_state(monkeypatch):
             ("_tgqy_missing", 0), ("_tgqy_bag_close_at", 0.0),
             ("_tgqy_link_at", 0.0), ("_tgqy_game_armed_at", 0.0),
             ("_tgqy_game_last_check", 0.0), ("_tgqy_game_retry_at", 0.0)):
-        monkeypatch.setattr(mingwang, name, value)
+        monkeypatch.setattr(_mw_tiangong, name, value)
 
 # 模板 → 匹配阈值（与 mingwang 常量一致；世界地图标签统一由
 # map.WORLD_MAP_LABELS 提供，阈值同 WORLD_MAP_LABEL_THRESHOLD）
@@ -122,18 +66,18 @@ TEMPLATES = (
     (game_map.world_map_label_icon(mingwang.CLAIM_POINTS["仙族"]["map"]), 0.8),
     (game_map.world_map_label_icon(mingwang.CLAIM_POINTS["鬼族"]["map"]), 0.8),
     (mingwang.CLAIM_SHANHE_ICON, mingwang.CLAIM_SHANHE_THRESHOLD),
-    (mingwang.SEAL_ITEM_ICON, mingwang.SEAL_ITEM_THRESHOLD),
-    (mingwang.PICK_ITEM_ICON, mingwang.PICK_ITEM_THRESHOLD),
-    (mingwang.CHUANYIN_ITEM_ICON, mingwang.CHUANYIN_ITEM_THRESHOLD),
-    (mingwang.PICK_MINING_TITLE_ICON, mingwang._pochu_minigame.POCHU_THRESHOLD),
-    (mingwang._pochu_minigame.POCHU_FAIL_ICON,
-     mingwang._pochu_minigame.POCHU_FAIL_THRESHOLD),
-    (mingwang.DIAOYU_FAIL_CLOSE_ICON, mingwang.DIAOYU_FAIL_CLOSE_THRESHOLD),
-    (game_map.world_map_label_icon(mingwang.SHADU_MAP), 0.8),  # 世界地图标签
-    (mingwang.SHADU_NPC_ICON, mingwang.SHADU_NPC_THRESHOLD),
-    (mingwang.SHAHAI_START_ICON, mingwang.SHAHAI_START_THRESHOLD),
-    (mingwang.QINGXI_START_ICON, mingwang.QINGXI_START_THRESHOLD),
-    (mingwang.TGQY_ITEM_ICON, mingwang.TGQY_ITEM_THRESHOLD),
+    (_mw_wuzhuang.SEAL_ITEM_ICON, _mw_wuzhuang.SEAL_ITEM_THRESHOLD),
+    (_mw_lingligao.PICK_ITEM_ICON, _mw_lingligao.PICK_ITEM_THRESHOLD),
+    (_mw_mowang.CHUANYIN_ITEM_ICON, _mw_mowang.CHUANYIN_ITEM_THRESHOLD),
+    (_mw_lingligao.PICK_MINING_TITLE_ICON, _pochu_minigame.POCHU_THRESHOLD),
+    (_pochu_minigame.POCHU_FAIL_ICON,
+     _pochu_minigame.POCHU_FAIL_THRESHOLD),
+    (_mw_diaoyu.DIAOYU_FAIL_CLOSE_ICON, _mw_diaoyu.DIAOYU_FAIL_CLOSE_THRESHOLD),
+    (game_map.world_map_label_icon(_mw_shadu.SHADU_MAP), 0.8),  # 世界地图标签
+    (_mw_shadu.SHADU_NPC_ICON, _mw_shadu.SHADU_NPC_THRESHOLD),
+    (_mw_shahai.SHAHAI_START_ICON, _mw_shahai.SHAHAI_START_THRESHOLD),
+    (_mw_shahai.QINGXI_START_ICON, _mw_shahai.QINGXI_START_THRESHOLD),
+    (_mw_tiangong.TGQY_ITEM_ICON, _mw_tiangong.TGQY_ITEM_THRESHOLD),
     (mingwang.REFRESH_ICON, mingwang.REFRESH_THRESHOLD),
     (moqu.MOQUSHENDAN_TITLE_ICON, moqu.MOQUSHENDAN_TITLE_THRESHOLD),
 )
@@ -373,29 +317,29 @@ def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300),
     """
     from src.device import map_nav
 
-    mingwang._reset_shadu_state()  # 巡查状态跨用例复位（防前序用例残留）
+    _mw_shadu._reset_shadu_state()  # 巡查状态跨用例复位（防前序用例残留）
 
     def _start(w, map_name, x, y, log_fn=None, on_map_open=None):
         calls.append(("nav", (x, y)))
         return True, "已点击", (0, 0)
 
     monkeypatch.setattr(map_nav, "start_navigation", _start)
-    monkeypatch.setattr(mingwang, "close_scene_panels",
+    monkeypatch.setattr(_mw_shadu, "close_scene_panels",
                         lambda w, p="", quiet=False: None)
-    monkeypatch.setattr(mingwang.game_map, "read_map_position",
+    monkeypatch.setattr(_mw_shadu.game_map, "read_map_position",
                         lambda w, img=None: pos)
-    monkeypatch.setattr(mingwang.game_map, "near_and_still",
+    monkeypatch.setattr(_mw_shadu.game_map, "near_and_still",
                         lambda w, name, x, y, tol=5: (False, (x, y)))
-    monkeypatch.setattr(mingwang, "_shadu_waypoint_order",
-                        lambda p: list(enumerate(mingwang.SHADU_WAYPOINTS, 1)))
-    monkeypatch.setattr(mingwang, "_shadu_wait_still",
+    monkeypatch.setattr(_mw_shadu, "_shadu_waypoint_order",
+                        lambda p: list(enumerate(_mw_shadu.SHADU_WAYPOINTS, 1)))
+    monkeypatch.setattr(_mw_shadu, "_shadu_wait_still",
                         lambda w, t: True)
     monkeypatch.setattr(
-        mingwang, "_shadu_click_and_verify",
+        _mw_shadu, "_shadu_click_and_verify",
         lambda w, pt: (calls.append(("click", (pt[0], pt[1]))),
                        (engaged, "点击后已进入战斗"))[1])
-    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
-    monkeypatch.setattr(mingwang, "_shadu_wait_arrive",
+    monkeypatch.setattr(_mw_shadu.time, "sleep", lambda s: None)
+    monkeypatch.setattr(_mw_shadu, "_shadu_wait_arrive",
                         lambda w, t: (True, "已到达"))
 
 
@@ -407,14 +351,14 @@ def test_shadu_search_unverified_click_stays_local(monkeypatch):
     直接返回 False 交给限频重试，且只发生一次导航与一次点击。
     """
     calls = []
-    order_fn = mingwang._shadu_waypoint_order
+    order_fn = _mw_shadu._shadu_waypoint_order
     _patch_shadu_search(monkeypatch, calls,
-                        pos=(mingwang.SHADU_MAP, 111, 130), engaged=False)
+                        pos=(_mw_shadu.SHADU_MAP, 111, 130), engaged=False)
     # 本用例验证就近优先：站在第 5 路点，重搜应从第 5 路点开始
-    monkeypatch.setattr(mingwang, "_shadu_waypoint_order", order_fn)
-    monkeypatch.setattr(mingwang, "_shadu_scan_npc",
+    monkeypatch.setattr(_mw_shadu, "_shadu_waypoint_order", order_fn)
+    monkeypatch.setattr(_mw_shadu, "_shadu_scan_npc",
                         lambda w: ((640, 280), "找到「沙都修罗」"))
-    ok, info = mingwang._shadu_search_npc(object())
+    ok, info = _mw_shadu._shadu_search_npc(object())
     assert ok is False and "未接管" in info
     assert calls == [("nav", (111, 130)), ("click", (640, 280))]
 
@@ -427,34 +371,34 @@ def test_shadu_patrol_pick_sweeps_serpentine_not_global_nearest():
     y=196（(6,196)/(30,196) 覆盖实机怪物 [16,196]）直到第 56/63 点
     才到。现应从最近网格点起步沿蛇形顺序推进，底行 2 步内到达。
     """
-    pts = mingwang._shadu_patrol_points()
+    pts = _mw_shadu._shadu_patrol_points()
     # 固定路点终点附近切入巡查：最近点起步后沿蛇形推进到底行
-    pos = (mingwang.SHADU_MAP, 33, 171)
+    pos = (_mw_shadu.SHADU_MAP, 33, 171)
     seen = set()
     picks = []
     for _ in range(3):
-        idx, target = mingwang._shadu_patrol_pick(pos, seen)
+        idx, target = _mw_shadu._shadu_patrol_pick(pos, seen)
         picks.append(target)
         seen.add(idx)
-        pos = (mingwang.SHADU_MAP, target[0], target[1])
+        pos = (_mw_shadu.SHADU_MAP, target[0], target[1])
     assert picks == [(30, 172), (6, 172), (6, 196)]
     # 整轮按序扫完全部网格点（不重复不遗漏），扫完才返回 None
-    pos = (mingwang.SHADU_MAP, 33, 171)
+    pos = (_mw_shadu.SHADU_MAP, 33, 171)
     seen = set()
     order = []
     while True:
-        idx, target = mingwang._shadu_patrol_pick(pos, seen)
+        idx, target = _mw_shadu._shadu_patrol_pick(pos, seen)
         if idx is None:
             break
         assert idx not in seen
         order.append(target)
         seen.add(idx)
-        pos = (mingwang.SHADU_MAP, target[0], target[1])
+        pos = (_mw_shadu.SHADU_MAP, target[0], target[1])
     assert len(order) == len(pts) and set(order) == set(pts)
     # 除整轮回绕那一步外相邻巡查点间距 ≤ 步长（从脚下连续推进不跳图）
     steps = [max(abs(a[0] - b[0]), abs(a[1] - b[1]))
              for a, b in zip(order, order[1:])]
-    assert sum(1 for s in steps if s > mingwang.SHADU_PATROL_STEP) <= 1
+    assert sum(1 for s in steps if s > _mw_shadu.SHADU_PATROL_STEP) <= 1
 
 
 def _shadu_win():
@@ -496,10 +440,10 @@ def test_shadu_scan_npc_presses_alt4_only_before_text_ocr(monkeypatch):
 def _diaoyu_fail_frame(seed=20261117, x_visible=True):
     """合成失败结果面板帧：标题/「游戏失败」/X 模板按真机坐标贴入。"""
     frame = _noise_bgr(seed)
-    icons = [(mingwang.MINGWANG_DIAOYU_TITLE_ICON, (592, 459)),
-             (mingwang._pochu_minigame.POCHU_FAIL_ICON, (646, 576))]
+    icons = [(_mw_diaoyu.MINGWANG_DIAOYU_TITLE_ICON, (592, 459)),
+             (_pochu_minigame.POCHU_FAIL_ICON, (646, 576))]
     if x_visible:
-        icons.append((mingwang.DIAOYU_FAIL_CLOSE_ICON, (991, 469)))
+        icons.append((_mw_diaoyu.DIAOYU_FAIL_CLOSE_ICON, (991, 469)))
     for icon, (x, y) in icons:
         tpl = cv2.imread(R.img(icon), cv2.IMREAD_COLOR)
         th, tw = tpl.shape[:2]
@@ -532,11 +476,9 @@ def _seal_frame_with_underlines():
 def _patch_seal_sm(monkeypatch, pos=("五庄观", 100, 100)):
     """五庄封印状态机替换：位置可变、用符/点链接记录、对话门关闭。"""
     state = {"pos": pos, "use": 0, "click": 0}
-    monkeypatch.setattr(mingwang, "_seal_pos",
+    monkeypatch.setattr(_mw_wuzhuang, "_seal_pos",
                         lambda w, items: state["pos"])
-    monkeypatch.setattr(mingwang, "_seal_frame",
-                        lambda w, items: (None, None))
-    monkeypatch.setattr(mingwang, "_seal_dialog_blocking",
+    monkeypatch.setattr(_mw_wuzhuang, "_seal_dialog_blocking",
                         lambda w, items, img: (False, False))
 
     def _use(win):
@@ -547,8 +489,8 @@ def _patch_seal_sm(monkeypatch, pos=("五庄观", 100, 100)):
         state["click"] += 1
         return True
 
-    monkeypatch.setattr(mingwang, "_use_huanfengfu", _use)
-    monkeypatch.setattr(mingwang, "_click_seal_link", _click)
+    monkeypatch.setattr(_mw_wuzhuang, "_use_task_item", _use)
+    monkeypatch.setattr(_mw_wuzhuang, "_click_seal_link", _click)
     return state
 
 
@@ -559,25 +501,25 @@ def test_seal_no_use_when_stationary_at_start(monkeypatch):
     15s 后重试才在真封印点生效。无位移 → 点当前封印链接启动寻路。
     """
     state = _patch_seal_sm(monkeypatch, pos=("五庄观", 160, 50))
-    mingwang._reset_seal_state()
+    _mw_wuzhuang._reset_seal_state()
     frame = _seal_frame_red_green(fire_red=False)
     for _ in range(6):
-        assert mingwang._handle_wuzhuang_seal(
+        assert _mw_wuzhuang._handle_wuzhuang_seal(
             object(), SEAL_ITEMS_LIVE, frame) is False
     assert state["use"] == 0
     assert state["click"] == 1            # 4 轮询无位移 → 点当前封印链接
-    assert mingwang._seal_need_move is True
-    mingwang._reset_seal_state()
+    assert _mw_wuzhuang._seal_need_move is True
+    _mw_wuzhuang._reset_seal_state()
     # 封印点从追踪文案动态解析（五行任选两个，实机已见金土/水火/火木；
     # OCR 形近字归一 全→金、未/本→木、士→土、灭→火；追踪拆行不影响）
-    assert mingwang._seal_parse_links(
+    assert _mw_wuzhuang._seal_parse_links(
         "山河名望在五庄观找到金藏之位和土藏") == ["金", "土"]
-    assert mingwang._seal_parse_links(
+    assert _mw_wuzhuang._seal_parse_links(
         "找到水藏之位和火藏之位的风暴封印处") == ["水", "火"]
-    assert mingwang._seal_parse_links("找到火藏之位和木藏") == ["火", "木"]
-    assert mingwang._seal_parse_links("找到全藏之位和士藏") == ["金", "土"]
-    assert mingwang._seal_parse_links("找到火藏之位和未藏") == ["火", "木"]
-    assert mingwang._seal_parse_links("没有链接的文案") == []
+    assert _mw_wuzhuang._seal_parse_links("找到火藏之位和木藏") == ["火", "木"]
+    assert _mw_wuzhuang._seal_parse_links("找到全藏之位和士藏") == ["金", "土"]
+    assert _mw_wuzhuang._seal_parse_links("找到火藏之位和未藏") == ["火", "木"]
+    assert _mw_wuzhuang._seal_parse_links("没有链接的文案") == []
 
 
 def _seal_frame_red_green(fire_red=True, wood_red=False):
@@ -601,8 +543,6 @@ def test_claim_entry_auto_dialog_only_no_world_click(monkeypatch):
     clicks = []
     monkeypatch.setattr(mingwang, "human_click",
                         lambda *a, **k: clicks.append(a))
-    monkeypatch.setattr(mingwang, "_click_screen_center",
-                        lambda *a, **k: clicks.append("center"))
     monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
     ok, info = mingwang._claim_and_open_panel(
         win, mingwang.CLAIM_POINTS["仙族"], timeout=0.05)
@@ -637,7 +577,7 @@ PICK_ITEMS = [
 
 def test_lingligao_link_point_targets_stone_not_pickaxe():
     """只点「蕴灵石头」下划线，绝不点「灵力镐」下划线（物品说明）。"""
-    pt = mingwang._pick_link_point(PICK_ITEMS, _pick_frame())
+    pt = _mw_lingligao._pick_link_point(PICK_ITEMS, _pick_frame())
     assert pt is not None
     x, y = pt
     assert 140 <= x <= 210 and y == 286          # 蕴灵石头下划线上方 2px
@@ -647,13 +587,13 @@ def test_lingligao_link_point_targets_stone_not_pickaxe():
 def _patch_pick_sm(monkeypatch):
     """灵力镐状态机替换：位置可变、用镐/点链接记录、背包/对话框关闭。"""
     state = {"pos": ("大唐边境", 477, 180), "use": 0, "click": 0}
-    monkeypatch.setattr(mingwang, "_seal_sig",
+    monkeypatch.setattr(_mw_lingligao, "_seal_sig",
                         lambda items: "山河名望 前往大唐边境，使用灵力镐")
-    monkeypatch.setattr(mingwang, "_seal_pos",
+    monkeypatch.setattr(_mw_lingligao, "_seal_pos",
                         lambda win, items: state["pos"])
-    monkeypatch.setattr(mingwang, "_seal_dialog_blocking",
+    monkeypatch.setattr(_mw_lingligao, "_seal_dialog_blocking",
                         lambda win, items, img: (False, False))
-    monkeypatch.setattr(mingwang, "_bag_box_on_frame",
+    monkeypatch.setattr(_mw_lingligao, "_bag_box_on_frame",
                         lambda win, items: False)
 
     def _use(win):
@@ -662,22 +602,22 @@ def _patch_pick_sm(monkeypatch):
 
     def _click(win, items, img):
         state["click"] += 1
-        mingwang._pick_link_at = 0.0
+        _mw_lingligao._pick_link_at = 0.0
         return True
 
-    monkeypatch.setattr(mingwang, "_use_lingligao", _use)
-    monkeypatch.setattr(mingwang, "_click_pick_link", _click)
+    monkeypatch.setattr(_mw_lingligao, "_use_task_item", _use)
+    monkeypatch.setattr(_mw_lingligao, "_click_pick_link", _click)
     return state
 
 
 def _patch_mining_check(monkeypatch, title_score):
-    mingwang._reset_pick_state()
+    _mw_lingligao._reset_pick_state()
     win = _FakeWin([_pil(_noise_bgr(seed=55))])
-    monkeypatch.setattr(mingwang, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(_mw_lingligao, "is_in_battle", lambda w: False)
     monkeypatch.setattr(mingwang.game_map, "best_match_np",
                         lambda frame, icon, region=None, **k:
                         (title_score, (600, 500)) if icon
-                        == mingwang.PICK_MINING_TITLE_ICON
+                        == _mw_lingligao.PICK_MINING_TITLE_ICON
                         else (0.0, None))
     calls = []
 
@@ -685,7 +625,7 @@ def _patch_mining_check(monkeypatch, title_score):
         calls.append((icon, label, kw))
         return True, "开采石头结束"
 
-    monkeypatch.setattr(mingwang._pochu_minigame, "play_pochufengyin", _play)
+    monkeypatch.setattr(_pochu_minigame, "play_pochufengyin", _play)
     monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
     return win, calls
 
@@ -701,21 +641,21 @@ def _patch_jiamo(monkeypatch, sig, pos, land_ok=True):
     state = {"land": 0, "close": 0, "sig": sig, "pos": pos, "ok": land_ok,
              "pos_reads": 0, "walk": 0, "walking": False, "frame_reads": 0,
              "dialog_score": 0.0, "guard_resets": 0}
-    monkeypatch.setattr(mingwang, "_seal_sig", lambda items: state["sig"])
+    monkeypatch.setattr(_mw_jiamo, "_seal_sig", lambda items: state["sig"])
 
     def _pos(win, items):
         state["pos_reads"] += 1
         return state["pos"]
 
-    monkeypatch.setattr(mingwang, "_seal_pos", _pos)
+    monkeypatch.setattr(_mw_jiamo, "_seal_pos", _pos)
 
     def _frame(win, items):
         state["frame_reads"] += 1
         blank = np.zeros((800, 1400, 3), np.uint8)
         return blank, blank
 
-    monkeypatch.setattr(mingwang, "_seal_frame", _frame)
-    monkeypatch.setattr(mingwang, "dialog_frame_score",
+    monkeypatch.setattr(_mw_jiamo, "_seal_frame", _frame)
+    monkeypatch.setattr(_mw_jiamo, "dialog_frame_score",
                         lambda frame: state["dialog_score"])
 
     class _Guard:
@@ -725,7 +665,7 @@ def _patch_jiamo(monkeypatch, sig, pos, land_ok=True):
         def walking(self, win=None, img=None):
             return state["walking"]
 
-    monkeypatch.setattr(mingwang, "_jiamo_walk_guard", _Guard())
+    monkeypatch.setattr(_mw_jiamo, "_jiamo_walk_guard", _Guard())
 
     def _land(win):
         state["land"] += 1
@@ -740,9 +680,9 @@ def _patch_jiamo(monkeypatch, sig, pos, land_ok=True):
         state["walk"] += 1
         return "已点击世界地面模拟行走，等待暗雷遇敌"
 
-    monkeypatch.setattr(mingwang.zuoqi, "ensure_landed", _land)
-    monkeypatch.setattr(mingwang.zuoqi, "close_feixingyuqi_panel", _close)
-    monkeypatch.setattr(mingwang, "_jiamo_walk_click", _walk)
+    monkeypatch.setattr(_mw_jiamo.zuoqi, "ensure_landed", _land)
+    monkeypatch.setattr(_mw_jiamo.zuoqi, "close_feixingyuqi_panel", _close)
+    monkeypatch.setattr(_mw_jiamo, "_jiamo_walk_click", _walk)
     return state
 
 
@@ -750,16 +690,16 @@ def _jiamo_poll(state, pos=None):
     """绕过位置 OCR 限频跑一轮（可顺带更新桩位置）。"""
     if pos is not None:
         state["pos"] = pos
-    mingwang._jiamo_pos_at = 0.0
-    return mingwang._handle_jiamo_anlei(object(), [], None)
+    _mw_jiamo._jiamo_pos_at = 0.0
+    return _mw_jiamo._handle_jiamo_anlei(object(), [], None)
 
 
 def _jiamo_seed_stable(pos):
     """预置「位移已见 + 稳定 2 轮」：再一轮同位置即达 JIAMO_ARRIVE_POLLS。"""
-    mingwang._jiamo_move_seen = True
-    mingwang._jiamo_walk_from = pos
-    mingwang._jiamo_stable = mingwang.JIAMO_ARRIVE_POLLS - 1
-    mingwang._jiamo_last_pos = pos
+    _mw_jiamo._jiamo_move_seen = True
+    _mw_jiamo._jiamo_walk_from = pos
+    _mw_jiamo._jiamo_stable = _mw_jiamo.JIAMO_ARRIVE_POLLS - 1
+    _mw_jiamo._jiamo_last_pos = pos
 
 
 def test_jiamo_waits_move_before_landing(monkeypatch):
@@ -769,21 +709,21 @@ def test_jiamo_waits_move_before_landing(monkeypatch):
     降落，随后寻路起飞白降落一次。
     """
     state = _patch_jiamo(monkeypatch, JIAMO_SIG, ("女儿村", 88, 40))
-    mingwang._reset_jiamo_state()
+    _mw_jiamo._reset_jiamo_state()
     # 已在目标地图但未见位移：不降落（等寻路启动）
     assert _jiamo_poll(state) is False
-    assert state["land"] == 0 and mingwang._jiamo_phase == 0
+    assert state["land"] == 0 and _mw_jiamo._jiamo_phase == 0
     assert _jiamo_poll(state) is False
     assert state["land"] == 0
     # 位移出现（寻路启动）→ 位置稳定 3 轮后降落
     assert _jiamo_poll(state, ("女儿村", 95, 45)) is False
-    assert mingwang._jiamo_move_seen is True
+    assert _mw_jiamo._jiamo_move_seen is True
     assert _jiamo_poll(state) is False
     assert _jiamo_poll(state) is False
     assert state["land"] == 0
     assert _jiamo_poll(state) is True
     assert state["land"] == 1 and state["close"] == 1
-    assert mingwang._jiamo_phase == 1
+    assert _mw_jiamo._jiamo_phase == 1
 
 
 def _tgqy_link_frame():
@@ -821,12 +761,11 @@ def _seal_dynamic_env(monkeypatch, colors, pos=("五庄观", 100, 100)):
         ("在五庄观找到金藏之位和土藏", [22, 251, 222, 271], 1.0),
         ("之位的风暴封印处，使用唤风", [23, 267, 222, 288], 1.0),
     ]
-    monkeypatch.setattr(mingwang, "_seal_frame", lambda w, it: (None, None))
-    monkeypatch.setattr(mingwang, "_seal_pos", lambda w, it: pos)
-    monkeypatch.setattr(mingwang, "_seal_link_color",
+    monkeypatch.setattr(_mw_wuzhuang, "_seal_pos", lambda w, it: pos)
+    monkeypatch.setattr(_mw_wuzhuang, "_seal_link_color",
                         lambda it, img, kws: colors.get(kws[0]) if kws else None)
     clicked = []
-    monkeypatch.setattr(mingwang, "_click_seal_link",
+    monkeypatch.setattr(_mw_wuzhuang, "_click_seal_link",
                         lambda w, it, img, link_idx=None:
                         clicked.append(link_idx) or True)
     return items, clicked

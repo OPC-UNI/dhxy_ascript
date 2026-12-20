@@ -4,14 +4,14 @@
 """
 import time
 
-from ...core.app_utils import log, human_click, norm_text
-from ...device import map as game_map
-from ...device.map import bgr_frame as _bgr_frame
-from ...device import task_tracker
-from ...device.battle import is_in_battle
-from ...device.dialog_common import _fuzzy_contains
-from ...minigames import pochufengyin as _pochu_minigame
-from .common import TASK_TITLE
+from ..core.app_utils import log, human_click, norm_text
+from ..device import map as game_map
+from ..device.map import bgr_frame as _bgr_frame
+from ..device import task_tracker
+from ..device.battle import is_in_battle
+from ..device.dialog_common import _fuzzy_contains
+from . import pochufengyin as _pochu_minigame
+from .mingwang_common import TASK_TITLE
 
 # ---- 蛟魔探秘（钓鱼小游戏，与破除封印共用 pochufengyin 闭环）----
 # 入口选项「请将鱼竿借我一用！」点击后 armed 检测窗口标题

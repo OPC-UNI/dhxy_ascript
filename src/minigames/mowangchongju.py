@@ -3,8 +3,8 @@
 
 流程（用户 2026-11-11 规则 + 2026-11-15 实机打通修正）：
 1. 任务追踪「使用传音石找到魔王和魔王护卫的位置，并在他附近使用传音石」
-   时使用传音石（任务储物格道具；使用实现由任务侧注入 `use_item`，
-   避免复制任务道具使用逻辑）→ 屏幕中央提示框（实测文字约
+   时使用传音石（任务储物格道具，本模块 `use_chuanyinshi`；调用方经
+   `handle(..., use_item=...)` 注入，测试可换桩）→ 屏幕中央提示框（实测文字约
    y≈405-470、持续约 2 秒）：
    - 不在目标地图：「传音石有所感应，魔王应该不在附近，而在大唐边境地图」
    - 目标地图内按方向+距离逐级收敛（实机四档）：
@@ -33,8 +33,8 @@
 与调用方（mingwang 任务侧）的接口：`handle(win, items, img_np,
 frame_fn, use_item, prefix)`——extras 链每轮询调用一次；`frame_fn`
 提供共享帧（(win, items) → (RGB np, BGR np)，复用同轮询已截帧），
-`use_item` 为任务储物格使用传音石的实现（含对话框门与背包锁）。
-import 期零副作用；不 import tasks/*。
+`use_item` 为任务储物格使用传音石的实现（本模块 `use_chuanyinshi`，
+含对话框门与背包锁）。import 期零副作用；不 import tasks/*。
 """
 import re
 import time
@@ -51,6 +51,23 @@ from ..device import zuoqi  # 飞行驭器（空洞目标点起飞兜底，2026-
 from ..device.battle import is_in_battle_frame  # 用道具后进战斗的判定
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
                                     dialog_frame_score)  # 对话框在场门
+from ..device import items as item_catalog
+from .mingwang_common import _use_task_item
+
+# ---- 传音石（任务储物格道具）----
+# 魔王重聚引导用的任务道具；使用流程（对话框门 + 背包锁 + 任务储物格
+# 查找/右键）复用 mingwang_common._use_task_item。
+CHUANYIN_ITEM_ICON = item_catalog.icon("chuanyinshi")  # 传音石（用户素材，47×47）
+CHUANYIN_ITEM_LABEL = "传音石"
+CHUANYIN_ITEM_THRESHOLD = 0.8            # 物品图标匹配阈值（静态图标）
+CHUANYIN_ITEM_FIND_TIMEOUT = 10.0        # 任务储物格中查找传音石的时限（秒）
+
+
+def use_chuanyinshi(win):
+    """任务储物格右键使用传音石（对话框门 + 背包锁，见 _use_task_item）。"""
+    return _use_task_item(win, CHUANYIN_ITEM_ICON, CHUANYIN_ITEM_LABEL,
+                          CHUANYIN_ITEM_THRESHOLD, CHUANYIN_ITEM_FIND_TIMEOUT)
+
 
 # 追踪触发词：引导阶段文案「使用传音石找到魔王和魔王护卫的位置，
 # 并在他附近使用传音石」——必须排除战后交付文案（「请将传音石交给

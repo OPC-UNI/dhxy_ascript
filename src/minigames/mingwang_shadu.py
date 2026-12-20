@@ -3,19 +3,19 @@ import time
 
 import numpy as np
 
-from ...core import app_utils
-from ...core.app_utils import log, human_click, norm_text
-from ...device import map as game_map
-from ...device import map_nav
-from ...device.map import bgr_frame as _bgr_frame
-from ...device import task_tracker
-from ...device.battle import is_in_battle_frame
-from ...device.battle import watch_in_battle as battle_watch_in_battle
-from ...device.dialog_common import (_fuzzy_contains,
+from ..core import app_utils
+from ..core.app_utils import log, human_click, norm_text
+from ..device import map as game_map
+from ..device import map_nav
+from ..device.map import bgr_frame as _bgr_frame
+from ..device import task_tracker
+from ..device.battle import is_in_battle_frame
+from ..device.battle import watch_in_battle as battle_watch_in_battle
+from ..device.dialog_common import (_fuzzy_contains,
                                      close_scene_panels,
                                      dialog_frame_score,
                                      DIALOG_FRAME_THRESHOLD)
-from .common import _seal_sig
+from .mingwang_common import _seal_sig
 
 # ---- 沙都修罗（高级）：追踪文案触发 → 蟠桃园固定路点/全图巡查找 NPC → 点名字上方 ----
 # 用户 2026-11-10 流程：跟踪面板内容包含「根据三张蟠桃园残像所示位置」时：

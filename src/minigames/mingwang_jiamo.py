@@ -2,11 +2,11 @@
 import re
 import time
 
-from ...core.app_utils import log, human_click
-from ...device import zuoqi
-from ...device.dialog_common import (WalkGuard, dialog_frame_score,
+from ..core.app_utils import log, human_click
+from ..device import zuoqi
+from ..device.dialog_common import (WalkGuard, dialog_frame_score,
                                      DIALOG_FRAME_THRESHOLD)
-from .common import _seal_frame, _seal_pos, _seal_sig
+from .mingwang_common import _seal_frame, _seal_pos, _seal_sig
 
 # ---- 蛟魔复仇（暗雷战斗）：追踪「请在<地图>仔细搜查（暗雷战斗）」→
 #      寻路 → 到达目标地图 → 降落 → 点地面走位催发暗雷遭遇 ----

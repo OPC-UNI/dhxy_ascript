@@ -156,7 +156,7 @@ flowchart TB
     end
 
     subgraph MINIGAMES["minigames：小游戏闭环"]
-        MG["pochufengyin / duchong / yinlv<br/>shahai / jiguan / fengyin_link<br/>chuyijuebao"]
+        MG["pochufengyin / duchong / yinlv<br/>shahai / jiguan / fengyin_link / chuyijuebao<br/>mingwang_*（名望子任务）"]
     end
 
     subgraph DEVICE["device：感知与执行"]
@@ -1255,6 +1255,7 @@ flowchart LR
 | `src/tasks/kezhan.py` | 客栈任务 | `run_loop`、`run_cycle`、`_claim_task`、`_handle_follow_extras` |
 | `src/tasks/wuhuan.py` | 五环任务 | `run_loop`、`_prepare`、`_claim_task`、`_handle_submit_dialog` |
 | `src/tasks/xuanshu.py` | 玄枢轶闻任务 | `run_loop`、`run_cycle`、`navigate_to_task`、`_follow_wait_handler` |
+| `src/tasks/mingwang.py` | 名望任务（山河名望）：种族判定/领取面板/对话表/主循环编排 | `run_loop`、`run_cycle`、`claim_panel_task`、`verify_*` |
 | `src/workflows/follow.py` | 共享任务跟踪引擎（跨任务） | `follow_task`、`_confirm_task_gone`、`_handle_dialogs` |
 | `src/workflows/team_flow.py` | 组队流程编排（五倍/修罗/种族比武） | `TeamFlow.check_team_ready`、`monitor_team_and_fill`、`keep_alive` |
 | `src/workflows/return_flow.py` | 返程流程编排（五倍/修罗/种族比武） | `ReturnFlow.run`、`open_task_box`、`use_return_item` |
@@ -1285,6 +1286,7 @@ flowchart LR
 | `src/minigames/jiguan.py` | 封印机关破解 | `play` |
 | `src/minigames/fengyin_link.py` | 封印按序开启（进度键/链接定位） | `_jiguan_link_progress`、`_jiguan_link_picker` |
 | `src/minigames/chuyijuebao.py` | 锄遗聚宝小游戏 | `play` |
+| `src/minigames/mingwang_*.py` | 名望子任务状态机（shadu/wuzhuang/lingligao/tiangong/jiamo/diaoyu/shahai）与共享能力（mingwang_common） | `_handle_*`、`_maybe_*`、`_arm_*` |
 
 ---
 

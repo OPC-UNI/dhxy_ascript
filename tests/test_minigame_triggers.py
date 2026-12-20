@@ -7,7 +7,7 @@ import time
 
 from src.minigames import duchong
 from src.tasks import kezhan, xuanshu
-from src.tasks.mingwang import shahai as mingwang_shahai
+from src.minigames import mingwang_shahai
 
 
 # ---- 客栈：拍毒虫优先于已 armed 的音律 ----
@@ -95,7 +95,7 @@ def test_mingwang_shahai_play_not_armed_noop(monkeypatch):
             return object()
 
     monkeypatch.setattr(mingwang_shahai, "_shahai_game_armed_at", 0.0)
-    monkeypatch.setattr(mingwang_shahai, "play_shahai_miyong",
+    monkeypatch.setattr(mingwang_shahai._shahai_minigame, "play_shahai_miyong",
                         lambda *a, **k: calls.append("play") or (True, "ok"))
     assert mingwang_shahai._maybe_play_shahai(_Win()) is False
     assert calls == []

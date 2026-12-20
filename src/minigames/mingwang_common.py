@@ -1,4 +1,4 @@
-"""名望任务共享能力（2026-12-13 从 tasks/mingwang.py 拆出）。
+"""名望子任务共享能力（2026-12-20 自 tasks/mingwang 子包迁入 minigames）。
 
 只承担多个名望子任务共用的底层能力：追踪签名/共享帧/位置读取、绿字
 链接定位与颜色判定、无选项对话框推进、任务储物格物品使用。函数体
@@ -9,13 +9,13 @@ import time
 import cv2
 import numpy as np
 
-from ...core.app_utils import log, human_click, norm_text
-from ...core import app_utils
-from ...device import map as game_map
-from ...device.map import bgr_frame as _bgr_frame
-from ...device import task_tracker
-from ...device import bag
-from ...device.dialog_common import (_click_dialog_text,
+from ..core.app_utils import log, human_click, norm_text
+from ..core import app_utils
+from ..device import map as game_map
+from ..device.map import bgr_frame as _bgr_frame
+from ..device import task_tracker
+from ..device import bag
+from ..device.dialog_common import (_click_dialog_text,
                                      _click_screen_center,
                                      _dialog_text_click_point,
                                      dialog_frame_score,
@@ -101,22 +101,12 @@ def _seal_sig(items):
                    if s >= 0.55 and r[0] < task_tracker.PANEL_MAX_X)
 
 
-def _seal_underline_point(img_np, rect, x):
-    """在 OCR 行框底附近找距近似 x 最近的亮绿下划线段，返回点击点。
-
-    通用能力已下沉 task_tracker.underline_point（2026-11-17 星魂归位
-    复用同一「一行多个绿字链接按 x 定位」需求）；本函数保留为任务侧
-    调用名，行为不变。
-    """
-    return task_tracker.underline_point(img_np, rect, x)
-
-
 def _seal_link_point(items, img_np, keyword):
     """定位追踪面板含 keyword 的绿字链接，返回点击点或 None。
 
     keyword 可为字符串或关键词元组（OCR 形近字别名，如 木藏/水藏）；
     文本内字符位置按比例映射（中文等宽渲染，误差 <1 字宽），再由
-    _seal_underline_point 在下划线带内吸附到实际链接段。关键词可
+    task_tracker.underline_point 在下划线带内吸附到实际链接段。关键词可
     ＜链接全名（如「木藏」——「木藏之位」常被 OCR 拆到两行）。
     """
     keywords = (keyword,) if isinstance(keyword, str) else tuple(keyword)
@@ -130,7 +120,7 @@ def _seal_link_point(items, img_np, keyword):
         idx = txt.find(kw)
         frac = (idx + len(kw) / 2.0) / n
         x = rect[0] + (rect[2] - rect[0]) * frac
-        pt = _seal_underline_point(img_np, rect, x)
+        pt = task_tracker.underline_point(img_np, rect, x)
         if pt is not None:
             return pt
         return int(x), rect[3] - 2
