@@ -39,6 +39,7 @@ from ascript.windows.hardware.keyboard import Keyboard
 from ..core import app_utils
 from ..core.app_utils import human_click, log
 from . import map as game_map
+from . import zuoqi  # 门派入口到达后先降落（飞行中看不到门派牌匾模板）
 from .battle import is_in_battle_frame, watch_in_battle  # 途中遇战斗冻结到达/进层计时
 
 
@@ -2465,6 +2466,9 @@ def _enter_special_by_dialog(win, target, entry, emit):
     过的牌匾 → 等标准对话框 → 头像匹配模板即点对，选 option 传送进图
     （等 HUD 地名变为 target）；不匹配点 cancel_option 关对话框换下一
     块。返回 (ok, info)。
+    到达入口（长安 385,9）后人物可能在飞行中，飞行状态看不到「门派」
+    牌匾模板：先降落并关闭飞行驭器面板再找牌匾（2026-12-20 用户实机：
+    300环灵力打造到达 entry 后不降落找不到门派模板）。
     """
     cfg = entry.get("dialog_entry") or {}
     tpl = cfg.get("template")
@@ -2475,6 +2479,14 @@ def _enter_special_by_dialog(win, target, entry, emit):
         return False, "门派使者入口配置缺少模板"
     # 延迟导入：dialog_common 依赖 map/task_tracker，避免模块级耦合
     from . import dialog_common
+
+    # 到达入口后先降落：飞行中看不到「门派」牌匾模板（2026-12-20 用户
+    # 实机）。地面状态下 ensure_landed 打开面板确认后返回「无需降落」，
+    # 同样要关面板防遮挡；降落失败不阻断，仍按当前帧尝试找牌匾。
+    ok_l, linfo = zuoqi.ensure_landed(win)
+    closed_l, cinfo = zuoqi.close_feixingyuqi_panel(win)
+    emit(f"门派入口：降落检查：{linfo}"
+         + ("" if closed_l else f"；驭器面板关闭失败：{cinfo}"))
 
     tried = []   # 已点过的牌匾屏幕坐标（防重复点同一块）
     clicks = 0

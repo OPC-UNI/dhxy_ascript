@@ -372,6 +372,17 @@ def test_special_dialog_entry_orders_plaque_and_switches(monkeypatch):
     assert entry["dialog_entry"]["portrait"] == "laojun_avatar.png"
     state = {"dialog": False, "plaque_clicks": [], "options": [],
              "avatar": 0.55}
+    events = []
+
+    # 到达长安 385,9 后先降落再找门派牌匾（飞行中看不到模板，2026-12-20）
+    monkeypatch.setattr(
+        map_nav.zuoqi, "ensure_landed",
+        lambda win: (events.append("land"),
+                     (True, "已降落（飞行按钮出现）"))[1])
+    monkeypatch.setattr(
+        map_nav.zuoqi, "close_feixingyuqi_panel",
+        lambda win: (events.append("close"),
+                     (True, "飞行驭器面板已关闭"))[1])
 
     class _W:
         def capture(self, force_activate=False):
@@ -379,6 +390,7 @@ def test_special_dialog_entry_orders_plaque_and_switches(monkeypatch):
 
     def fake_click(win, x, y, **kw):
         state["plaque_clicks"].append((x, y))
+        events.append(("click", x, y))
         state["dialog"] = True
         state["avatar"] = 0.55 if len(state["plaque_clicks"]) == 1 else 1.0
 
@@ -402,7 +414,9 @@ def test_special_dialog_entry_orders_plaque_and_switches(monkeypatch):
     ok, info = map_nav._enter_special_by_dialog(
         _W(), "老君丹房", entry, lambda m: None)
     assert ok and "老君丹房" in info
+    assert events[:2] == ["land", "close"]   # 先降落+关面板，再找牌匾
     assert state["plaque_clicks"] == [(300, 400), (200, 500)]
+    assert events[2:] == [("click", 300, 400), ("click", 200, 500)]
     assert state["options"] == ["我还是去找别的使者吧", "天宫"]
 
     # 找不到牌匾 → 明确失败
