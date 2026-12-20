@@ -115,6 +115,16 @@ def test_xj_dialog_present_short_keyword():
     assert wubei._xj_dialog_present(reveal) is True
     unrelated = [("阴都大帝：尔等何人", (400, 300, 900, 340), 0.9)]
     assert wubei._xj_dialog_present(unrelated) is False
+    # 开打对话框判定（2026-12-16 12:50 金兜洞 B 处误判：白色正文被当
+    # 开打框→置目标已确认→替换任务）；必须是对话框区的绿字选项行
+    white = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert wubei._xj_fight_dialog_open(reveal, white) is False
+    assert wubei._xj_fight_dialog_open(reveal, None) is False
+    green = np.zeros((831, 1378, 3), dtype=np.uint8)
+    rect = (700, 500, 860, 530)
+    green[rect[1]:rect[3], rect[0]:rect[2]] = (0, 200, 0)  # RGB 绿
+    assert wubei._xj_fight_dialog_open(
+        [("证明实力", rect, 0.95)], green) is True
 
 
 # ---- 显形镜：到达锚点/地图门/翻侧上限（2026-11-11 半路用镜修复） ----
@@ -352,14 +362,25 @@ def test_manual_template_fight_dialog_dismissed_before_template(monkeypatch):
 
 def test_manual_template_fight_multi_template_prefers_target_name(monkeypatch):
     """多个「任务」模板候选（常驻 NPC 独角兕 + 显形目标白龙马）：
-    按黄字目标名位置排序，离目标名最近的候选先点（2026-12-16 金兜洞）。"""
+    先按 Alt+4 隐藏玩家昵称再 OCR 目标名（用户 2026-12-20），按黄字
+    目标名位置排序，离目标名最近的候选先点（2026-12-16 金兜洞）。"""
     clock, clicks = _xj_manual_dialog_env(monkeypatch, [])
     monkeypatch.setattr(wubei, "dialog_frame_score", lambda img: 0.0)
     pts = [(0.973, 1016, 185), (0.968, 866, 265)]
     monkeypatch.setattr(wubei.game_map, "match_frame_all",
                         lambda *a, **k: list(pts))
-    monkeypatch.setattr(wubei.world_target, "find_named_points",
-                        lambda img, names, **k: [("白龙马", (850, 345))])
+    events = []
+    wubei.app_utils.reset_alt4_clear()
+    monkeypatch.setattr(
+        wubei.app_utils, "press_alt4_clear",
+        lambda win, prefix="": events.append(("alt4", prefix))
+        or "已按 Alt+4 完全清屏")
+
+    def fake_named(img, names, **k):
+        events.append(("ocr", tuple(names)))
+        return [("白龙马", (850, 345))]
+
+    monkeypatch.setattr(wubei.world_target, "find_named_points", fake_named)
     tried = []
 
     def fake_try(win, pts2, preferred_pt=None, source="任务模板", window=None,
@@ -372,6 +393,8 @@ def test_manual_template_fight_multi_template_prefers_target_name(monkeypatch):
         _FakeWin(), expect_bailongma=True, target_names=("白龙马",), wait=1.0)
     assert ok is True and hit == (866, 265)      # 白龙马任务牌先点
     assert tried[0][0] == (0.968, 866, 265)
+    assert events[0][0] == "alt4" and events[0][1].startswith("[五倍]")
+    assert events[1] == ("ocr", ("白龙马",))      # Alt+4 先于目标名 OCR
     # 目标名未识别：保持分数顺序（误点对话框由候选循环关闭后换下一候选）
     monkeypatch.setattr(wubei.world_target, "find_named_points",
                         lambda *a, **k: [])
@@ -420,69 +443,26 @@ def _step_aside_env(monkeypatch, pos, after_pos, tpl_pts=(), named=(),
     return moved, tried
 
 
-def _manual_alt_ocr_env(monkeypatch, points):
-    """装配 _manual_template_fight 的「模板→Alt+A→名字 OCR」兜底场景。"""
-    clock = _FakeClock()
-    monkeypatch.setattr(wubei, "time", clock)
-    monkeypatch.setattr(wubei, "log", lambda *a, **k: None)
-    state = {"battle": False}
+def test_step_aside_rescan_presses_alt4_again_after_walking(monkeypatch):
+    """走开一段距离后 Alt+4 暂时屏蔽自动恢复：重扫 OCR 名字前重新按一次。
 
-    def _is_battle(img):
-        return state["battle"]
-
-    monkeypatch.setattr(wubei, "is_in_battle_frame", _is_battle)
-    monkeypatch.setattr(wubei, "dialog_frame_score", lambda img: 0.0)
-    monkeypatch.setattr(wubei.game_map, "match_frame_all",
-                        lambda *a, **k: [])
-    monkeypatch.setattr(wubei.game_map, "ocr_region",
-                        lambda img, region: ([], None))
-    monkeypatch.setattr(wubei, "_manual_close_block_dialog",
-                        lambda *a, **k: False)
-    monkeypatch.setattr(wubei, "_xj_fight_dialog_open",
-                        lambda items, img_np=None: False)
-    hotkeys = []
-    monkeypatch.setattr(wubei.app_utils, "press_alt_hotkey",
-                        lambda win, key, label, prefix="": (
-                            hotkeys.append(key) or (True, "alt")))
-    clicked = []
-    point_values = set(points.values())
-
-    def _click(win, x, y, **k):
-        clicked.append((x, y))
-        if (x, y) in point_values:
-            state["battle"] = True  # 点中名字后进入战斗
-
-    monkeypatch.setattr(wubei, "human_click", _click)
-    monkeypatch.setattr(wubei, "move_away", lambda win: None)
-    monkeypatch.setattr(wubei, "_manual_wait_battle_end",
-                        lambda win: (True, "战斗已结束（手动寻路回合）"))
-    named = []
-
-    def _named(img, names, **k):
-        named.append(list(names))
-        return [(t, pt) for t, pt in points.items()]
-
-    monkeypatch.setattr(wubei.world_target, "find_named_points", _named)
-    # 走开重扫单独用例覆盖；本环境保持「模板→Alt+A→名字 OCR」原链路
-    monkeypatch.setattr(wubei, "_manual_step_aside_rescan",
-                        lambda *a, **k: (False, "", None))
-    return state, hotkeys, clicked, named
-
-
-def test_xj_fight_dialog_open_requires_green_option():
-    """显形对话正文含「消灭它」不是开打对话框（2026-12-16 12:50 金兜洞
-    B 处误判：白色正文被当开打框→置目标已确认→替换任务）；必须是对话
-    框区的绿字选项行才算打开。"""
-    reveal = [("那妖怪已经显形了，查看任务栏提示，速速前去，与同伴们一起消灭它吧！",
-               (437, 383, 927, 402), 0.95)]
-    white = np.zeros((831, 1378, 3), dtype=np.uint8)
-    assert wubei._xj_fight_dialog_open(reveal, white) is False
-    assert wubei._xj_fight_dialog_open(reveal, None) is False
-    green = np.zeros((831, 1378, 3), dtype=np.uint8)
-    rect = (700, 500, 860, 530)
-    green[rect[1]:rect[3], rect[0]:rect[2]] = (0, 200, 0)  # RGB 绿
-    assert wubei._xj_fight_dialog_open(
-        [("证明实力", rect, 0.95)], green) is True
+    走开前已按过 Alt+4（站定扫描），走开走动后自动解除；ensure 按走动
+    复位标记重按（用户 2026-12-20：移动一段距离查名称时也先 Alt+4）。
+    """
+    presses = []
+    wubei.app_utils.reset_alt4_clear()
+    monkeypatch.setattr(
+        wubei.app_utils, "press_alt4_clear",
+        lambda win, prefix="": presses.append(prefix)
+        or "已按 Alt+4 完全清屏")
+    assert wubei.app_utils.ensure_alt4_clear(_FakeWin())[0] is True
+    _moved, _tried = _step_aside_env(
+        monkeypatch, ("宝象国", 90, 84), ("宝象国", 96, 84),
+        named=[("白龙马", (850, 345))])
+    ok, _info, hit = wubei._manual_step_aside_rescan(
+        _FakeWin(), ("宝象国", 90, 84), ["白龙马"])
+    assert ok is True and hit == (850, 345)
+    assert len(presses) == 2   # 走开前 1 次 + 走开后重扫 1 次
 
 
 def test_manual_try_task_points_closes_wrong_dialog_then_next(monkeypatch):

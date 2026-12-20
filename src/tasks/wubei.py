@@ -2309,6 +2309,7 @@ def _manual_navigate(win, map_name, coord):
     """手动寻路到目标地图坐标；组号队员血蓝 pass 在位移启动后插队。"""
     _manual_phase(f"寻路 → {map_name} {tuple(coord)}")
     debug_overlay.set_phase("手动寻路")
+    app_utils.reset_alt4_clear()  # 寻路走动后 Alt+4 暂时屏蔽自动恢复
     ok, info = map_nav.navigate_to_map_coordinate(
         win, map_name, coord[0], coord[1],
         log_fn=lambda m: log(f"[五倍][手动] {m}", "INFO"),
@@ -2324,6 +2325,7 @@ def _manual_wait_battle_end(win):
     ok, info = _wait_battle_end(win, timeout=MANUAL_BATTLE_TIMEOUT)
     if not ok:
         return False, info
+    app_utils.reset_alt4_clear()  # 战斗走位后 Alt+4 暂时屏蔽自动恢复
     pos = None
     for _ in range(3):
         pos = game_map.read_map_position(win)
@@ -2549,7 +2551,7 @@ def _manual_try_task_points(win, pts, preferred_pt=None, source="任务模板",
     return False, f"{source}候选全部点击后未触发战斗", None
 
 
-def _prefer_candidates_by_name(pts, img, names):
+def _prefer_candidates_by_name(win, pts, img, names):
     """多个任务模板候选时按世界区目标名位置排序（离目标名最近的排最前）。
 
     显形镜用镜后场上除显形目标（白龙马）外，常驻 NPC 头顶的通用「任务」
@@ -2557,10 +2559,17 @@ def _prefer_candidates_by_name(pts, img, names):
     0.973 > 白龙马 0.968，先点独角兕弹出 NPC 对话框）。目标名是黄字，
     按候选到目标名点击点的距离排序优先点显形目标；目标名未识别（被
     遮挡/漏读）时保持原分数顺序（误点对话框由候选循环关闭后换下一候选）。
+    目标名 OCR 前先按 Alt+4 隐藏玩家昵称（用户 2026-12-20：减少名字
+    叠绘干扰，站定期间只按一次）；按下后重新截帧再 OCR。
     """
     names = [n for n in (names or ()) if n]
     if img is None or not names or len(pts) < 2:
         return pts
+    pressed, _alt4_info = app_utils.ensure_alt4_clear(win, prefix=_phase_tag)
+    if pressed:
+        fresh = win.capture(force_activate=False)
+        if fresh is not None:
+            img = fresh
     named = world_target.find_named_points(img, names, yellow_only=True)
     if not named:
         return pts
@@ -2672,6 +2681,9 @@ def _manual_name_ocr_fight(win, names, preferred_pt=None,
     names = [n for n in (names or ()) if n]
     if not names:
         return False, "无目标名", None
+    # OCR 目标名字前 Alt+4 隐藏玩家昵称（用户 2026-12-20：减少名字叠绘
+    # 干扰；站定期间只按一次，走动后自动恢复）
+    app_utils.ensure_alt4_clear(win, prefix=_phase_tag)
     img = win.capture(force_activate=False)
     pts = []
     edge = None
@@ -2768,6 +2780,8 @@ def _manual_step_aside_rescan(win, dest, names):
             # 白龙马任务无暗雷（用户 2026-12-14）：出现战斗即任务战斗，
             # 交调用方等战斗结束收尾（不能按未命中继续 Alt+A/点名字）
             return False, _STEP_ASIDE_BATTLE, None
+        if state != "stuck":
+            app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
         cur = moved_pos or cur
         if state == "stuck":
             _manual_phase(f"{how or '步点'} 未走动，换下一个方向")
@@ -2791,7 +2805,7 @@ def _manual_step_aside_rescan(win, dest, names):
                 threshold=XIANXINGJING_BTN_THRESHOLD)
             if pts:
                 if len(pts) > 1 and names:
-                    pts = _prefer_candidates_by_name(pts, img2, names)
+                    pts = _prefer_candidates_by_name(win, pts, img2, names)
                 _manual_phase(f"走开后重扫到任务模板 {len(pts)} 处候选")
                 ok, info, hit = _manual_try_task_points(
                     win, pts, window=MANUAL_CAND_WAIT_ALT)
@@ -3002,7 +3016,7 @@ def _manual_template_fight(win, preferred_pt=None, wait=None,
             if expect_bailongma and len(pts) > 1:
                 # 多候选：场上有常驻 NPC 的通用「任务」牌，按目标名位置
                 # 优先点显形目标（2026-12-16 金兜洞独角兕同屏两个任务牌）
-                pts = _prefer_candidates_by_name(pts, img, names)
+                pts = _prefer_candidates_by_name(win, pts, img, names)
             return _manual_try_task_points(
                 win, pts, preferred_pt,
                 # Alt+A 复查阶段（修罗 Alt+A 标记扫描同档）用长窗 3.5s；
@@ -3508,6 +3522,7 @@ def _click_xianxingjing_walk(win, items, img_np, side="b"):
     log(f"[五倍] 显形镜：已点击寻路链接「{txt}」"
         f"{'A' if side == 'a' else 'B'} 侧 @({cx},{cy})", "SYS")
     move_away(win)
+    app_utils.reset_alt4_clear()  # 寻路走动后 Alt+4 暂时屏蔽自动恢复
     return True
 
 
@@ -3910,6 +3925,7 @@ def _handle_xianxingjing_track(win, items, img_np):
             _xj_stable = 0
             _xj_move_stuck = 0
             _xj_flip_count = 0
+            app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
         else:
             _xj_move_stuck += 1
             if _xj_move_stuck >= XIANXINGJING_MOVE_STUCK_MAX:

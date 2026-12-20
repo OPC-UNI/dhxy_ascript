@@ -461,6 +461,37 @@ def _shadu_win():
     return _FakeWin([_pil(_noise_bgr(seed=20261115))])
 
 
+def test_shadu_scan_npc_presses_alt4_only_before_text_ocr(monkeypatch):
+    """模板命中不按 Alt+4（玩家名字不会挡住 NPC 本体模板）；模板未命中
+    走文字名字 OCR 前才按 Alt+4 隐藏玩家昵称（用户 2026-12-20）。"""
+    from src.core import app_utils
+    events = []
+    app_utils.reset_alt4_clear()
+    monkeypatch.setattr(
+        _mw_shadu.app_utils, "press_alt4_clear",
+        lambda win, prefix="": events.append(("alt4", prefix))
+        or "已按 Alt+4 完全清屏")
+    frame = np.zeros((20, 20, 3), np.uint8)
+    monkeypatch.setattr(_mw_shadu.game_map, "best_match_np",
+                        lambda frame, icon, region=None: (0.95, (500, 300)))
+    pt, info = _mw_shadu._shadu_scan_npc(_FakeWin([frame]))
+    assert pt == (500, 300) and "模板命中" in info
+    assert events == []          # 模板命中：不按 Alt+4
+    # 模板未命中 → Alt+4 后 OCR 文案
+    monkeypatch.setattr(_mw_shadu.game_map, "best_match_np",
+                        lambda frame, icon, region=None: (0.2, None))
+
+    def _locate(img):
+        events.append(("locate",))
+        return (640, 280), "文案找到「沙都修罗」", [], None
+
+    monkeypatch.setattr(_mw_shadu, "_shadu_locate_frame", _locate)
+    app_utils.reset_alt4_clear()
+    pt, _info = _mw_shadu._shadu_scan_npc(_FakeWin([frame]))
+    assert pt == (640, 280)
+    assert events == [("alt4", "[名望]"), ("locate",)]
+
+
 # ---- 蛟魔探秘钓鱼失败重试（关面板 X → 点任务追踪重走，用户 2026-11-17）----
 def _diaoyu_fail_frame(seed=20261117, x_visible=True):
     """合成失败结果面板帧：标题/「游戏失败」/X 模板按真机坐标贴入。"""
@@ -537,22 +568,8 @@ def test_seal_no_use_when_stationary_at_start(monkeypatch):
     assert state["click"] == 1            # 4 轮询无位移 → 点当前封印链接
     assert mingwang._seal_need_move is True
     mingwang._reset_seal_state()
-
-
-def _seal_frame_red_green(fire_red=True, wood_red=False):
-    """火藏/木藏链接着色帧（游戏纯色：亮绿 (0,255,0) / 红 (255,0,0)）。"""
-    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
-    frame[248:274, 110:178] = (255, 0, 0) if fire_red else (0, 255, 0)
-    frame[248:274, 185:222] = (255, 0, 0) if wood_red else (0, 255, 0)
-    return frame
-
-
-def test_seal_parse_links_dynamic_elements():
-    """封印点从追踪文案动态解析（五行任选两个，2026-11-17 实机）。
-
-    实机已见「金藏+土藏」「水藏+火藏」「火藏+木藏」；OCR 形近字归一
-    （全→金、未/本→木、士→土、灭→火）；追踪拆行不影响（签名拼接无换行）。
-    """
+    # 封印点从追踪文案动态解析（五行任选两个，实机已见金土/水火/火木；
+    # OCR 形近字归一 全→金、未/本→木、士→土、灭→火；追踪拆行不影响）
     assert mingwang._seal_parse_links(
         "山河名望在五庄观找到金藏之位和土藏") == ["金", "土"]
     assert mingwang._seal_parse_links(
@@ -561,6 +578,14 @@ def test_seal_parse_links_dynamic_elements():
     assert mingwang._seal_parse_links("找到全藏之位和士藏") == ["金", "土"]
     assert mingwang._seal_parse_links("找到火藏之位和未藏") == ["火", "木"]
     assert mingwang._seal_parse_links("没有链接的文案") == []
+
+
+def _seal_frame_red_green(fire_red=True, wood_red=False):
+    """火藏/木藏链接着色帧（游戏纯色：亮绿 (0,255,0) / 红 (255,0,0)）。"""
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    frame[248:274, 110:178] = (255, 0, 0) if fire_red else (0, 255, 0)
+    frame[248:274, 185:222] = (255, 0, 0) if wood_red else (0, 255, 0)
+    return frame
 
 
 # ---- 领取入口链（自动对话框模式）：等绿色选项，绝不发生世界点击 ----

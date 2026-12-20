@@ -293,12 +293,13 @@ def keyboard_ok(win=None):
 
 
 def press_alt4_clear(win, prefix=""):
-    """按 Alt+4 完全清屏（隐藏昵称/界面元素，防遮挡画面识别与点击）。
+    """按 Alt+4 完全清屏（屏蔽所有玩家昵称/界面元素，防遮挡画面识别与点击）。
 
-    任务领取前使用（名望 2026-11-10、种族比武 2026-11-12 用户规则）。
-    静默模式走消息投递（游戏窗口无需前台）；非静默走物理热键，按键前
-    校验游戏窗口在前台（非前台先激活再校验，仍失败跳过）。失败只记
-    WARN 不阻塞调用方；按键后等 0.3s 界面刷新。返回描述文案。
+    任务领取前（名望 2026-11-10、种族比武 2026-11-12）、世界区名字
+    OCR 前（修罗/五倍手动寻路、白龙马、沙都修罗、阿旺，2026-12-20）
+    使用。静默模式走消息投递（游戏窗口无需前台）；非静默走物理热键，
+    按键前校验游戏窗口在前台（非前台先激活再校验，仍失败跳过）。失败
+    只记 WARN 不阻塞调用方；按键后等 0.3s 界面刷新。返回描述文案。
     """
     tag = f"{prefix} " if prefix else ""
     if _SILENT_CLICK:
@@ -326,6 +327,35 @@ def press_alt4_clear(win, prefix=""):
     log(f"{tag}已按 Alt+4 完全清屏", "SYS")
     time.sleep(0.3)  # 等界面隐藏渲染
     return "已按 Alt+4 完全清屏"
+
+
+# Alt+4 为「暂时屏蔽」：按一次隐藏所有玩家昵称，人物走动或再次按下
+# 即解除（游戏 2023-06 维护调整；用户 2026-12-20 确认走动自动恢复、
+# 不需要恢复操作）。同一站定期间重复按会取消屏蔽，故用 ensure 记住
+# 已按状态，人物走动后调用 reset 清除标记。
+_alt4_clear_active = False
+
+
+def ensure_alt4_clear(win, prefix=""):
+    """确保 Alt+4 隐藏玩家昵称已生效（站立期间只按一次，防连按取消）。
+
+    返回 (是否本次按下, 描述)。已按过且未走动时不重复按；人物走动后
+    Alt+4 自动恢复，走动方须调用 reset_alt4_clear() 后才会重新按。
+    """
+    global _alt4_clear_active
+    if _alt4_clear_active:
+        return False, "Alt+4 清屏已生效（站定期间不重复按）"
+    desc = press_alt4_clear(win, prefix=prefix)
+    if "失败" in desc or "未发送" in desc:
+        return False, desc
+    _alt4_clear_active = True
+    return True, desc
+
+
+def reset_alt4_clear(win=None):
+    """清除 Alt+4 清屏生效标记（人物走动后暂时屏蔽自动恢复）。"""
+    global _alt4_clear_active
+    _alt4_clear_active = False
 
 
 def press_alt_hotkey(win, key, label, prefix=""):

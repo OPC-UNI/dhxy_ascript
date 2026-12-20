@@ -188,11 +188,8 @@ def test_pochu_false_success_schedules_retry(monkeypatch):
         kezhan._pochu_armed_at = 0.0
         kezhan._pochu_last_check = 0.0
         kezhan._reset_pochu_fail_state()
-
-
-def test_close_pochu_fail_panel_refuses_normal_game(monkeypatch):
-    """面板在场但非失败结果态：绝不点 X（正常游戏中不得误关）。"""
-    import numpy as np
+    # 关失败面板前复核结果态：面板在场但非失败结果态（正常游戏中）
+    # 绝不点 X（防误关）
     clicks = []
 
     class _Win:
@@ -250,23 +247,6 @@ def test_awang_click_result_moved_not_success(monkeypatch):
         _AwangVerifyWin([object(), object()])) == "moved"
 
 
-# ---- 阿旺模板组：三模板统一阈值 0.72（2026-11-11 用户提供素材） ----
-class _AwangCaptureWin:
-    def capture(self, **k):
-        import numpy as np
-        return np.zeros((8, 8, 4), np.uint8)  # RGBA 帧，_find_awang 截前 3 通道
-
-
-def _awang_templates_present(monkeypatch, missing=()):
-    monkeypatch.setattr(kezhan.game_map, "template_size",
-                        lambda icon: None if icon in missing else (24, 36))
-
-
-def _awang_scores(monkeypatch, scores):
-    monkeypatch.setattr(kezhan.game_map, "best_match_np",
-                        lambda frame, icon: scores[icon])
-
-
 # ---- 阿旺名字世界区 OCR（2026-11-19 参考星魂归位场景标签条带扫法） ----
 class _AwangFrameWin:
     def capture(self, **k):
@@ -274,28 +254,28 @@ class _AwangFrameWin:
         return np.zeros((831, 1378, 3), np.uint8)
 
 
-def _patch_awang_ocr(monkeypatch, items):
-    seen = []
-
-    def _ocr(img, bands):
-        seen.append(bands)
-        return items, None
-
+def test_find_awang_by_ocr_presses_alt4_before_ocr(monkeypatch):
+    """阿旺名字 OCR 前先按 Alt+4 隐藏玩家昵称（用户 2026-12-20：减少
+    名字叠绘对金字标签 OCR 的干扰）。"""
+    events = []
+    kezhan.app_utils.reset_alt4_clear()
+    monkeypatch.setattr(
+        kezhan.app_utils, "press_alt4_clear",
+        lambda win, prefix="": events.append(("alt4", prefix))
+        or "已按 Alt+4 完全清屏")
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
     monkeypatch.setattr(kezhan, "_track_panel_region",
                         lambda img: (0, 200, 260, 600))
+
+    def _ocr(img, bands):
+        events.append(("ocr", bands))
+        return [("阿旺", (900, 400, 950, 420), 0.95)], None
+
     monkeypatch.setattr(kezhan.game_map, "ocr_regions", _ocr)
-    return seen
-
-
-# ---- 金色名字标签兜底（2026-11-24 比武场实测：金色小字 1x 时好时坏） ----
-def _gold_label_frame(x=976, y=621, w=37, h=13, color=(244, 243, 122)):
-    """构造含一个金色名字标签（实测阿旺标签尺寸/颜色）的 1378x831 假帧。"""
-    import numpy as np
-    from PIL import Image
-    img = np.zeros((831, 1378, 3), np.uint8)
-    img[y:y + h, x:x + w] = color
-    return Image.fromarray(img)
+    pt = kezhan._find_awang_by_ocr(_AwangFrameWin())
+    assert pt == (925, 410)
+    assert events[0] == ("alt4", "[客栈]")
+    assert events[1][0] == "ocr"
 
 
 # ---- 音律小游戏：动态追亮点（2026-11-13 用户规则 + 实机验证） ----

@@ -83,6 +83,30 @@ def test_user_abort_is_base_exception_not_swallowed():
             pytest.fail("except Exception 不应吞掉 UserAbort")
 
 
+def test_ensure_alt4_clear_presses_once_until_reset(monkeypatch):
+    """Alt+4 为暂时屏蔽：站定期间只按一次（连按会取消屏蔽），人物走动
+    reset 后才重按；按键失败不置生效标记（下次仍重试）。"""
+    presses = []
+    app_utils.reset_alt4_clear()
+    monkeypatch.setattr(
+        app_utils, "press_alt4_clear",
+        lambda win, prefix="": presses.append(prefix)
+        or "已按 Alt+4 完全清屏")
+    win = _FakeWin()
+    assert app_utils.ensure_alt4_clear(win, prefix="[测]")[0] is True
+    assert app_utils.ensure_alt4_clear(win, prefix="[测]")[0] is False
+    assert len(presses) == 1
+    app_utils.reset_alt4_clear()  # 走动后自动恢复
+    assert app_utils.ensure_alt4_clear(win)[0] is True
+    assert len(presses) == 2
+    app_utils.reset_alt4_clear()
+    monkeypatch.setattr(
+        app_utils, "press_alt4_clear",
+        lambda win, prefix="": "游戏窗口未在前台（激活失败），Alt+4 清屏未发送")
+    assert app_utils.ensure_alt4_clear(win)[0] is False
+    assert app_utils.ensure_alt4_clear(win)[0] is False
+
+
 # ---- 静默点击模式（2026-11-03 静默修罗领取/巫医：点击走消息通道） ----
 
 

@@ -81,7 +81,9 @@ DIALOG_TIMEOUT = 10                 # 等待对话框出现的超时（秒）
 #     对话框区 OCR 里，只看文字会把「没开对话框」判成「选项已出现」；
 #     点击前再复检一次，防 0.3s 渲染等待内对话框关闭。
 CLAIM_STILL_POLL_INTERVAL = 0.3     # 站定轮询间隔（秒）
-CLAIM_STILL_TIMEOUT = 6.0           # 站定等待上限（秒）；超时按本轮失败返回
+# 站定等待上限（秒）：纯像素路径 ~0.6s 即通过；背景动画误判走坐标复核
+# （3s 后开始 + 两次读数间隔 1.2s，读数失败重试再 +1.2s）需要余量
+CLAIM_STILL_TIMEOUT = 10.0          # 超时按本轮失败返回
 # ---- 监天盘子任务（追踪文案「使用监天盘寻找石妖踪迹」出现即触发）----
 JIANTIANPAN_TRACK_TEXT = "使用监天盘寻找石妖踪迹"  # 任务追踪触发文案
 JIANTIANPAN_MAP_NAME = "火云戈壁"                  # 目标地图（世界地图标签见 map.WORLD_MAP_LABELS）
@@ -101,7 +103,7 @@ JIANTIANPAN_REDO_INTERVAL = 20                    # 流程失败后最短重做�
 _jiantianpan_last_done = 0.0                      # 上次流程执行时间戳
 # 每日次数已满文案、遮挡对话框处理（其余对话常量已由 follow 引擎内置）
 from ..device.dialog_common import (DAILY_LIMIT_TEXT, DAILY_LIMIT_INFO,
-                            clear_blocking_dialog, MoveWatch)
+                            clear_blocking_dialog, WalkGuard)
 # 每日任务次数已满的对话文案（出现即结束任务循环）
 # 封印机关 / 锄遗聚宝的常量与纯检测逻辑见 minigames/jiguan.py、
 # minigames/chuyijuebao.py（触发与阻塞循环仍在本任务模块）
@@ -228,20 +230,23 @@ def wait_arrive(win, timeout=ARRIVE_TIMEOUT):
 def _wait_claim_still(win, timeout=CLAIM_STILL_TIMEOUT):
     """到达领取点后等待人物站定。返回 (是否站定, 描述)。
 
-    位置文字区像素比对（MoveWatch，零 OCR，~0.1ms/次）：寻路刚结束或
-    仍在移动时点领取按钮，点击会落到游戏世界重新指定目的地——人物被
-    带走、领取对话框随之关闭（2026-11-13 实机：回到领取点后又走开到
-    [117,136]，下一轮才领到）。判据与剧情点屏推进同一套（位置区连续
-    不变轮询数 STORY_MOVE_STATIC_POLLS）。
+    位置文字区像素比对（MoveWatch，零 OCR，~0.1ms/次）为直接信号：
+    寻路刚结束或仍在移动时点领取按钮，点击会落到游戏世界重新指定
+    目的地——人物被带走、领取对话框随之关闭（2026-11-13 实机：回到
+    领取点后又走开到 [117,136]，下一轮才领到）。
 
-    超时返回 False，调用方按本轮失败处理——下一轮重读位置坐标后正常
-    寻路/领取，自愈且不会把人物带走（比「边移动边点」安全）。
+    像素判「移动」持续 STORY_MOVE_VERIFY_AFTER 秒后由 WalkGuard 做地图
+    坐标 OCR 复核（连续两次读数一致=背景动画导致像素误判、人物实际
+    站定）：2026-12-20 洛阳城 [91,123] 实测位置标签背后屋顶纹理逐帧
+    微动，像素帧差恒 0.47~0.66 > 0.3 阈值，旧版纯像素判定每轮都超时
+    卡死（坐标 OCR 始终 [91,123]、领取按钮已在场）。超时返回 False，
+    调用方按本轮失败处理（下一轮自愈，不会把人物带走）。
     """
-    watch = MoveWatch()
+    guard = WalkGuard()
     deadline = time.time() + timeout
     while time.time() < deadline:
         img = win.capture(force_activate=False)
-        if img is not None and watch.walking(win, img) is False:
+        if img is not None and guard.walking(win, img) is False:
             return True, "人物已站定"
         time.sleep(CLAIM_STILL_POLL_INTERVAL)
     return False, "到达后人物仍未站定（寻路未停），本轮不点击领取以免被带走"
@@ -453,7 +458,6 @@ def navigate_to_task(win):
     # 游戏世界重新指定目的地——人物被带走、领取对话框关闭，本轮必失败
     ok, info = _wait_claim_still(win)
     if not ok:
-        log(f"[玄枢轶闻] {info}", "WARN")
         return False, info, None
 
     # 领取任务（按钮随站位渲染位置变化，必须识图定位，不缓存）

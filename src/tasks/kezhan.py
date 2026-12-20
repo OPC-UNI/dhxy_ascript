@@ -1290,6 +1290,9 @@ def _find_awang_by_ocr(win):
     了」）是白/绿字，金像素检查拒绝，不会误点。
     """
     global _awang_ocr_lines
+    # OCR 名字前先按 Alt+4 隐藏玩家昵称（用户 2026-12-20：减少名字叠绘
+    # 干扰；站定期间只按一次，走动后自动恢复）
+    app_utils.ensure_alt4_clear(win, prefix="[客栈]")
     img = win.capture(force_activate=False)
     if img is None:
         return None
@@ -1551,6 +1554,7 @@ def _check_awang(win):
             # 重点——实机走近后点交互点对话框 0.989。
             log("[客栈] 点击后人物起步（未弹对话），等走完后走近重点", "SYS")
             _wait_awang_arrival(win)
+            app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
         else:
             # 点击无响应：屏幕 x 中间区不等于实际距离够近（2026-11-27
             # 比武场实测：阿旺在台阶上、离人物远，点 NPC 人物不走也无
@@ -1588,6 +1592,7 @@ def _check_awang(win):
     human_click(win, ap[0], ap[1], button="secondary")
     log(f"[客栈] 已右键点击阿旺{side}侧 {AWANG_APPROACH_OFFSET}px 走近 @({ap[0]},{ap[1]})", "SYS")
     _wait_awang_arrival(win)
+    app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
     pt, _ = _locate()
     if pt is None:
         # 走近后阿旺被人物/队友完全盖住（模板与名字 OCR 均未命中）：
@@ -1635,6 +1640,7 @@ def _walk_to_luoyang_pos(win, target_pos, timeout, desc, map_coord=None):
         return False, info
     log(f"[客栈] 已按坐标 {map_coord} 点击洛阳城地图点，前往{desc}",
         "SYS")
+    app_utils.reset_alt4_clear()  # 寻路走动后 Alt+4 暂时屏蔽自动恢复
     time.sleep(1.0)  # 等待自动寻路启动
     close_scene_panels(win, "客栈")
     # 等待到达目标附近

@@ -3,6 +3,7 @@ import time
 
 import numpy as np
 
+from ...core import app_utils
 from ...core.app_utils import log, human_click, norm_text
 from ...device import map as game_map
 from ...device import map_nav
@@ -269,6 +270,18 @@ def _shadu_wait_arrive(win, target, timeout=SHADU_ARRIVE_TIMEOUT):
     return False, f"等待到达超时（{timeout}s）"
 
 
+def _shadu_template_match(img):
+    """模板匹配「沙都修罗」NPC 本体；返回 (点击点或 None, 匹配分)。
+
+    玩家名字不会挡住 NPC 本体模板（只挡文字名字），模板路径无需 Alt+4。
+    """
+    score, tpt = game_map.best_match_np(_bgr_frame(img), SHADU_NPC_ICON,
+                                        region=SHADU_WORLD_BAND)
+    if score >= SHADU_NPC_THRESHOLD:
+        return (int(tpt[0]), int(tpt[1])), score
+    return None, score
+
+
 def _shadu_locate_frame(img):
     """单帧定位「沙都修罗」：模板优先，未命中查两段 OCR 文案。
 
@@ -276,11 +289,10 @@ def _shadu_locate_frame(img):
     (点击点或 None, 描述, items, panel_rect)，items/panel_rect 供
     失败诊断与调用方复用（追点循环同一帧只定位一次）。
     """
-    score, tpt = game_map.best_match_np(_bgr_frame(img), SHADU_NPC_ICON,
-                                        region=SHADU_WORLD_BAND)
-    if score >= SHADU_NPC_THRESHOLD:
-        return (int(tpt[0]), int(tpt[1])), \
-            f"模板命中「{SHADU_NPC_TEXT}」（匹配 {score:.3f}）", [], None
+    tpt, score = _shadu_template_match(img)
+    if tpt is not None:
+        return tpt, f"模板命中「{SHADU_NPC_TEXT}」（匹配 {score:.3f}）", \
+            [], None
     panel_rect = _shadu_panel_rect(img)
     items, _ = game_map.ocr_regions(img, SHADU_NPC_BANDS)
     match = _shadu_npc_match(items, panel_rect)
@@ -306,6 +318,9 @@ def _shadu_scan_npc(win, timeout=SHADU_NPC_SCAN_TIMEOUT):
     每轮询只截一帧并复用给模板/OCR/面板定位（见 _shadu_locate_frame）。
     OCR 走 SHADU_NPC_BANDS 两段（均为原尺寸检出，见常量注释），扫描
     为限频链路（全链失败 5s 后重试），双段成本可接受。
+    模板未命中、将走 OCR 文案前才按 Alt+4 隐藏玩家昵称（用户 2026-12-20：
+    名字只挡文字名字不挡模板，模板命中不白付 0.3s；站定期间只按一次，
+    走动后自动恢复）。
     """
     deadline = time.time() + timeout
     lines = []
@@ -315,6 +330,16 @@ def _shadu_scan_npc(win, timeout=SHADU_NPC_SCAN_TIMEOUT):
         if img is None:
             time.sleep(SHADU_NPC_SCAN_INTERVAL)
             continue
+        tpt, score = _shadu_template_match(img)
+        if tpt is not None:
+            return tpt, f"模板命中「{SHADU_NPC_TEXT}」（匹配 {score:.3f}）"
+        pressed, _alt4_info = app_utils.ensure_alt4_clear(
+            win, prefix="[名望]")
+        if pressed:
+            img = win.capture(force_activate=False)
+            if img is None:
+                time.sleep(SHADU_NPC_SCAN_INTERVAL)
+                continue
         pt, info, items, panel_rect = _shadu_locate_frame(img)
         if pt is not None:
             return pt, info
@@ -500,6 +525,7 @@ def _shadu_patrol_step(win, pos):
                            f"{info}，继续下一个巡查点")
         log(f"[名望] 沙都修罗：全图巡查第 {n}/{total} 点，"
             f"前往{SHADU_MAP}[{target[0]},{target[1]}]", "SYS")
+        app_utils.reset_alt4_clear()  # 寻路走动后 Alt+4 暂时屏蔽自动恢复
         time.sleep(1.0)  # 等自动寻路启动
         close_scene_panels(win, "名望")
         arrived, ainfo = _shadu_wait_arrive(win, target)
@@ -611,6 +637,7 @@ def _shadu_search_npc(win):
             log(f"[名望] 沙都修罗：按坐标 {target} 点击第 "
                 f"{idx}/{len(SHADU_WAYPOINTS)} 个搜索点，"
                 f"前往{SHADU_MAP}[{target[0]},{target[1]}]", "SYS")
+            app_utils.reset_alt4_clear()  # 寻路走动后 Alt+4 暂时屏蔽自动恢复
         time.sleep(1.0)  # 等自动寻路启动
         close_scene_panels(win, "名望")
         arrived, ainfo = _shadu_wait_arrive(win, target)

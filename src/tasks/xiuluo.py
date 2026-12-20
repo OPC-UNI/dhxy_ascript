@@ -2550,6 +2550,7 @@ def _wait_manual_battle_end(win):
     ok, info = _wait_battle_end(win, timeout=MANUAL_BATTLE_TIMEOUT)
     if not ok:
         return False, info
+    app_utils.reset_alt4_clear()  # 战斗走位后 Alt+4 暂时屏蔽自动恢复
     pos = None
     for _ in range(3):
         pos = game_map.read_map_position(win)
@@ -2677,6 +2678,14 @@ def _ocr_name_candidates_and_fight(win):
         return _wait_manual_battle_end(win)
     if dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
         return False, "对话框在场，跳过名字 OCR 兜底"
+    # OCR 目标名字前 Alt+4 隐藏玩家昵称（用户 2026-12-20：减少名字叠绘
+    # 对「xx修罗」黄字 OCR 的干扰）；站定期间只按一次，走动后自动恢复
+    pressed, _alt4_info = app_utils.ensure_alt4_clear(
+        win, prefix="[修罗][手动]")
+    if pressed:
+        img = win.capture(force_activate=False)
+        if img is None:
+            return False, "截图失败，无法 OCR 名字兜底"
     targets = _scan_name_targets(win, img)
     if not targets:
         return False, "OCR 名字兜底未找到可点击的「xx修罗」"
@@ -2725,7 +2734,10 @@ def _ocr_name_candidates_and_fight(win):
         pos = pos2 if pos2 is not None else pos
         if moved:
             # 人物走动过：同帧算好的其余候选点击点已随镜头过期，重截帧
-            # 重扫（怪物本身不动，过期来自人物/镜头位移）
+            # 重扫（怪物本身不动，过期来自人物/镜头位移）。走动后
+            # Alt+4 暂时屏蔽自动恢复，重扫前需重新按一次（2026-12-20）
+            app_utils.reset_alt4_clear()
+            app_utils.ensure_alt4_clear(win, prefix="[修罗][手动]")
             img2 = win.capture(force_activate=False)
             if img2 is None:
                 break
@@ -2985,6 +2997,8 @@ def _step_aside_rescan(win, dest):
             # 修罗没有暗雷（用户 2026-12-03）：防御性中止，交调用方
             # 按原战斗流程收尾（不得当本回合完成）
             return False, "走开途中进入战斗"
+        if state != "stuck":
+            app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
         cur = moved_pos or cur
         if state == "stuck":
             log(f"[修罗][手动] {how or '步点'} 未走动，换下一个方向", "INFO")
@@ -3108,6 +3122,7 @@ def _manual_nav_round(win, dest, pos_hint=None):
     map_name, gx, gy = dest
     log(f"[修罗][手动] 目的地: {map_name} ({gx},{gy})，开始手动寻路", "SYS")
     debug_overlay.set_phase("手动寻路")
+    app_utils.reset_alt4_clear()  # 寻路走动后 Alt+4 暂时屏蔽自动恢复
     ok, info = map_nav.navigate_to_map_coordinate(
         win, map_name, gx, gy,
         log_fn=lambda m: log(f"[修罗][手动] {m}", "INFO"),

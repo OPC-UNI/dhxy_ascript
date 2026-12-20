@@ -201,26 +201,21 @@ def test_click_cancel_confirm_ignores_no_option(monkeypatch):
 
 # ---- 战斗失败判定（用户 2026-11-14：战后任务仍在 / 落轮回司） ----
 
-def test_on_battle_end_dead_in_lunhuisi(monkeypatch):
-    """战斗结束位置为轮回司：判定失败（死亡优先于任务消失确认）。"""
+def test_on_battle_end_failure_reasons(monkeypatch):
+    """战斗结束落轮回司=dead（死亡优先于任务消失确认）；看打战斗结束
+    任务仍在追踪（首帧后复核一次）=task。"""
     monkeypatch.setattr(xiuluo, "log", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo, "_battle_failed_reason", None)
+    monkeypatch.setattr(xiuluo, "_fight_via_kanda", True)
     monkeypatch.setattr(xiuluo.game_map, "read_map_position",
                         lambda w, img=None: ("轮回司", 38, 20))
-    monkeypatch.setattr(xiuluo, "_battle_failed_reason", None)
-    monkeypatch.setattr(xiuluo, "_fight_via_kanda", True)
     assert xiuluo._on_battle_end(_FakeWin(), _FakeWin().capture()) is True
     assert xiuluo._battle_failed_reason == "dead"
-
-
-def test_on_battle_end_task_present_after_kanda(monkeypatch):
-    """看打战斗结束任务仍在追踪（复核仍在）：判定失败。"""
     clock = _FakeClock()
     monkeypatch.setattr(xiuluo, "time", clock)
-    monkeypatch.setattr(xiuluo, "log", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo, "_battle_failed_reason", None)
     monkeypatch.setattr(xiuluo.game_map, "read_map_position",
                         lambda w, img=None: ("长安城东", 100, 120))
-    monkeypatch.setattr(xiuluo, "_battle_failed_reason", None)
-    monkeypatch.setattr(xiuluo, "_fight_via_kanda", True)
     monkeypatch.setattr(
         xiuluo, "_task_absent_in_frame",
         lambda img: (False, [("前往长安城东消灭修罗",
@@ -297,24 +292,21 @@ def _patch_arrival_dialog_env(monkeypatch, items, still_sec,
     return clicks
 
 
-def test_arrival_dialog_signal_no_click_while_moving(monkeypatch):
-    """人物可能仍在寻路（位置区像素在变）：不点屏。"""
+def test_arrival_dialog_signal_negatives_no_click(monkeypatch):
+    """人物可能仍在寻路（位置区像素在变）或绿字选项不认识（如取消确认）：
+    不点屏（防误选/误打断寻路）。"""
+    img = np.zeros((831, 1378, 3), np.uint8)
     items = [("提示文案", [450, 400, 900, 420], 0.9)]
     clicks = _patch_arrival_dialog_env(monkeypatch, items, 0.5)
-    img = np.zeros((831, 1378, 3), np.uint8)
     assert xiuluo._arrival_dialog_signal(
         None, img, ("灵兽村", 60, 60)) == (None, None)
     assert clicks == []
-
-
-def test_arrival_dialog_signal_unknown_option_dialog_no_click(monkeypatch):
-    """有绿字选项但不认识（如取消确认）：站定也不点屏（防误选）。"""
-    items = [("你真的要取消任务？", [450, 400, 900, 420], 0.9)]
-    clicks = _patch_arrival_dialog_env(monkeypatch, items, 5.0, green_row=True)
-    img = np.zeros((831, 1378, 3), np.uint8)
+    clicks2 = _patch_arrival_dialog_env(
+        monkeypatch, [("你真的要取消任务？", [450, 400, 900, 420], 0.9)],
+        5.0, green_row=True)
     assert xiuluo._arrival_dialog_signal(
         None, img, ("灵兽村", 60, 60)) == (None, None)
-    assert clicks == []
+    assert clicks2 == []
 
 
 # ---------------- 兼容无快捷寻路（手动寻路，用户 2026-11-20） ----------------
@@ -365,6 +357,49 @@ def test_click_markers_dialog_commits_no_other_markers(monkeypatch):
     assert not ok and "未进入战斗" in info
     assert clicks == [(300, 260)]  # 只点第一个标记，不再试第二个
     assert retry == [1]
+
+
+def test_ocr_name_candidates_presses_alt4_before_scan_and_after_move(
+        monkeypatch):
+    """名字 OCR 前先 Alt+4 隐藏玩家昵称；点名字后人物被带走（moved）等
+    站定重扫前再按一次（走动后暂时屏蔽自动恢复，用户 2026-12-20）。"""
+    xiuluo.app_utils.reset_alt4_clear()
+    events = []
+    monkeypatch.setattr(
+        xiuluo.app_utils, "press_alt4_clear",
+        lambda win, prefix="": events.append(("alt4", prefix))
+        or "已按 Alt+4 完全清屏")
+    monkeypatch.setattr(xiuluo, "log", lambda *a, **k: None)
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(
+        xiuluo, "human_click",
+        lambda win, x, y, **k: events.append(("click", (x, y))))
+    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
+                        lambda win, timeout: None)
+    monkeypatch.setattr(
+        xiuluo, "_wait_settle_or_dialog",
+        lambda win, timeout, last_pos: (None, ("龙窟一层", 12, 34)))
+    reads = iter([("龙窟一层", 10, 20), ("龙窟一层", 12, 34),
+                  ("龙窟一层", 12, 34)])
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda win, img=None: next(reads, ("龙窟一层", 12, 34)))
+    scans = []
+
+    def fake_scan(win, img):
+        scans.append(img)
+        events.append(("scan", len(scans)))
+        if len(scans) == 1:
+            return [("狂风修罗", (100, 150), (90, 160, 150, 188))]
+        return []
+
+    monkeypatch.setattr(xiuluo, "_scan_name_targets", fake_scan)
+    ok, info = xiuluo._ocr_name_candidates_and_fight(_FakeWin())
+    assert ok is False and "点击 1 次" in info
+    assert events == [("alt4", "[修罗][手动]"), ("scan", 1),
+                      ("click", (100, 150)),
+                      ("alt4", "[修罗][手动]"), ("scan", 2)]
 
 
 def test_wait_manual_battle_end_task_still_tracked(monkeypatch):

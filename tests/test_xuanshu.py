@@ -125,25 +125,15 @@ def _patch_gone_env(monkeypatch, region, occluded=False):
     return ocr_calls, logs
 
 
-def test_confirm_task_gone_panel_missing_is_done(monkeypatch):
-    """面板缺席即判任务结束（用户 2026-11-12 规则）。
-
-    「任务追踪消失=任务结束」：游戏在无追踪任务时把面板自动收起（只剩
-    左缘小箭头）——玄枢/五环/名望/客栈均如此；修罗/五倍的任务完成由
-    战斗驱动（战斗结束路径判定），不走这里。
-    """
+def test_confirm_task_gone_panel_missing_rules(monkeypatch):
+    """面板缺席即判任务结束（用户 2026-11-12 规则）；但其它大面板在场
+    （背包/地图/队伍/对话框）盖住追踪面板时不判完成（防「被盖住」误判，
+    证据帧照常 OCR，遮挡只在判定帧检查）。"""
     ocr_calls, logs = _patch_gone_env(monkeypatch, region=None)
     assert engine._confirm_task_gone(_GuardWin(), "常规玩法") is True
     assert ocr_calls  # 回退静态条带采集证据
     assert any("追踪面板不在场，按任务消失判定" in m for m, _ in logs)
 
-
-def test_confirm_task_gone_panel_missing_occluded_not_done(monkeypatch):
-    """面板缺席但其它大面板在场（背包/地图/队伍/对话框）→ 不判完成。
-
-    这些面板打开时会盖住追踪面板，标题条同样未命中——不排除遮挡会把
-    「被盖住」误判成任务完成。证据帧照常 OCR，遮挡只在判定帧检查。
-    """
     ocr_calls, logs = _patch_gone_env(monkeypatch, region=None, occluded=True)
     assert engine._confirm_task_gone(_GuardWin(), "常规玩法") is False
     assert ocr_calls  # 证据帧照常 OCR
@@ -447,5 +437,50 @@ def test_follow_battle_end_reclick_when_task_unchanged(monkeypatch):
     # 内层首轮 t=0.5 起为战斗帧，4 轮后 t=2.5 战斗线程确认结束；
     # 补点须在宽限期之后（等胜利推进的面板更新）
     assert clicks[1] >= 2.5 + engine.BATTLE_RECLICK_GRACE - 1e-9
+
+
+# ---- 领取前站定门（2026-12-20 洛阳城位置标签背景纹理动画卡死教训） ----
+# 位置区像素恒变化（屋顶纹理微动）但人物坐标不变：旧纯像素判定每轮
+# 超时卡死。WalkGuard 像素判移动 ≥3s 后用地图坐标 OCR 复核，两次读数
+# 一致即放行站定；坐标在变（真移动）仍必须超时拒绝，不得点领取。
+
+class _NoisePosWin:
+    """位置区逐帧变化的窗口桩（背景纹理微动）。"""
+
+    def __init__(self):
+        self.n = 0
+
+    def capture(self, force_activate=False):
+        import numpy as np
+        self.n += 1
+        rng = np.random.default_rng(self.n)
+        return Image.fromarray(rng.integers(0, 256, (120, 300, 3), np.uint8))
+
+
+def test_wait_claim_still_coordinate_review(monkeypatch):
+    """背景动画像素误判 → 坐标两次一致放行站定；坐标在变 → 超时拒绝。"""
+    clock = _GoneClock()
+    monkeypatch.setattr(xuanshu, "time", clock)
+    monkeypatch.setattr(dialog_common, "time", clock)
+    monkeypatch.setattr(dialog_common.app_utils, "track_walk_idle_seconds",
+                        lambda: 1e9)
+    monkeypatch.setattr(xuanshu.game_map, "read_map_position",
+                        lambda win, img=None: ("洛阳城", 91, 123))
+    ok, info = xuanshu._wait_claim_still(_NoisePosWin())
+    assert ok is True and info == "人物已站定"
+    assert clock.t <= xuanshu.CLAIM_STILL_TIMEOUT
+
+    clock2 = _GoneClock()
+    monkeypatch.setattr(xuanshu, "time", clock2)
+    monkeypatch.setattr(dialog_common, "time", clock2)
+    n = {"x": 90}
+
+    def moving_pos(win, img=None):
+        n["x"] += 1
+        return ("洛阳城", n["x"], 123)
+
+    monkeypatch.setattr(xuanshu.game_map, "read_map_position", moving_pos)
+    ok, info = xuanshu._wait_claim_still(_NoisePosWin())
+    assert ok is False and "未站定" in info
 
 

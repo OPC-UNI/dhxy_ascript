@@ -33,6 +33,20 @@ def _isolate_role_settings(tmp_path, monkeypatch):
     role_settings._CACHE.clear()
 
 
+@pytest.fixture(autouse=True)
+def _stub_alt4_clear(monkeypatch):
+    """单测禁止真实按键：Alt+4 清屏默认打桩并复位「已按」状态。
+
+    具体用例需要断言按键次数时自行 monkeypatch press_alt4_clear 覆盖本桩。
+    """
+    from src.core import app_utils
+    app_utils.reset_alt4_clear()
+    monkeypatch.setattr(app_utils, "press_alt4_clear",
+                        lambda win, prefix="": "已按 Alt+4 完全清屏")
+    yield
+    app_utils.reset_alt4_clear()
+
+
 @pytest.fixture
 def rng():
     return np.random.default_rng(20261027)
