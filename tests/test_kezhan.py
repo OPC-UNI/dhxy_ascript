@@ -235,9 +235,12 @@ class _AwangVerifyWin:
         return self._frames.pop(0) if self._frames else None
 
 
-def test_awang_click_result_moved_not_success(monkeypatch):
+def test_awang_click_result_and_self_click_point(monkeypatch):
     """位置变化=人物起步（moved）——只是走过去，不算点到（2026-11-30
-    比武场实测：走到位不自动弹对话，须重新定位重点）。"""
+    比武场实测：走到位不自动弹对话，须重新定位重点）；走近后遮挡兜底点
+    优先按角色名标签动态锚点换算（2026-12-21 比武场：锚点 (689,649) →
+    (779,595) 落在阿旺立绘内；旧固定锚点 y=380 的 (779,340) 落在屋顶），
+    锚点读不到才退回固定锚点。"""
     monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
     monkeypatch.setattr(kezhan, "dialog_frame_score", lambda img: 0.1)
     reads = iter([("洛阳城", 1, 1), ("洛阳城", 1, 9)])
@@ -245,37 +248,97 @@ def test_awang_click_result_moved_not_success(monkeypatch):
                         lambda w, img=None: next(reads))
     assert kezhan._awang_click_result(
         _AwangVerifyWin([object(), object()])) == "moved"
+    win = _AwangFrameWin()
+    # 走近阿旺左侧（人物锚点右侧 90px 是阿旺）/ 右侧
+    assert kezhan._awang_self_click_point(
+        win, False, anchor=(689, 649)) == (779, 595)
+    assert kezhan._awang_self_click_point(
+        win, True, anchor=(689, 649)) == (599, 595)
+    assert kezhan._awang_self_click_point(win, False) == (779, 340)
 
 
 # ---- 阿旺名字世界区 OCR（2026-11-19 参考星魂归位场景标签条带扫法） ----
 class _AwangFrameWin:
+    class rect:
+        width = 1378
+        height = 831
+
     def capture(self, **k):
         import numpy as np
         return np.zeros((831, 1378, 3), np.uint8)
 
 
-def test_find_awang_by_ocr_presses_alt4_before_ocr(monkeypatch):
-    """阿旺名字 OCR 前先按 Alt+4 隐藏玩家昵称（用户 2026-12-20：减少
-    名字叠绘对金字标签 OCR 的干扰）。"""
+class _AwangPilWin:
+    class rect:
+        width = 1378
+        height = 831
+
+    def capture(self, **k):
+        from PIL import Image
+        return Image.new("RGB", (1378, 831), (0, 0, 0))
+
+
+def test_check_awang_relocates_then_uses_player_anchor_fallback(monkeypatch):
+    """走近后阿旺名字瞬时遮挡的恢复链（2026-12-21 比武场实测）：先重定位
+    重试（重试命中即点交互点 (778,586)）；重试仍失败才按角色名标签锚点
+    兜底 (779,595)，不再用固定锚点 (779,340)。阿旺名字 OCR 前仍先按
+    Alt+4 隐藏玩家昵称（用户 2026-12-20）。"""
+    monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(kezhan, "dialog_frame_score", lambda img: 0.1)
+    monkeypatch.setattr(kezhan, "_wait_awang_arrival", lambda win: None)
+    monkeypatch.setattr(kezhan, "_find_awang", lambda win: None)
+    monkeypatch.setattr(kezhan, "_track_panel_region",
+                        lambda img: (0, 200, 260, 600))
+    clicks = []
+    monkeypatch.setattr(
+        kezhan, "human_click",
+        lambda win, x, y, button="primary": clicks.append((button, x, y)))
+    anchor_calls = []
+    monkeypatch.setattr(
+        kezhan.map_nav, "player_screen_anchor",
+        lambda win, img=None, box=None: anchor_calls.append(1) or (689, 649))
+
     events = []
     kezhan.app_utils.reset_alt4_clear()
     monkeypatch.setattr(
         kezhan.app_utils, "press_alt4_clear",
         lambda win, prefix="": events.append(("alt4", prefix))
         or "已按 Alt+4 完全清屏")
-    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
-    monkeypatch.setattr(kezhan, "_track_panel_region",
-                        lambda img: (0, 200, 260, 600))
+    ocr_results = [
+        [("阿旺", (950, 618, 976, 635), 0.95)],   # 初始定位 @(963,626)
+        [],                                        # 走近后第 1 次：未命中
+        [],                                        # 重试 1：未命中
+        [],                                        # 重试 2：未命中 → 兜底
+    ]
 
     def _ocr(img, bands):
         events.append(("ocr", bands))
-        return [("阿旺", (900, 400, 950, 420), 0.95)], None
+        return ocr_results.pop(0), None
 
     monkeypatch.setattr(kezhan.game_map, "ocr_regions", _ocr)
-    pt = kezhan._find_awang_by_ocr(_AwangFrameWin())
-    assert pt == (925, 410)
+    win = _AwangPilWin()
+
+    ok, info = kezhan._check_awang(win)
+    assert ok and info == "已点击阿旺"
+    assert clicks == [("secondary", 873, 626), ("primary", 779, 595)]
+    assert anchor_calls == [1]
     assert events[0] == ("alt4", "[客栈]")
     assert events[1][0] == "ocr"
+    assert len([e for e in events if e[0] == "ocr"]) == 4
+
+    # 重定位重试命中：直接点交互点，不走锚点兜底
+    clicks.clear()
+    events.clear()
+    ocr_results[:] = [
+        [("阿旺", (950, 618, 976, 635), 0.95)],
+        [],                                        # 第 1 次：未命中
+        [("阿旺", (762, 618, 795, 635), 0.90)],   # 重试 1：读到 @(778,626)
+    ]
+    ok, info = kezhan._check_awang(win)
+    assert ok
+    assert clicks == [("secondary", 873, 626), ("primary", 778, 586)]
+    assert anchor_calls == [1]  # 未再调用兜底锚点
 
 
 # ---- 音律小游戏：动态追亮点（2026-11-13 用户规则 + 实机验证） ----

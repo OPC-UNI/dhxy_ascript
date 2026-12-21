@@ -916,10 +916,17 @@ def _click_dialog_option(win, needles, cache_key, prefix=TAG):
         cache_key=cache_key)
     if not ok:
         return False, "点击萧举人对话选项失败"
-    # 选项已点、任务开始：关闭残留地图（点击小地图点位后地图保持打开）
+    # 选项已点、任务开始：关闭残留地图（点击小地图点位后地图保持打开）。
+    # 跨图路线经世界地图点标签开的场景小地图：点标签不会关闭世界地图
+    # （2026-12-21 用户实机确认），小地图关掉后世界地图仍留在屏上——
+    # 须一并关闭（小地图在上层先关，世界地图后关）；同图路线未开过
+    # 世界地图，quiet 下无日志。
     close_ok, close_info = game_map.close_mini_map(win, quiet=True)
-    if not close_ok:
+    if not close_ok and "关闭失败" in close_info:
         log(f"{prefix}关闭洛阳小地图失败（忽略）：{close_info}", "WARN")
+    close_ok_w, close_info_w = game_map.close_world_map(win, quiet=True)
+    if not close_ok_w and "关闭失败" in close_info_w:
+        log(f"{prefix}关闭世界地图失败（忽略）：{close_info_w}", "WARN")
     return True, "已点击萧举人对话选项"
 
 

@@ -11,6 +11,8 @@ from src.tasks import xuanshu
 from src.minigames import chuyijuebao
 from src.workflows import follow as engine
 
+from .conftest import make_minimap_window_pil
+
 
 class _GuardWin:
     def __init__(self, img=Image.new("RGB", (60, 60))):
@@ -109,6 +111,7 @@ def _patch_gone_env(monkeypatch, region, occluded=False):
     clock = _GoneClock()
     ocr_calls = []
     logs = []
+    close_calls = []
 
     monkeypatch.setattr(engine, "time", clock)
     monkeypatch.setattr(engine, "is_in_battle_frame", lambda img: False)
@@ -120,24 +123,46 @@ def _patch_gone_env(monkeypatch, region, occluded=False):
                         lambda img_np: 400)
     monkeypatch.setattr(engine.game_map, "ocr_regions",
                         lambda img, regions: ocr_calls.append(1) or ([], None))
+    monkeypatch.setattr(engine, "close_scene_panels",
+                        lambda win, prefix="", quiet=False:
+                        close_calls.append(prefix))
     monkeypatch.setattr(engine, "log",
                         lambda msg, level="INFO": logs.append((msg, level)))
-    return ocr_calls, logs
+    return ocr_calls, logs, close_calls
 
 
 def test_confirm_task_gone_panel_missing_rules(monkeypatch):
     """面板缺席即判任务结束（用户 2026-11-12 规则）；但其它大面板在场
     （背包/地图/队伍/对话框）盖住追踪面板时不判完成（防「被盖住」误判，
-    证据帧照常 OCR，遮挡只在判定帧检查）。"""
-    ocr_calls, logs = _patch_gone_env(monkeypatch, region=None)
+    证据帧照常 OCR，遮挡只在判定帧检查）。遮挡帧有限次主动关闭遮挡面板，
+    关掉后下一轮确认通过（2026-12-21 锄遗聚宝误开小地图卡死 70s 教训）。"""
+    ocr_calls, logs, close_calls = _patch_gone_env(monkeypatch, region=None)
     assert engine._confirm_task_gone(_GuardWin(), "常规玩法") is True
     assert ocr_calls  # 回退静态条带采集证据
     assert any("追踪面板不在场，按任务消失判定" in m for m, _ in logs)
+    assert close_calls == []
 
-    ocr_calls, logs = _patch_gone_env(monkeypatch, region=None, occluded=True)
+    ocr_calls, logs, close_calls = _patch_gone_env(
+        monkeypatch, region=None, occluded=True)
     assert engine._confirm_task_gone(_GuardWin(), "常规玩法") is False
     assert ocr_calls  # 证据帧照常 OCR
     assert any("被遮挡" in m for m, _ in logs)
+    assert len(close_calls) == engine.TASK_GONE_OCCLUDER_CLOSE_MAX
+
+    # 遮挡面板被主动关闭后消失 → 本轮确认通过（不再空转）
+    state = {"occluded": True}
+    ocr_calls, logs, close_calls = _patch_gone_env(
+        monkeypatch, region=None, occluded=True)
+    monkeypatch.setattr(engine, "_task_gone_occluded",
+                        lambda img, bgr=None: state["occluded"])
+
+    def _close(win, prefix="", quiet=False):
+        close_calls.append(prefix)
+        state["occluded"] = False
+
+    monkeypatch.setattr(engine, "close_scene_panels", _close)
+    assert engine._confirm_task_gone(_GuardWin(), "常规玩法") is True
+    assert len(close_calls) == 1
 
 
 # ---- 寻路期低对比复核（2026-11-19 修罗走路误判完成教训） ----
@@ -237,6 +262,15 @@ def test_task_gone_occluded_dialog_not_occluder(monkeypatch):
     monkeypatch.setattr(engine.tab_group, "active", lambda: False)
     assert engine._task_gone_occluded(Image.new("RGB", (1378, 831))) is False
     assert len(calls) == 3  # 仅查背包/世界地图/小地图三个模板
+
+    # 小地图遮挡要求窗口结构校验（底部筛选行 5 勾选框齐全）：
+    # 关闭按钮模板在世界画面误检不算遮挡，真实小地图窗口才算
+    mini_icon = xuanshu.game_map.MINI_MAP_OPEN_ICON
+    monkeypatch.setattr(
+        xuanshu.game_map, "match_frame_np",
+        lambda img, icon, **k: (900, 200) if icon == mini_icon else None)
+    assert engine._task_gone_occluded(Image.new("RGB", (1378, 831))) is False
+    assert engine._task_gone_occluded(make_minimap_window_pil()) is True
 
 
 # ---- 领取链路的「世界点击」防护（2026-11-13 用户实机） ----

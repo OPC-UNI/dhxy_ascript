@@ -8,7 +8,7 @@ from ascript.windows.system import R
 
 from src.device import map as game_map
 
-from .conftest import make_bgr_frame, paste_template
+from .conftest import make_bgr_frame, make_minimap_window_pil, paste_template
 
 
 def _tpl(icon):
@@ -76,10 +76,10 @@ class _Clock:
 
 
 class _FrameWin:
-    """capture 返回固定合成帧的窗口桩（close_map_if_open 只取帧给匹配）。"""
+    """capture 返回固定帧的窗口桩（close_map_if_open 只取帧给匹配/校验）。"""
 
-    def __init__(self):
-        self.frame = np.zeros((20, 20, 3), dtype=np.uint8)
+    def __init__(self, image=None):
+        self.frame = image
 
     def capture(self, force_activate=False):
         return self.frame
@@ -110,7 +110,7 @@ def _patch_close_env(monkeypatch, hits):
 # (16,38) 直到超时）→ 高性能模式改用切换快捷键关图，不点击。
 
 def test_close_mini_map_high_perf_toggles_hotkey(monkeypatch):
-    """高性能：关闭小地图走 Alt+1 切换，不点击模板位置。"""
+    """高性能：关闭小地图走 Alt+1 切换（须窗口结构校验）；模板误检不切换。"""
     monkeypatch.setattr(game_map, "time", _Clock())
     hits = [(1111, 227), (1111, 227), (1111, 227), None]
     monkeypatch.setattr(
@@ -127,9 +127,22 @@ def test_close_mini_map_high_perf_toggles_hotkey(monkeypatch):
         game_map.app_utils, "press_alt_hotkey",
         lambda win, key, label, prefix="":
             hotkeys.append(key) or (True, "ok"))
-    ok, info = game_map.close_mini_map(_FrameWin())
+    ok, info = game_map.close_mini_map(
+        _FrameWin(make_minimap_window_pil(checked=False)))
     assert ok is True and "Alt+1" in info
     assert clicks == [] and hotkeys == ["1"]
+
+    # 2026-12-21 锄遗聚宝误检：右上区模板命中但无筛选行结构 → 不切换
+    # （Alt+1 是 toggle，误检时按下去会把本来关闭的真小地图打开）
+    hotkeys.clear()
+    anchor = _tpl(game_map.MINI_MAP_OPEN_ICON)
+    world = paste_template(make_bgr_frame(seed=7), anchor, 1080, 205)
+    monkeypatch.setattr(
+        game_map, "match_frame_np",
+        lambda frame, icon, region=None, fallback=True: (1111, 227))
+    ok, _info = game_map.close_mini_map(
+        _FrameWin(Image.fromarray(cv2.cvtColor(world, cv2.COLOR_BGR2RGB))))
+    assert ok is False and hotkeys == [] and clicks == []
 
 
 def test_close_world_map_guard_map_skips_click_when_position_changed(
@@ -201,24 +214,10 @@ def _patch_hotkey_env(monkeypatch, opens, sent=True):
 # ---- 小地图「任务」筛选勾选状态（模板匹配，跨场景通用；2026-11-16）----
 
 def _minimap_filter_frame(checked, putong_checked=False):
-    """合成小地图窗口帧：窗口锚点 + 五个勾选框（第 4 个为「任务」）。"""
-    frame = make_bgr_frame(seed=20261116)
-    anchor = _tpl(game_map.MINI_MAP_OPEN_ICON)
-    ah, aw = anchor.shape[:2]
-    frame = paste_template(frame, anchor, 1000, 200)
-    ax, ay = 1000 + aw // 2, 200 + ah // 2
-    on = _tpl(game_map.MINI_MAP_TASK_ON_ICON)
-    off = _tpl(game_map.MINI_MAP_TASK_OFF_ICON)
-    # 大唐边境实测：锚点(1090,219) 下五个勾选框中心
-    # x 295/363/431/499/567、y 667 → 相对锚点 -795/-727/-659/-591/-523、+448
-    for i, dx in enumerate((-795, -727, -659, -591, -523)):
-        on_box = (checked and i == game_map.MINI_MAP_FILTER_TASK_INDEX) or (
-            putong_checked and i == game_map.MINI_MAP_FILTER_PUTONG_INDEX)
-        tpl = on if on_box else off
-        th, tw = tpl.shape[:2]
-        cx, cy = ax + dx, ay + 448
-        frame = paste_template(frame, tpl, cx - tw // 2, cy - th // 2)
-    return frame
+    """合成小地图窗口帧（BGR）：窗口锚点 + 五个勾选框（第 4 个为「任务」）。"""
+    pil = make_minimap_window_pil(checked=checked,
+                                  putong_checked=putong_checked)
+    return cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
 
 
 def test_near_and_still_requires_same_position(monkeypatch):

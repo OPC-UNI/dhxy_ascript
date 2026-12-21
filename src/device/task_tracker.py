@@ -219,6 +219,11 @@ def panel_occluded(img, bgr=None, include_team=False):
     （用户 2026-11-12 确认：对话框不挡追踪面板，面板缺席+对话框在场
     即任务完成）。
 
+    小地图遮挡要求独立结构校验（game_map.minimap_open_verified：底部
+    筛选行五个勾选框齐全）——关闭按钮模板（43x29）在世界画面有误检
+    （2026-12-21 锄遗聚宝期间持续误检，被当成遮挡面板导致任务消失
+    确认空转 70s），不能让误检的「遮挡」无限推迟完成判定。
+
     include_team：组号模式追加队伍/申请加入面板检查（含 OCR 兜底
     ~0.44s，只在组号模式调用；单人模式跟随期间队伍面板不会残留
     前台）。实测成本：单人 ~0.1s（三个模板各 ~28ms）。供 has_task
@@ -231,6 +236,9 @@ def panel_occluded(img, bgr=None, include_team=False):
                  game_map.MINI_MAP_OPEN_ICON):
         if game_map.match_frame_np(bgr, icon, threshold=0.8,
                                    fallback=False) is not None:
+            if icon == game_map.MINI_MAP_OPEN_ICON \
+                    and not game_map.minimap_open_verified(img):
+                continue  # 关闭按钮模板误检（世界画面）：无窗口结构证据
             return True
     if include_team:
         from . import team  # 函数内导入防循环

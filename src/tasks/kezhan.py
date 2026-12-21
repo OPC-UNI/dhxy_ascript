@@ -750,10 +750,24 @@ AWANG_CLICK_OFFSET = 40                       # OCR 识别到名字标签后，�
 AWANG_APPROACH_OFFSET = 90                    # 走近点击偏移（2026-11-11 用户规则）：
                                               # 阿旺在屏幕左侧 → 点其右侧 90px；在屏幕
                                               # 右侧 → 点其左侧 90px（朝屏幕中间一侧走近）
-AWANG_SELF_ANCHOR_Y = 380                     # 人物走位后的相机锚点 y（被遮挡兜底用）：
+AWANG_SELF_ANCHOR_Y = 380                     # 最后兜底的相机锚点 y（被遮挡兜底用）：
                                               # 同引擎四象禁地实测「人物约在 (690,380)」，
                                               # 星魂归位石柱兜底点 (690,305)=标签顶 -68
-                                              # 反推标签中心 y≈380 佐证（2026-11-30）
+                                              # 反推标签中心 y≈380 佐证（2026-11-30）。
+                                              # 2026-12-21 比武场实测：北边相机钳制下
+                                              # 人物锚点在 y≈626，用 380 换算的点落到
+                                              # 屋顶上；改为优先读角色名标签锚点
+                                              # （_awang_self_click_point anchor 参数），
+                                              # 本常量仅在锚点也读不到时最后兜底
+AWANG_FALLBACK_CLICK_UP = 54                  # 角色名标签锚点 y → 阿旺交互点的上移量：
+                                              # 2026-12-21 比武场截图标定（角色名标签锚点
+                                              # (689,649) → 正确点击 (778,586)）；有称谓时
+                                              # 锚点比无称谓低约 18px，取中值 54 两种高度
+                                              # 都落在阿旺立绘内（实测立绘 y 567~612）
+AWANG_RELOCATE_RETRIES = 2                    # 走近后重定位失败的重试次数（阿旺名字可能被
+                                              # 人物金色翅膀动画/称谓瞬时遮挡，2026-12-21
+                                              # 比武场 5/6 轮漏检、下一轮又读到）
+AWANG_RELOCATE_DELAY = 0.6                    # 重定位重试间隔（秒；等动画相位变化）
 AWANG_CENTER_MARGIN = 180                     # 屏幕中间区 = 中心左右各 180px：阿旺在此
                                               # 区域内距离已够近，不走近，直接点交互点
 AWANG_ARRIVE_POLLS = 2                        # 走近寻路结束判定：位置连续不变读数次数（1s 间隔）
@@ -1434,15 +1448,40 @@ def _awang_approach_pos(x, y, win):
     return None                              # 屏幕中间区域：无需走近
 
 
-def _awang_self_click_point(win, walked_right):
-    """走近后阿旺被完全遮挡时的兜底交互点（星魂归位 XH_SELF_PILLAR_POINT 同款）。
+def _awang_player_anchor(win, img=None):
+    """角色自身名字标签的屏幕位置 (x, y)（动态相机锚点）；读不到返回 None。
 
-    人物走位结束后恒在相机锚点（窗口宽/2, AWANG_SELF_ANCHOR_Y）；本次是
-    走到阿旺左/右侧 AWANG_APPROACH_OFFSET 处，阿旺就在锚点另一侧同样
-    距离，交互点再向上 AWANG_CLICK_OFFSET（同 OCR 名字换算规则）。仅在
-    两段点击走近后重定位彻底失败（人物挡住 NPC/名字标签、模板与 OCR 均
-    未命中）时使用；点击后由任务跟踪判定是否生效，不额外校验。
+    2026-12-21 比武场实测：相机锚点随场景/相机钳制变化（四象禁地 y≈380、
+    比武场北边钳制 y≈626），固定锚点不可靠。实现在 map_nav.
+    player_screen_anchor（窗口标题取角色名 + 2x 放大 OCR，同五倍/修罗
+    world_target.player_anchor）；失败不抛出。
     """
+    try:
+        return map_nav.player_screen_anchor(win, img=img)
+    except Exception:  # noqa: BLE001 —— 锚点读不到按固定锚点兜底
+        return None
+
+
+def _awang_self_click_point(win, walked_right, anchor=None):
+    """走近后阿旺被完全遮挡时的兜底交互点（动态锚点 + 固定锚点兜底）。
+
+    2026-12-21 比武场实测：走近后阿旺名字被人物特效/称谓遮挡（模板与
+    OCR 名字均未命中）时，旧实现按固定锚点 (cx, AWANG_SELF_ANCHOR_Y=380)
+    换算 (779,340)——该值标定自四象禁地，比武场北边相机钳制下人物锚点
+    y≈626，点击落在屋顶上，连续 5 轮空点无对话（第 6 轮重定位到
+    (778,626) 点 (778,586) 才弹出对话）。改为优先用角色名标签锚点
+    anchor=(ax, ay)（_awang_player_anchor）：走近时右键点的是阿旺左/右侧
+    AWANG_APPROACH_OFFSET px 地面，走完后人物锚点即该点，阿旺回到锚点
+    另一侧同样距离（x 方向）；y 用 AWANG_FALLBACK_CLICK_UP 换算到 NPC
+    本体（实测锚点 (689,649)→点击 (778,586) 命中立绘 y 567~612）。
+    anchor 为 None 时退回固定锚点（四象禁地同款）。仅在两段点击走近后
+    重定位彻底失败时使用；点击后由任务跟踪判定是否生效，不额外校验。
+    """
+    if anchor is not None:
+        ax, ay = int(anchor[0]), int(anchor[1])
+        x = ax - AWANG_APPROACH_OFFSET if walked_right \
+            else ax + AWANG_APPROACH_OFFSET
+        return x, ay - AWANG_FALLBACK_CLICK_UP
     x = win.rect.width // 2
     x = x - AWANG_APPROACH_OFFSET if walked_right else x + AWANG_APPROACH_OFFSET
     return x, AWANG_SELF_ANCHOR_Y - AWANG_CLICK_OFFSET
@@ -1497,8 +1536,10 @@ def _check_awang(win):
     直接点交互点不走近；走近后等寻路结束（位置稳定）再重新定位点交互点
     （固定 1s 等待在距离远时点不到，反复点击还会打断寻路走不到位置）。
     走近后重定位彻底失败（人物挡住 NPC/名字标签，模板与 OCR 均未命中）时
-    按相机锚点换算固定交互点兜底点击（_awang_self_click_point，星魂归位
-    2026-11-24 遮挡兜底同思路），不再直接判失败。
+    先等动画相位变化重定位 AWANG_RELOCATE_RETRIES 次；仍失败才按角色名
+    标签锚点换算交互点兜底点击（_awang_self_click_point，2026-12-21
+    动态锚点：比武场北边相机钳制下人物锚点在 y≈626 而非四象禁地的 380，
+    固定锚点会点到屋顶），不再直接判失败。
     屏幕 x 中间区不等于实际距离够近（2026-11-27 比武场实测：阿旺在台阶
     上、离人物远，直接点 NPC 无任何响应）——直接点击后经
     _awang_click_result 判定：对话框弹出=真点到；无响应=改走近重点；
@@ -1575,11 +1616,16 @@ def _check_awang(win):
                       else (pt[0] - AWANG_APPROACH_OFFSET, pt[1]))
             else:
                 # 走到后阿旺被完全遮挡：按相机锚点取一侧步点走开再重点
-                # （与 _awang_self_click_point 的锚点兜底点对称）
+                # （与 _awang_self_click_point 的锚点兜底点对称；锚点优先
+                # 取角色名标签屏幕位置，读不到才用固定锚点）
                 walked_right = pt[0] < cx
-                ap = ((cx + AWANG_APPROACH_OFFSET, AWANG_SELF_ANCHOR_Y)
+                anchor = _awang_player_anchor(win, img)
+                ax = int(anchor[0]) if anchor is not None else cx
+                ay = int(anchor[1]) if anchor is not None \
+                    else AWANG_SELF_ANCHOR_Y
+                ap = ((ax + AWANG_APPROACH_OFFSET, ay)
                       if walked_right else
-                      (cx - AWANG_APPROACH_OFFSET, AWANG_SELF_ANCHOR_Y))
+                      (ax - AWANG_APPROACH_OFFSET, ay))
                 side = "右" if walked_right else "左"
         else:
             ap = ((pt[0] + AWANG_APPROACH_OFFSET, pt[1]) if pt[0] < cx
@@ -1595,15 +1641,31 @@ def _check_awang(win):
     app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
     pt, _ = _locate()
     if pt is None:
+        # 走近后阿旺名字可能被人物特效/称谓瞬时遮挡（2026-12-21 比武场
+        # 实测 5/6 轮模板与 OCR 均未命中、下一轮又读到）：先复查晚到
+        # 对话框，再稍等重定位若干次（动画相位变化后名字可读），都失败
+        # 才走锚点兜底。
+        retries = 0
+        while pt is None and retries < AWANG_RELOCATE_RETRIES:
+            retries += 1
+            img = win.capture(force_activate=False)
+            if img is not None \
+                    and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+                return True, "已点击阿旺"
+            time.sleep(AWANG_RELOCATE_DELAY)
+            pt, _ = _locate()
+    if pt is None:
         # 走近后阿旺被人物/队友完全盖住（模板与名字 OCR 均未命中）：
-        # 星魂归位同款兜底——按相机锚点换算固定点直接点交互点
-        # （2026-11-30 用户要求；XH_SELF_PILLAR_POINT 同思路）。
+        # 按角色名标签锚点换算交互点直接点（2026-12-21 动态锚点；
+        # 读不到锚点才退回固定相机锚点）。
         img = win.capture(force_activate=False)  # 晚到对话框兜底：有对话不点世界
         if img is not None and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
             return True, "已点击阿旺"
-        pt = _awang_self_click_point(win, side == "右")
+        anchor = _awang_player_anchor(win, img)
+        pt = _awang_self_click_point(win, side == "右", anchor=anchor)
         log(f"[客栈] 走近后阿旺被遮挡（模板/名字均未命中），"
-            f"按相机锚点兜底点击 @({pt[0]},{pt[1]})", "WARN")
+            f"按{'角色名标签锚点' if anchor is not None else '固定相机锚点'}"
+            f"兜底点击 @({pt[0]},{pt[1]})", "WARN")
     human_click(win, pt[0], pt[1])
     log(f"[客栈] 已点击阿旺 @({pt[0]},{pt[1]})", "SYS")
     return True, "已点击阿旺"

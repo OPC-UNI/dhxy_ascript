@@ -34,7 +34,7 @@ from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD, DIALOG_LOSE_TEXTS,
                              _click_dialog_option_by_index,
                              _click_screen_center, _dialog_text_present,
                              abort_if_kicked, click_first_green_option,
-                             click_green_option_safe,
+                             click_green_option_safe, close_scene_panels,
                              dialog_frame_score, dialog_ocr_skip)
 
 # ---- 共享默认对话表（自玄枢轶闻迁移；保持既有调用方行为）----
@@ -193,6 +193,13 @@ TASK_GONE_POLL_INTERVAL = 0.5      # 确认轮询间隔（秒）；两轮证据�
                                    # 的误判余量仍足（返程交接提速，2026-10-24）
 TASK_GONE_GATE_POLL_INTERVAL = 0.2 # 证据已足时等战斗线程确认门的短轮询间隔（秒）：
                                    # 不再 OCR，门开即返回（返程交接省 ~1.7s/轮）
+# 遮挡负条件命中时主动关闭遮挡面板（小地图/世界地图/背包）的每轮上限：
+# 2026-12-21 玄枢轶闻锄遗聚宝——小地图模板误检触发 Alt+1 反把真小地图
+# 打开，小游戏结束后任务实际已完成，消失确认却被「其它面板在场（被遮挡）」
+# 反复推迟，本分支原先只等外部关闭（follow 等待链无人关图）→ 空转 70s
+# 直到用户手动关图。现在遮挡帧主动清障（关图走结构校验，误检不切换），
+# 有限次后仍遮挡按原逻辑不判定消失（交外层下轮重试）。
+TASK_GONE_OCCLUDER_CLOSE_MAX = 2
 # 跟踪轮询的 OCR 区域见 task_tracker（TRACK_REGION/DIALOG_REGION 静态兜底，
 # 运行时由 task_tracker.ocr_follow 按标题条模板动态定位）
 # 任务消失确认用面板条带（返程链路热路径，2026-11-06 实测标定）：
@@ -403,11 +410,12 @@ def _task_gone_occluded(img, bgr=None):
     追踪面板标题条未命中不止「游戏收起面板/用户手动关闭」一种原因——
     背包、世界/小地图、队伍/申请加入面板打开时会盖住面板，单看「面板
     缺席+条带无任务」会把「被盖住」误判成完成。命中任一已知遮挡即推迟
-    本轮判定，等对应面板被处理（extras/队伍线程关闭）后复查。只在面板
-    缺席、证据已足的判定帧调用（每轮任务完成一次），实测成本：单人模式
-    ~0.1s（背包/地图模板各 ~30ms）；组号模式 ~0.55s（另加队伍面板判定
-    ~0.44s：标志模板 0.436~0.683 随成员数退化，须 OCR 兜底，2026-11-12
-    实测）——只影响完成判定帧，不在轮询热路径。
+    本轮判定（_confirm_task_gone 随后会主动关闭遮挡面板，见
+    _close_gone_occluders；小地图遮挡要求结构校验，误检不算遮挡）。
+    只在面板缺席、证据已足的判定帧调用（每轮任务完成一次），实测成本：
+    单人模式 ~0.1s（背包/地图模板各 ~30ms）；组号模式 ~0.55s（另加队伍
+    面板判定 ~0.44s：标志模板 0.436~0.683 随成员数退化，须 OCR 兜底，
+    2026-11-12 实测）——只影响完成判定帧，不在轮询热路径。
 
     标准对话框不在遮挡名单（用户 2026-11-12 确认）：对话框不会盖住任务
     追踪面板（15:03 实测对话框在场时面板仍可读），面板缺席+对话框在场
@@ -420,6 +428,24 @@ def _task_gone_occluded(img, bgr=None):
     """
     return task_tracker.panel_occluded(
         img, bgr=bgr, include_team=tab_group.active())
+
+
+def _close_gone_occluders(win, tag=""):
+    """主动关闭遮挡追踪面板的已知面板（小地图/世界地图/背包）。
+
+    2026-12-21 玄枢轶闻锄遗聚宝实机：小地图关闭按钮模板误检触发 Alt+1
+    反把真小地图打开，小游戏结束后任务已完成、面板缺席，消失确认反复
+    被遮挡负条件推迟，本分支原先只等外部流程关面板（follow 等待链无人
+    关图）→ 空转到用户手动关图（70s）。遮挡帧上主动清障：小地图关闭带
+    结构校验（误检不切换），真开着的图/背包关掉后下一轮即可确认完成。
+    异常抑制——辅助清障失败不得阻断确认流程，由下一轮重试/超时收口。
+    """
+    try:
+        close_scene_panels(win, tag, quiet=True)
+        return True
+    except Exception as e:  # noqa: BLE001 —— 辅助清障不得阻断确认流程
+        log(f"[任务追踪] 遮挡面板主动关闭异常: {e}", "WARN")
+        return False
 
 
 def _confirm_task_gone(win, title, fallback_texts=(), first_img=None,
@@ -439,7 +465,10 @@ def _confirm_task_gone(win, title, fallback_texts=(), first_img=None,
 
     遮挡负条件：面板缺席、证据已足的判定帧先查背包/地图/队伍等大面板
     （见 _task_gone_occluded），在场则推迟本轮判定——否则「被面板盖住」
-    会被当成任务完成。标准对话框不在遮挡名单（用户 2026-11-12 确认：
+    会被当成任务完成。遮挡多为小地图/背包：推迟时主动关闭遮挡面板
+    （_close_gone_occluders，最多 TASK_GONE_OCCLUDER_CLOSE_MAX 次/轮，
+    关闭耗时顺延本轮窗口），不再只干等外部流程（2026-12-21 小地图误开
+    后卡死 70s 教训）。标准对话框不在遮挡名单（用户 2026-11-12 确认：
     对话框不会盖住追踪面板；完成瞬间的收尾剧情对话不阻塞完成判定）。
     check_occluders=False 跳过该检查（战斗结束返程快路径：此时不可能
     有背包/地图面板，对话由 _task_gone_dialog_guard 兜底，省 ~0.1s，
@@ -502,6 +531,7 @@ def _confirm_task_gone(win, title, fallback_texts=(), first_img=None,
     panel_seen = False       # 确认窗口内是否采集到消失证据（条带 OCR）
     panel_missing_logged = False
     occluded_logged = False  # 遮挡负条件命中日志（限一次）
+    occluded_closes = 0      # 本轮已主动关闭遮挡面板次数（上限见常量）
     occluded_by_panel = False  # 最近一次判定因遮挡被推迟（窗口耗尽时不得视为完成）
     last_absent = False      # 最近一帧是否走面板缺席回退条带（窗口耗尽兜底用）
     img = None               # 最近一帧（窗口耗尽路径的低对比复核用）
@@ -584,11 +614,20 @@ def _confirm_task_gone(win, title, fallback_texts=(), first_img=None,
             if gone_absent and check_occluders and _task_gone_occluded(img):
                 # 面板缺席但其它大面板在场（背包/地图/队伍/对话框盖住
                 # 追踪面板）：标题条同样未命中，任务其实可能还在——
-                # 放弃本轮证据，等面板被处理后再判（本帧识别成本高
-                # 约 0.55s，只在证据已足的判定帧做，不在轮询热路径）
+                # 放弃本轮证据。遮挡多为小地图/背包：有限次主动关闭
+                # 遮挡面板（关图走结构校验，误检不切换），关闭动作耗时
+                # 顺延本轮窗口让干净帧攒够确认证据；有限次后仍遮挡按
+                # 原逻辑不判定消失（硬上限仍有效），交外层下轮重试。
                 gone_polls = 0
                 occluded_by_panel = True
-                if not occluded_logged:
+                if occluded_closes < TASK_GONE_OCCLUDER_CLOSE_MAX:
+                    occluded_closes += 1
+                    log(f"[任务追踪] 追踪面板不在场但其它面板在场（被遮挡），"
+                        f"主动关闭遮挡面板（第 {occluded_closes}/"
+                        f"{TASK_GONE_OCCLUDER_CLOSE_MAX} 次）", "INFO")
+                    _close_gone_occluders(win, title)
+                    deadline = time.time() + TASK_GONE_CONFIRM_TIMEOUT
+                elif not occluded_logged:
                     occluded_logged = True
                     log("[任务追踪] 追踪面板不在场但其它面板在场"
                         "（被遮挡），不判定任务消失", "INFO")

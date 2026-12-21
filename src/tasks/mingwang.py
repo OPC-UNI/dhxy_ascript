@@ -710,8 +710,9 @@ def navigate_to_claim_by_map_label(win, claim):
     _claim_and_open_panel 等待对话框/面板。旧「坐标寻路 + Alt+4 清屏 +
     NPC 模板点击」路线已移除（用户 2026-11-16 规则：名望一律走小地图
     快捷领取）。
-    点击黄字后立即取消「任务」筛选并关闭小地图（2026-11-30 用户规则，
-    同 300环领取逻辑，见下方说明）。
+    点击黄字后立即取消「任务」筛选并关闭小地图；跨图路线还须关闭残留的
+    世界地图（点地图标签不会自动关闭世界地图，2026-12-21 用户实机确认）
+    （2026-11-30 用户规则，同 300环领取逻辑，见下方说明）。
     领取导航前先清场残留剧情对话（_claim_dialog_gate）：对话框在场时
     地图点（自动寻路指令）会被吞掉——上一轮任务完成留对话时黄字点击
     不触发寻路、入口链空等 120s（2026-12-12/13/14 三次实机）；带绿字
@@ -751,6 +752,13 @@ def navigate_to_claim_by_map_label(win, claim):
     ok_c, cinfo = game_map.close_mini_map(win, quiet=True)
     if not ok_c and "关闭失败" in cinfo:
         log(f"[名望] 关闭小地图失败（忽略）：{cinfo}", "WARN")
+    # 跨图路线经世界地图点标签开的场景小地图：点标签不会关闭世界地图
+    # （2026-12-21 用户实机确认），小地图关掉后世界地图仍留在屏上——须
+    # 一并关闭，否则在人物传送到位前遮挡画面/后续识别（小地图在上层
+    # 先关，世界地图后关）。同图路线未开过世界地图：quiet 下无日志。
+    ok_w, winfo = game_map.close_world_map(win, quiet=True)
+    if not ok_w and "关闭失败" in winfo:
+        log(f"[名望] 关闭世界地图失败（忽略）：{winfo}", "WARN")
     log(f"[名望] 小地图快捷领取：{info}，黄色「{claim['npc_name']}」"
         f"已触发自动寻路（超时 {MAP_CLAIM_ARRIVE_TIMEOUT}s）", "SYS")
     return True, info

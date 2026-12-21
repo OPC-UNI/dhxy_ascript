@@ -175,16 +175,22 @@ def _close_after_map_click(win, cross_city):
     （取消寻路、人物被带走——2026-11-15 实测：点了关闭的 5 个跨地图轮
     全失败、没点的 2 轮全成功）→ 等它自关；超时仍在场（非传送路径，
     如位置识别失败误走世界地图）才走带确认等待的 close_mini_map。
+    跨图路线经世界地图点标签开的场景小地图：点标签不会关闭世界地图
+    （2026-12-21 用户实机确认），因此小地图关掉后还要关世界地图——
+    传送换图会收起地图窗口，静默复检防残留；非传送超时路径显式关闭
+    （小地图在上层先关，世界地图后关）。
     """
     if not cross_city:
         close_scene_panels(win, "玄枢轶闻")
         return
     if _wait_mini_map_autoclose(win):
         log("[玄枢轶闻] 小地图已随传送自动关闭（未主动点击）", "INFO")
+        game_map.close_world_map(win, quiet=True)
         return
     log(f"[玄枢轶闻] 小地图 {MINI_MAP_AUTOCLOSE_WAIT:.0f}s 内未自动关闭，"
         f"按常规关闭", "WARN")
     game_map.close_mini_map(win)
+    game_map.close_world_map(win)
 
 
 def wait_arrive(win, timeout=ARRIVE_TIMEOUT):

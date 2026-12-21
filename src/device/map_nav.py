@@ -2012,12 +2012,15 @@ def _prewalk_if_configured(win, pos, base, layer, emit):
     # 快速关小地图：刚由本流程打开（known_open 免双帧复核）、无自动
     # 关闭动画风险，不等 1s 确认，0.15s 步长尽早返回；世界地图流程
     # 需要它先关（窗口重叠）。仍确认关闭——若不确认，后续 close_maps
-    # 会把关闭动画中的面板当打开，白等 1s 确认窗口。
+    # 会把关闭动画中的面板当打开，白等 1s 确认窗口。带结构校验（同
+    # close_mini_map）：刚开图窗口可能还在渲染，映射层短轮询等筛选行
+    # 渲染完成；校验不过按误检处理，不切换。
     game_map.close_map_if_open(win, game_map.MINI_MAP_OPEN_ICON, "小地图",
                                primary_button="primary",
                                match_region=game_map.MINI_MAP_REGION,
                                confirm_wait=0.0, quiet=True,
-                               known_open=True, poll_step=0.15)
+                               known_open=True, poll_step=0.15,
+                               verify_open=game_map.minimap_open_verified)
     dt = time.time() - t0
     emit(f"预走路：{cur}坐标 {pt} → 小地图点 ({int(px)},{int(py)})"
          f" → 角色先走起来（{dt:.1f}s）")

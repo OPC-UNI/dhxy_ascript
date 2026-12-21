@@ -1110,7 +1110,11 @@ def open_mini_map_by_name(win, map_name, prefix="[地图] "):
     统一入口（2026-11-18 用户规则：地图标签图标统一走 WORLD_MAP_LABELS，
     调用方只传地图名；旧 open_mini_map_city(icon, label) 的双参数与
     单图图标常量已删除）。流程：打开世界地图（已打开则复用）→ 点击地图
-    标签 → 轮询小地图面板出现。世界地图点击地图后自动关闭（实测）。
+    标签 → 轮询小地图面板出现。注意：点地图标签**不会**自动关闭世界
+    地图（2026-12-21 用户实机确认；旧注释「点击地图后自动关闭」有误，
+    12-20 日志里 map_nav 关图时也实测到世界地图仍在、Alt+2 才关掉）——
+    调用方用图后须自行关闭（close_maps / close_world_map，小地图在上层
+    先关、世界地图后关），否则世界地图残留在屏上。
     高性能：标签坐标缓存后直点（键沿用 city_<图标>，历史缓存兼容），
     未打开回退识别点击（并刷新缓存）。
     """
@@ -1148,16 +1152,32 @@ def open_mini_map_by_name(win, map_name, prefix="[地图] "):
     return True, f"{key}小地图已打开"
 
 
+def _verify_open_now(win, verify_open, grace=0.0, poll_step=0.3):
+    """动作前结构校验：取当前帧调 verify_open；grace>0 时短轮询等渲染。
+
+    返回是否通过（无帧/校验不通过返回 False）。
+    """
+    deadline = time.time() + grace
+    while True:
+        img = win.capture(force_activate=False)
+        if img is not None and verify_open(img):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(poll_step)
+
+
 def close_map_if_open(win, icon, label, fallbacks=(), primary_button="secondary",
                       close_retries=3, confirm_wait=0.0, match_region=None,
                       quiet=False, known_open=False, poll_step=0.3,
-                      toggle_key=None, guard_map=None):
+                      toggle_key=None, guard_map=None, verify_open=None):
     """检测地图（模板）是否打开，打开则关闭（高性能快捷键切换 / 非高性能点击模板位置）。
 
     双帧确认/确认等待后才动作（防瞬时误检）；confirm_wait > 0 时再等复检一次
-    （世界地图用：点击城市/小地图目标后世界地图有时自动关闭、有时
-    仍打开——动画期的瞬态匹配会在复检时消失，避免误操作落到游戏
-    世界取消寻路；复检仍在才动作）。
+    （世界地图用：地图被游戏自动关闭时（跨图传送等）关闭动画期间仍能
+    匹配到渐隐帧——动画期的瞬态匹配会在复检时消失，避免误操作落到游戏
+    世界取消寻路；复检仍在才动作。注：点地图标签不会自动关闭世界地图，
+    2026-12-21 用户实机确认）。
     toggle_key：高性能模式关闭走的切换快捷键（"1"=小地图 Alt+1、"2"=世界
     地图 Alt+2，用户 2026-12-15 确认开/关均为切换式）。高性能下发键切换
     关闭，不点击模板位置——跨地图传送时地图被游戏自动关闭，渐隐帧仍能
@@ -1171,6 +1191,12 @@ def close_map_if_open(win, icon, label, fallbacks=(), primary_button="secondary"
     match_region：匹配位置约束 (l,t,r,b)。小地图面板可拖动但实测
     限于右上区；锄遗聚宝小游戏等面板含相似图标会误匹配到屏幕中部
     （实测 (559,395)/(606,613) 连点不关），区域外匹配直接忽略。
+    verify_open：动作前的独立结构校验回调 (PIL 帧) -> bool。43x29 关闭
+    按钮模板在世界画面仍可能误检（2026-12-21 锄遗聚宝期间右上区误检
+    持续 ~25s）：旧逻辑据此连按 Alt+1，而切换键在误检时反而把本来关闭
+    的真小地图打开，小游戏结束后又被任务消失确认当成遮挡面板卡死 70s。
+    给了 verify_open 时，动作前必须校验通过（confirm_wait 已等渲染；
+    刚开图的快速路径短轮询等窗口渲染完成），不通过按误检处理、不动作。
     主点击（小地图左键、世界地图右键）后轮询复检，未关闭则重试主
     点击（关闭动画期间不误判），多次主点击仍未关闭才走画布兜底。
     注意：画布兜底右键会点到游戏世界、取消寻路（实测阻塞寻路），
@@ -1214,6 +1240,17 @@ def close_map_if_open(win, icon, label, fallbacks=(), primary_button="secondary"
                 log(f"[地图] 关闭{label}: 确认等待后已自动关闭（动画瞬态），不点击", "INFO")
             return True, f"{label}已自动关闭，无需点击"
         pt = pt2
+    if verify_open is not None:
+        # 模板命中不等于真打开（关闭按钮模板可被世界画面误检）：动作前
+        # 必须结构校验通过，否则误检时 Alt+1/Alt+2 切换反而把真地图打开。
+        # confirm_wait 已等待渲染（≥MINIMAP_VERIFY_RENDER_GRACE）；刚开图
+        # 快速路径（confirm_wait=0）短轮询等筛选行渲染（实测可晚 ~0.9s）。
+        grace = max(0.0, MINIMAP_VERIFY_RENDER_GRACE - confirm_wait)
+        if not _verify_open_now(win, verify_open, grace=grace):
+            if not quiet:
+                log(f"[地图] 关闭{label}: 模板命中但结构校验未过"
+                    f"（疑似误检），不动作", "INFO")
+            return False, f"{label}模板命中但结构校验未过（疑似误检），未关闭"
     if toggle_key is not None and app_utils.high_perf_on():
         sent_any = False
         for attempt in range(close_retries):
@@ -1284,9 +1321,10 @@ def close_world_map(win, quiet=False, guard_map=None):
     """关闭世界地图（若打开）：高性能 Alt+2 切换，非高性能模板位置右键+画布兜底。
     返回 (是否成功, 描述)。
 
-    带 1s 确认等待：点击城市/小地图目标后世界地图有时自动关闭、有时
-    仍打开（用户实测）——等待后复检仍在才关闭，动画期的瞬态匹配
-    （误操作会落到游戏世界取消寻路）在复检时消失、不动作。
+    带 1s 确认等待：地图被游戏自动关闭时（跨图传送等）关闭动画期间仍能
+    匹配到渐隐帧——等待后复检仍在才关闭，动画期的瞬态匹配（误操作会落到
+    游戏世界取消寻路）在复检时消失、不动作。点地图标签不会自动关闭
+    世界地图（2026-12-21 用户实机确认）：开图后需显式调用本函数关闭。
     guard_map：非高性能点击路径的同帧位置守卫（见 close_map_if_open）。
     """
     return close_map_if_open(win, WORLD_MAP_OPEN_ICON, "世界地图",
@@ -1305,13 +1343,18 @@ def close_mini_map(win, quiet=False, guard_map=None):
     随传送自动关闭，关闭动画期间仍能双帧匹配到渐隐帧——确认等待后
     复检消失即不动作。否则点击落到游戏世界取消寻路、把人物带走
     （玄枢轶闻跨地图领取实测：点了关闭的 5 轮全失败、没点的 2 轮全成功）。
+    动作前带结构校验（minimap_open_verified）：右上区关闭按钮模板在
+    世界画面可误检，高性能下 Alt+1 是切换键，误检时按下去反而把真小
+    地图打开（2026-12-21 锄遗聚宝实机：误检连按 15 次、留下小地图卡死
+    任务消失确认 70s）。结构校验不过按误检处理，不切换/不点击。
     guard_map：非高性能点击路径的同帧位置守卫（见 close_map_if_open）。
     """
     return close_map_if_open(win, MINI_MAP_OPEN_ICON, "小地图",
                              primary_button="primary",
                              match_region=MINI_MAP_REGION,
                              confirm_wait=1.0, quiet=quiet,
-                             toggle_key="1", guard_map=guard_map)
+                             toggle_key="1", guard_map=guard_map,
+                             verify_open=minimap_open_verified)
 
 
 def close_maps(win, quiet=False):
@@ -1416,6 +1459,33 @@ def minimap_filter_boxes(img):
     if len(merged) < 5:
         return None
     return [(state, int(x), int(y)) for state, _score, x, y in merged]
+
+
+# 刚开图快速路径（confirm_wait=0）等筛选行渲染的轮询上限（秒）：
+# minimap_filter_boxes 注释实测「地图刚打开时筛选行可能尚未渲染」，
+# uncheck_minimap_task_filter 短轮询 ~0.9s；close_mini_map 常规路径
+# confirm_wait=1.0 已覆盖，无需再等。
+MINIMAP_VERIFY_RENDER_GRACE = 0.9
+
+
+def minimap_open_verified(img):
+    """小地图是否真实在场（独立结构校验；关闭切换/遮挡判定的状态门）。
+
+    右上关闭按钮模板（43x29，阈值 0.8）在世界画面上可能误检：2026-12-21
+    锄遗聚宝期间右上区误检持续 ~25s，旧逻辑据此连按 15 次 Alt+1——切换
+    键把本来关闭的真小地图打开，小游戏结束后又被任务消失确认当作
+    「其它面板遮挡」而卡死 70s（用户手动关图才恢复）。这里用窗口底部
+    筛选行五个勾选框做独立结构证据（minimap_filter_boxes 跨场景标定
+    资产，真窗口在场才齐全，世界画面凑不齐）；小地图窗口位置固定、
+    打开后恢复默认位置（2026-11-16 用户规则），因此绝对带有效。
+    img 为 PIL（或 RGB ndarray）帧；异常/帧异常按不通过处理。
+    """
+    if img is None:
+        return False
+    try:
+        return minimap_filter_boxes(img) is not None
+    except Exception:  # noqa: BLE001 —— 校验辅助不得阻断关图/确认流程
+        return False
 
 
 def _minimap_task_filter_box(img):
