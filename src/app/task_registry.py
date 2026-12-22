@@ -27,7 +27,7 @@ from ..core.app_utils import log
 from ..core.settings import load_task_counts
 from ..device import dialog_common, task_tracker, team
 from ..tasks import (kezhan, mingwang, sanbaihuan, wuhuan, wubei, xiuluo,
-                     xuanshu, zhongzu)
+                     xuanshu, zhongzu, zhuagui)
 
 
 def _pre_xuanshu(win):
@@ -71,6 +71,7 @@ TASKS = (
     # 客栈：奇遇弹窗无标准边框，任务结束帧可能残留并遮挡下一任务领取按钮
     TaskSpec("客栈", kezhan.run_loop, _pre_kezhan, kezhan.cleanup_leftovers),
     TaskSpec("修罗", xiuluo.run_loop),
+    TaskSpec("抓鬼", zhuagui.run_loop),
     TaskSpec("五倍", wubei.run_loop),
     TaskSpec("种族比武", zhongzu.run_loop),
     TaskSpec("玄枢轶闻", xuanshu.run_loop, _pre_xuanshu),

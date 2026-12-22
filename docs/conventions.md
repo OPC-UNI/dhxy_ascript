@@ -182,7 +182,7 @@ core  ←  device  ←  workflows  ←  tasks
 | P0 | 本规范 + 导入规则测试 + 3 处反向依赖修复 | ✅ 已完成（2026-11-13） |
 | P1 | `follow_task` 及消失确认/对话框链下沉 `workflows/follow.py` | ✅ 已完成（2026-11-13）：任务互引清零；玄枢专属小游戏改为 `wait_handler` 注入，其他任务不再执行玄枢小游戏检测 |
 | P1 | 小游戏逐个下沉 `src/minigames/` | ✅ 已完成（2026-11-13）：`pochufengyin`、拍毒虫、音律、沙海迷踪、机关、锄遗聚宝的阻塞循环 + 检测/常量已迁移；任务侧只保留薄包装与触发/armed/重置（触发点函数逐字节未变）。钓鱼/破除封印的入口 armed 仍在任务侧，按「改动即搬迁」处理 |
-| P2 | `wubei`/`xiuluo`/`zhongzu` 流程去重 | 🚧 部分完成：team/return 已下沉 `workflows/team_flow.py`、`return_flow.py`；claim 批次 1（选项/地图门控/校验探针/follow 收尾）已下沉（2026-11-13）；claim 批次 2 前两项 `open_claim_map`/`relocate_to_claim_spot` 已下沉（2026-11-18，任务侧保留薄包装 + 到达判据注入）；`click_entry_ensuring_dialog` 重试骨架与 walk/入口门控/claim 主流程见 `docs/claim-walk-dedup.md` 待做 |
+| P2 | `wubei`/`xiuluo`/`zhongzu` 流程去重 | 🚧 部分完成：team/return 已下沉 `workflows/team_flow.py`、`return_flow.py`；claim 批次 1（选项/地图门控/校验探针/follow 收尾）已下沉（2026-11-13）；claim 批次 2 前两项 `open_claim_map`/`relocate_to_claim_spot` 已下沉（2026-11-18，任务侧保留薄包装 + 到达判据注入）；`click_entry_ensuring_dialog` 重试骨架已下沉 `claim_flow`（2026-12-22，修罗已迁移，五倍/种族比武待迁移）；walk/入口门控/claim 主流程见 `docs/claim-walk-dedup.md` 待做 |
 | P2 | `settings.py` 从 `control_window` 抽出，启用「禁止依赖 app」检查 | ✅ 已完成（2026-11-13） |
 | P2 | 目录迁移（纯 `git mv` + import 改写） | ✅ 已完成（2026-11-13） |
 | P2 | 重构审查修复（拍毒虫退避状态、updater 路径深度、工具链/CI 路径、导入规则补强） | ✅ 已完成（2026-11-13） |

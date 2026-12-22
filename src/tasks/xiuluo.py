@@ -1468,6 +1468,28 @@ def _relocate_to_claim_spot(win):
         arrival_fn=_relocate_arrival, timeout=CLAIM_ARRIVE_TIMEOUT)
 
 
+def _entry_reloc_arrived(img, pos):
+    """入口重定位到达判据：地图名门控 + 领取按钮模板可见。
+
+    按钮才代表进入可点击范围，使者模板远距离也会命中，不能作到达判据
+    （同 _relocate_arrival）；按钮判据须地图名门控（跨图误命中，同
+    _walk_to_claim_spot）。
+    """
+    return _in_claim_map(pos) and game_map.match_frame_np(
+        cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR),
+        LINGQU_ICON) is not None
+
+
+def _entry_dialog_guard(win, items, img_np):
+    """入口点击后等待对话框期间的阻断提示处理（队伍不足警告）。
+
+    返回失败描述即终止领取（由共享重试骨架原样返回）。
+    """
+    if _handle_team_warning(win, items, img_np):
+        return "队伍数量小于 3，无法领取（已关闭提示对话框）"
+    return None
+
+
 def _click_entry_ensuring_dialog(win, log_tag="[修罗]", hover_before_click=False,
                                  option_needles=CLAIM_OPTION_NEEDLES,
                                  option_cache_key="claim_option",
@@ -1475,145 +1497,34 @@ def _click_entry_ensuring_dialog(win, log_tag="[修罗]", hover_before_click=Fal
     """点击领取入口（按钮或使者）并确保对话框出现；未出现判定坐标不对：
     打开小地图点击领取点坐标重定位后重试一次（用户确认的兜底路径）。
 
-    hover_before_click：点击前先移动鼠标定位入口（无延时，验证时序与真实流程一致）。
-    option_needles / option_cache_key / action：对话框选项匹配串、高性能
-    缓存键与动作名（领取默认；取消任务传 CANCEL_OPTION_NEEDLES /
-    "cancel_option" / "取消任务"，对话框出现判定按取消选项）。
-    allow_auto_dialog：允许在入口等待期间/等待前后检测「小地图走位
-    到达自动弹出」的任务对话框（仅小地图走位到达置 True；站着/返程
-    到达保持 False，原流程零变化）。等待轮询内同样检测（模态对话框
-    会遮挡入口，不检测会空等整个入口窗口——2026-11-16 五倍实机
-    18:32）。第 2 次尝试必经小地图重定位走位，无论本参数都允许检测
-    （用户 2026-11-16）。
-    返回 (是否成功, 描述, 来源, 坐标, 对话框帧)；成功时对话框已打开
-    （选项可见），对话框帧 (items, img_np) 供领取流程同帧点选项——
-    免重截+重 OCR（每轮省 ~0.5s）。
+    共享实现（重试骨架/轮询顺序/兜底次数）在
+    workflows/claim_flow.click_entry_ensuring_dialog；本模块注入入口等待
+    （_wait_claim_entry）、重定位（_relocate_to_claim_spot）、到达判据
+    （_entry_reloc_arrived）与队伍警告处理（_entry_dialog_guard）。
+    hover_before_click / option_needles / option_cache_key / action /
+    allow_auto_dialog 语义与共享函数一致；返回 (是否成功, 描述, 来源,
+    坐标, 对话框帧)。
     """
-    dialog_seen = False
-    appear_timeout = CLAIM_DIALOG_APPEAR_TIMEOUT
-    src2 = pt2 = None
-    seen_frame = None
-    for attempt in (1, 2):
-        # 入口等待前先查自动弹出的任务对话框（允许时）：命中则直接返回
-        # 该帧处理选项（第 2 次尝试必经小地图重走，自动对话框可能在
-        # 重走到达时弹出，不能先空等 20s 入口——用户 2026-11-16）
-        if allow_auto_dialog or attempt == 2:
-            auto = claim_flow.wait_auto_claim_dialog(
-                win, option_needles, timeout=0.0)
-            if auto is not None:
-                log(f"{log_tag} 任务对话框已自动弹出，跳过入口等待"
-                    f"直接处理选项", "SYS")
-                return True, "任务对话框已自动弹出", "自动对话框", None, auto
-        # 入口坐标直接用等待循环最近一帧的匹配结果点击：等待刚命中后
-        # 再补一次识别（旧双检）会因标记动画/镜头未稳出现「出现后又
-        # 消失」假失败（实测到达秒级报错未点击）；点不中由对话框出现
-        # 判定兜底（小地图重定位重试）
-        wait_timeout = ENTRY_FIRST_WAIT if attempt == 1 else CLAIM_BUTTON_TIMEOUT
-        # 等待期间同样检测自动弹出的任务对话框（模态会遮挡入口，
-        # 2026-11-16 五倍实机 18:32 空等 8s 教训）：一出现即返回补查
-        pt2, src2 = _wait_claim_entry(
-            win, wait_timeout,
-            allow_auto_dialog=allow_auto_dialog or attempt == 2,
-            auto_dialog_needles=option_needles)
-        if pt2 is None:
-            # 自动弹出的任务对话框会遮挡/替代领取入口：先查对话框，
-            # 命中直接返回该帧（仅小地图走位到达启用；用户 2026-11-16：
-            # 小地图任务点走位到达可能自动弹出领取对话框），不再重走
-            # 领取点。站着/返程到达不查，原重走兜底流程不变。
-            if allow_auto_dialog or attempt == 2:
-                auto = claim_flow.wait_auto_claim_dialog(
-                    win, option_needles, timeout=0.0)
-                if auto is not None:
-                    log(f"{log_tag} 等待入口期间任务对话框已自动弹出，"
-                        f"直接处理选项", "SYS")
-                    return True, "任务对话框已自动弹出", "自动对话框", None, auto
-            if attempt == 1:
-                # 入口未出现：小地图重走领取点（原地或短途，几秒即回）
-                # 后重试一次，不再空等整轮（2026-10-12 实测第 70 轮
-                # 空等 20s 失败、需人工走位才恢复——五倍同款自愈）
-                log(f"{log_tag} 等待入口 {wait_timeout}s 未出现，小地图重走领取点后重试", "WARN")
-                ok, info = _relocate_to_claim_spot(win)
-                if not ok:
-                    log(f"{log_tag} {info}", "WARN")
-                    return False, "到达后未出现领取任务按钮/灵兽村使者", None, None, None
-                continue
-            return False, "到达后未出现领取任务按钮/灵兽村使者（重走领取点后仍无）", None, None, None
-        # 点击入口前再查一次自动弹出的任务对话框（到达后延迟弹出；
-        # 仅小地图走位到达/重定位后的第 2 次尝试启用）：命中则不点
-        # 入口，直接返回该帧处理选项
-        if allow_auto_dialog or attempt == 2:
-            auto = claim_flow.wait_auto_claim_dialog(
-                win, option_needles, timeout=0.0)
-            if auto is not None:
-                log(f"{log_tag} 任务对话框已自动弹出，跳过入口点击"
-                    f"直接处理选项", "SYS")
-                return True, "任务对话框已自动弹出", "自动对话框", None, auto
-        if hover_before_click:
-            human_move(win.rect.left + pt2[0], win.rect.top + pt2[1])
-            log(f"{log_tag} 已移动鼠标到{src2} ({pt2[0]}, {pt2[1]})，"
-                f"已定位到（验证时序与真实流程一致）", "SYS")
-        # 瞬时点击（取消拟人化移动）：走动中镜头随人物移动，拟人化
-        # 移动期间点击位置已过期（实测 2026-10-21 偶现点击无效）
-        precise_click(win, pt2[0], pt2[1], move_duration=0)
-        log(f"{log_tag} 已点击{src2}（{action}）", "SYS")
-        # 高性能：选项坐标已缓存 → 固定等待渲染后由调用方
-        # 直接按缓存坐标点选项（点不中由后续校验循环识别补点兜底，
-        # 无 seen 帧返回）
-        if app_utils.high_perf_on() \
-                and app_utils.fixed_pos_get(option_cache_key, win) is not None:
-            time.sleep(random.uniform(*CLAIM_DIALOG_FIXED_WAIT))
-            dialog_seen = True
-            break
-        # 等待对话框出现：轮询选项（正常 ~1.5s 即出）；首次尝试短窗口，
-        # 重定位后的第二次尝试用完整窗口
-        deadline = time.time() + appear_timeout
-        while time.time() < deadline:
-            img = win.capture(force_activate=False)
-            if img is None:
-                time.sleep(0.3)
-                continue
-            items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
-            if _handle_team_warning(win, items, img_np):
-                return False, "队伍数量小于 3，无法领取（已关闭提示对话框）", None, None, None
-            if _find_claim_option(items, img_np, option_needles) is not None:
-                dialog_seen = True
-                seen_frame = (items, img_np)
-                break
-            time.sleep(0.3)
-        if dialog_seen:
-            break
-        if attempt == 1:
-            # 对话框未出现：坐标不对 → 地图感知重定位（在灵兽村直接小地图；
-            # 不在则先经世界地图——按钮模板跨图误命中时人可能在别的图）
-            log(f"{log_tag} 点击后未出现对话框（坐标不对），打开小地图重定位", "WARN")
-            ok, info = _open_claim_map(win)
-            if not ok:
-                return False, info, None, None, None
-            log(f"{log_tag} 已点击灵兽村小地图领取点位置，重新寻路中", "SYS")
-            time.sleep(1.0)
-            game_map.close_maps(win)
-            # 等待重定位到达（只认领取按钮——按钮才代表进入可点击范围，
-            # 使者模板远距离也会命中，不能作到达判据）。按钮判据须
-            # 地图名门控（跨图误命中，同 _walk_to_claim_spot）
-            deadline = time.time() + CLAIM_ARRIVE_TIMEOUT
-            while time.time() < deadline:
-                img = win.capture(force_activate=False)
-                if img is None:
-                    time.sleep(2.0)
-                    continue
-                if is_in_battle_frame(img):
-                    time.sleep(2.0)
-                    continue
-                pos = game_map.read_map_position(win, img=img)
-                if _in_claim_map(pos) and game_map.match_frame_np(
-                        cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR),
-                        LINGQU_ICON) is not None:
-                    break
-                time.sleep(2.0)
-            appear_timeout = CLAIM_DIALOG_TIMEOUT
-    if not dialog_seen:
-        return False, "点击领取入口后对话框始终未出现（小地图重定位后仍无）", src2, pt2, None
-    return True, f"已点击{src2}", src2, pt2, seen_frame
+    return claim_flow.click_entry_ensuring_dialog(
+        win, log_tag=log_tag, option_needles=option_needles,
+        option_cache_key=option_cache_key, action=action,
+        hover_before_click=hover_before_click,
+        allow_auto_dialog=allow_auto_dialog,
+        wait_entry_fn=_wait_claim_entry,
+        relocate_fn=_relocate_to_claim_spot,
+        open_map_fn=_open_claim_map,
+        reloc_arrived_fn=_entry_reloc_arrived,
+        dialog_guard_fn=_entry_dialog_guard,
+        map_name=LINGSHOUCUN,
+        entry_missing_msg="到达后未出现领取任务按钮/灵兽村使者",
+        entry_missing_after_relocate_msg=(
+            "到达后未出现领取任务按钮/灵兽村使者（重走领取点后仍无）"),
+        entry_first_wait=ENTRY_FIRST_WAIT,
+        button_timeout=CLAIM_BUTTON_TIMEOUT,
+        dialog_appear_timeout=CLAIM_DIALOG_APPEAR_TIMEOUT,
+        dialog_timeout=CLAIM_DIALOG_TIMEOUT,
+        dialog_fixed_wait=CLAIM_DIALOG_FIXED_WAIT,
+        relocate_arrive_timeout=CLAIM_ARRIVE_TIMEOUT)
 
 
 def _close_kept_claim_map(win):

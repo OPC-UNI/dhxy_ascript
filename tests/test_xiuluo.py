@@ -145,24 +145,6 @@ def test_walk_to_claim_spot_stuck_relocates_when_path_cancelled(monkeypatch):
 # ---- 入口等待：轮询内检测自动弹出的任务对话框（2026-11-16 五倍
 #      实机 18:32 空等入口窗口 8s 教训，修罗同款对齐） ----
 
-def _entry_wait_env(monkeypatch, dialog_score=0.0):
-    """装配 _wait_claim_entry：入口模板全不命中、无战斗、可控时钟。"""
-    clock = _FakeClock()
-    monkeypatch.setattr(xiuluo, "time", clock)
-    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
-    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: dialog_score)
-    monkeypatch.setattr(
-        xiuluo.game_map, "match_frame_multi",
-        lambda frame, icons: {icon: None for icon in icons})
-    state = {"ocr_calls": 0}
-
-    def fake_ocr(img, region):
-        state["ocr_calls"] += 1
-        return [], None
-
-    monkeypatch.setattr(xiuluo.game_map, "ocr_region", fake_ocr)
-    return state
-
 
 # ---- 缺人喊话内容（2026-11-12：设置内容 + {种族} 占位符替换） ----
 
@@ -201,9 +183,10 @@ def test_click_cancel_confirm_ignores_no_option(monkeypatch):
 
 # ---- 战斗失败判定（用户 2026-11-14：战后任务仍在 / 落轮回司） ----
 
-def test_on_battle_end_failure_reasons(monkeypatch):
-    """战斗结束落轮回司=dead（死亡优先于任务消失确认）；看打战斗结束
-    任务仍在追踪（首帧后复核一次）=task。"""
+def test_battle_failure_signals_follow_and_manual_paths(monkeypatch):
+    """战斗失败判定：follow 回调（落轮回司=dead（死亡优先于任务消失
+    确认）；看打战斗结束任务仍在追踪（首帧后复核一次）=task）；手动
+    寻路战后任务仍在追踪同样判失败（防随机遭遇按本轮完成）。"""
     monkeypatch.setattr(xiuluo, "log", lambda *a, **k: None)
     monkeypatch.setattr(xiuluo, "_battle_failed_reason", None)
     monkeypatch.setattr(xiuluo, "_fight_via_kanda", True)
@@ -223,6 +206,17 @@ def test_on_battle_end_failure_reasons(monkeypatch):
     assert xiuluo._on_battle_end(_FakeWin(), _FakeWin().capture()) is True
     assert xiuluo._battle_failed_reason == "task"
     assert clock.t >= 0.5  # 战斗结束首帧后复核一次
+    # 手动寻路等战斗结束：任务仍在追踪 = 战斗失败
+    monkeypatch.setattr(xiuluo, "_wait_battle_end",
+                        lambda win, timeout=60: (True, "战斗已结束"))
+    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
+                        lambda *a, **k: ("龙窟一层", 10, 20))
+    monkeypatch.setattr(xiuluo.team, "is_in_lunhuisi", lambda pos: False)
+    monkeypatch.setattr(
+        xiuluo, "_task_absent_in_frame",
+        lambda img: (False, [("常规玩法", (10, 200, 200, 220), 0.9)]))
+    ok, info = xiuluo._wait_manual_battle_end(_FakeWin())
+    assert not ok and "仍在追踪" in info
 
 
 # ---- 战斗失败恢复（取消重领 / 非队长归队） ----
@@ -312,8 +306,9 @@ def test_arrival_dialog_signal_negatives_no_click(monkeypatch):
 # ---------------- 兼容无快捷寻路（手动寻路，用户 2026-11-20） ----------------
 
 
-def test_click_markers_fight_flow(monkeypatch):
-    """单个标记 → 看打对话 → 战斗开始 → 等战斗结束。"""
+def test_click_markers_fight_flow_and_dialog_commit(monkeypatch):
+    """单个标记 → 看打对话 → 战斗开始 → 等战斗结束；看打对话框出现=
+    目标已确认：不进战斗也只重试当前对话框，不换标记。"""
     monkeypatch.setattr(xiuluo, "is_in_battle", lambda win: False)
     monkeypatch.setattr(xiuluo, "_task_markers",
                         lambda win, img=None: [(300, 260)])
@@ -322,6 +317,7 @@ def test_click_markers_fight_flow(monkeypatch):
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda win, x, y, **k: clicks.append((x, y)))
     monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
+    monkeypatch.setattr(xiuluo, "log", lambda *a, **k: None)
     monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
                         lambda win, timeout: "dialog")
     monkeypatch.setattr(xiuluo, "_wait_battle_start",
@@ -331,31 +327,18 @@ def test_click_markers_fight_flow(monkeypatch):
     ok, info = xiuluo._click_markers_and_fight(_FakeWin())
     assert ok and info.startswith("战斗已结束")
     assert clicks == [(300, 260)]
-
-
-def test_click_markers_dialog_commits_no_other_markers(monkeypatch):
-    """看打对话框出现=目标已确认：不进战斗也只重试当前对话框，不换标记。"""
-    monkeypatch.setattr(xiuluo, "is_in_battle", lambda win: False)
+    # 对话框出现后不进战斗：只重试当前对话框，不再试下一个标记
+    clicks.clear()
     monkeypatch.setattr(xiuluo, "_task_markers",
                         lambda win, img=None: [(300, 260), (500, 300)])
-    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
-    clicks = []
-    monkeypatch.setattr(xiuluo, "human_click",
-                        lambda win, x, y, **k: clicks.append((x, y)))
-    monkeypatch.setattr(xiuluo, "move_away", lambda win: None)
-    monkeypatch.setattr(xiuluo, "_wait_fight_dialog",
-                        lambda win, timeout: "dialog")
     monkeypatch.setattr(xiuluo, "_wait_battle_start",
                         lambda win, timeout: False)
     retry = []
     monkeypatch.setattr(xiuluo, "_retry_fight_from_dialog",
                         lambda win: retry.append(1) or (False, "未进入战斗"))
-    logs = []
-    monkeypatch.setattr(xiuluo, "log",
-                        lambda msg, level="INFO": logs.append(msg))
     ok, info = xiuluo._click_markers_and_fight(_FakeWin())
     assert not ok and "未进入战斗" in info
-    assert clicks == [(300, 260)]  # 只点第一个标记，不再试第二个
+    assert clicks == [(300, 260)]
     assert retry == [1]
 
 
@@ -400,20 +383,5 @@ def test_ocr_name_candidates_presses_alt4_before_scan_and_after_move(
     assert events == [("alt4", "[修罗][手动]"), ("scan", 1),
                       ("click", (100, 150)),
                       ("alt4", "[修罗][手动]"), ("scan", 2)]
-
-
-def test_wait_manual_battle_end_task_still_tracked(monkeypatch):
-    """战斗后任务仍在追踪 = 战斗失败（防随机遭遇按本轮完成）。"""
-    monkeypatch.setattr(xiuluo, "_wait_battle_end",
-                        lambda win, timeout=60: (True, "战斗已结束"))
-    monkeypatch.setattr(xiuluo.time, "sleep", lambda s: None)
-    monkeypatch.setattr(xiuluo.game_map, "read_map_position",
-                        lambda *a, **k: ("龙窟一层", 10, 20))
-    monkeypatch.setattr(xiuluo.team, "is_in_lunhuisi", lambda pos: False)
-    monkeypatch.setattr(
-        xiuluo, "_task_absent_in_frame",
-        lambda img: (False, [("常规玩法", (10, 200, 200, 220), 0.9)]))
-    ok, info = xiuluo._wait_manual_battle_end(_FakeWin())
-    assert not ok and "仍在追踪" in info
 
 

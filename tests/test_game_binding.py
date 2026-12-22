@@ -22,8 +22,9 @@ def _patch(monkeypatch, wins, bound):
     return saved
 
 
-def test_rebind_when_bound_window_closed(monkeypatch):
-    """绑定窗口 A 不存在、回退窗口 B 已登录：改绑到 B。"""
+def test_binding_follows_live_window_and_keeps_alive(monkeypatch):
+    """绑定窗口 A 不存在、回退窗口 B 已登录：改绑到 B；绑定窗口仍在
+    （组号 pass 切 Tab 标题变化也属此类）：不改绑。"""
     b = _Win("服务器 - B（ID：222）", 2)
     saved = _patch(monkeypatch, [b],
                    {"id": "（ID：111）", "hwnd": 1, "title": "服务器 - A"})
@@ -31,16 +32,12 @@ def test_rebind_when_bound_window_closed(monkeypatch):
     assert rebound is True
     assert win is b
     assert saved == [b]
-
-
-def test_no_rebind_when_bound_window_alive(monkeypatch):
-    """绑定窗口仍在（组号 pass 切 Tab 标题变化也属此类）：不改绑。"""
     a = _Win("服务器 - 队员（ID：214369642）", 1)
-    saved = _patch(monkeypatch, [a],
-                   {"id": "（ID：111）", "hwnd": 1, "title": "服务器 - 队长"})
+    saved2 = _patch(monkeypatch, [a],
+                    {"id": "（ID：111）", "hwnd": 1, "title": "服务器 - 队长"})
     win, rebound = game.ensure_binding_follows_live_window()
     assert rebound is False
     assert win is a
-    assert saved == []
+    assert saved2 == []
 
 

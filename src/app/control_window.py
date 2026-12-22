@@ -82,7 +82,14 @@ from ..core.settings import (
     load_xiuluo_wuyi_interval, load_zhongzu_auto_create_team, load_zhongzu_auto_rejoin,
     load_zhongzu_auto_repair, load_zhongzu_auto_wuyi, load_zhongzu_check_team,
     load_zhongzu_repair_interval, load_zhongzu_shout_switch, load_zhongzu_shout_text,
-    load_zhongzu_tab_group, load_zhongzu_wuyi_interval, save_group_actions, save_group_last_scan,
+    load_zhongzu_tab_group, load_zhongzu_wuyi_interval,
+    load_zhuagui_auto_create_team, load_zhuagui_auto_kick_away,
+    load_zhuagui_auto_rejoin, load_zhuagui_auto_repair, load_zhuagui_auto_wuyi,
+    load_zhuagui_check_team, load_zhuagui_kick_away_minutes,
+    load_zhuagui_manual_nav, load_zhuagui_repair_interval,
+    load_zhuagui_settings, load_zhuagui_shout_switch, load_zhuagui_shout_text,
+    load_zhuagui_tab_group, load_zhuagui_wuyi_interval,
+    save_group_actions, save_group_last_scan,
     save_ui_always_on_top,
     save_update_auto_check, save_update_last_check, save_update_skipped_version,
 )  # 本模块实际使用；测试请直接从 core.settings 导入
@@ -350,6 +357,20 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.save_zhongzu_auto_repair)
         self.expose(self.save_zhongzu_repair_interval)
         self.expose(self.save_zhongzu_tab_group)
+        self.expose(self.save_zhuagui_check_team)
+        self.expose(self.save_zhuagui_auto_create_team)
+        self.expose(self.save_zhuagui_auto_rejoin)
+        self.expose(self.save_zhuagui_shout_switch)
+        self.expose(self.save_zhuagui_shout_text)
+        self.expose(self.save_zhuagui_auto_kick_away)
+        self.expose(self.save_zhuagui_kick_away_minutes)
+        self.expose(self.save_zhuagui_min)
+        self.expose(self.save_zhuagui_auto_wuyi)
+        self.expose(self.save_zhuagui_wuyi_interval)
+        self.expose(self.save_zhuagui_auto_repair)
+        self.expose(self.save_zhuagui_repair_interval)
+        self.expose(self.save_zhuagui_tab_group)
+        self.expose(self.save_zhuagui_manual_nav)
         self.expose(self.save_xiuluo_shout_switch)
         self.expose(self.save_xiuluo_shout_text)
         self.expose(self.save_debug_overlay)
@@ -837,7 +858,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 "battle": load_battle_actions(),
                 "group_check_team": {"xiuluo": load_xiuluo_check_team(),
                                      "wubei": load_wubei_check_team(),
-                                     "zhongzu": load_zhongzu_check_team()},
+                                     "zhongzu": load_zhongzu_check_team(),
+                                     "zhuagui": load_zhuagui_check_team()},
                 "xiuluo": load_xiuluo_settings(),
                 "wuhuan_vitality_continue": load_wuhuan_vitality_continue(),
                 "kezhan_vitality_continue": load_kezhan_vitality_continue(),
@@ -885,6 +907,20 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                             "auto_repair": load_zhongzu_auto_repair(),
                             "repair_interval": load_zhongzu_repair_interval(),
                             "tab_group": load_zhongzu_tab_group()},
+                "zhuagui": {"check_team": load_zhuagui_check_team(),
+                            "auto_create_team": load_zhuagui_auto_create_team(),
+                            "auto_rejoin": load_zhuagui_auto_rejoin(),
+                            "min_members": load_zhuagui_settings()["min_members"],
+                            "shout": load_zhuagui_shout_switch(),
+                            "shout_text": load_zhuagui_shout_text(),
+                            "auto_kick_away": load_zhuagui_auto_kick_away(),
+                            "kick_away_minutes": load_zhuagui_kick_away_minutes(),
+                            "auto_wuyi": load_zhuagui_auto_wuyi(),
+                            "wuyi_interval": load_zhuagui_wuyi_interval(),
+                            "auto_repair": load_zhuagui_auto_repair(),
+                            "repair_interval": load_zhuagui_repair_interval(),
+                            "tab_group": load_zhuagui_tab_group(),
+                            "manual_nav": load_zhuagui_manual_nav()},
                 "xiuluo_shout": load_xiuluo_shout_switch(),
                 "xiuluo_shout_text": load_xiuluo_shout_text(),
                 "battle_only_auto_rejoin": load_battle_only_auto_rejoin(),
@@ -1033,7 +1069,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         直读文件（跨进程可见）。
         """
         switch_on = (load_xiuluo_tab_group() or load_wubei_tab_group()
-                     or load_zhongzu_tab_group())
+                     or load_zhongzu_tab_group()
+                     or load_zhuagui_tab_group())
         detected = bool(app_utils.role_state_get(_GROUP_DETECTED_KEY, False))
         if not detected and not user_data.is_migrated():
             detected = bool(app_utils.kv_read_fresh(_GROUP_DETECTED_KEY, False))

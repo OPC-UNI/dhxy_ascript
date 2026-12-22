@@ -21,12 +21,13 @@ class _Win:
         return np.zeros((60, 60, 3), np.uint8)
 
 
-def test_find_claim_option_merged_row_not_cacheable(monkeypatch):
+def test_merged_row_option_not_cacheable_end_to_end(monkeypatch):
     """OCR 把上下两个选项合并成高框：中心按比例估算，不可写缓存。
 
     2026-11-22 实机：修罗领取对话框「闲来无事，要我帮忙吗」与
     「我想取消任务」相邻行被合并后，补点把取消行的点写进领取缓存，
     此后每轮领取都点成取消。单行框实测 19~23px，合并框 ≥38px。
+    合并框/兜底词命中的坐标只点击、不写缓存。
     """
     monkeypatch.setattr(claim_flow.task_tracker, "is_green_text",
                         lambda img, rect: True)
@@ -39,11 +40,9 @@ def test_find_claim_option_merged_row_not_cacheable(monkeypatch):
     assert found[:4] == (520, 461, "闲来无事，要我帮忙吗", False)
     assert found[4] is False  # 合并高框：只点不学
 
-
-def _patch_click_env(monkeypatch, found):
     calls = {}
     monkeypatch.setattr(claim_flow, "find_claim_option",
-                        lambda *a: found)
+                        lambda *a: (10, 20, "文案", False, False))
     monkeypatch.setattr(claim_flow, "human_click",
                         lambda win, x, y: calls.setdefault("click", (x, y)))
     monkeypatch.setattr(claim_flow.app_utils, "fixed_pos_set",
@@ -52,12 +51,6 @@ def _patch_click_env(monkeypatch, found):
     monkeypatch.setattr(claim_flow, "move_away",
                         lambda win: calls.setdefault("move", True))
     monkeypatch.setattr(claim_flow, "log", lambda *a: None)
-    return calls
-
-
-def test_click_claim_option_not_cacheable_skips_cache(monkeypatch):
-    """合并框/兜底词命中的坐标不可靠：点击但不写缓存。"""
-    calls = _patch_click_env(monkeypatch, (10, 20, "文案", False, False))
     assert claim_flow.click_claim_option(
         object(), [], None, needles=("x",), prefix="[测试]",
         cache_key="option_x") is True
@@ -193,3 +186,157 @@ def test_relocate_returns_on_arrival(monkeypatch):
     assert win.captures == 1  # 每轮询一帧
 
 
+
+
+# ---- 入口点击重试骨架（2026-12-22 从修罗下沉，抓鬼接入前抽取）----
+
+def _entry_items():
+    return [("我来帮你", [450, 400, 560, 420], 0.95)]
+
+
+def test_click_entry_success_returns_same_frame_option(monkeypatch):
+    """入口命中 → 瞬时点击 → 对话框选项命中：返回同帧供点选项。"""
+    calls = {"clicks": [], "waits": [], "auto": []}
+    items = _entry_items()
+    needles = (claim_flow.norm_text("我来帮你"),)
+
+    def fake_wait_entry(win, timeout, allow_auto_dialog=False,
+                        auto_dialog_needles=()):
+        calls["waits"].append((timeout, allow_auto_dialog,
+                               auto_dialog_needles))
+        return (120, 240), "领取任务按钮"
+
+    monkeypatch.setattr(
+        claim_flow, "wait_auto_claim_dialog",
+        lambda win, ns, timeout=0.0: calls["auto"].append(timeout) or None)
+    monkeypatch.setattr(claim_flow.app_utils, "high_perf_on", lambda: False)
+    monkeypatch.setattr(
+        claim_flow, "precise_click",
+        lambda win, x, y, move_duration=0:
+        calls["clicks"].append((x, y, move_duration)))
+    monkeypatch.setattr(claim_flow.game_map, "ocr_regions",
+                        lambda img, regions: (items, "np"))
+    monkeypatch.setattr(claim_flow, "find_claim_option",
+                        lambda its, img_np, ns: (450, 410, "我来帮你",
+                                                 False, True))
+    monkeypatch.setattr(claim_flow, "log", lambda *a, **k: None)
+    out = claim_flow.click_entry_ensuring_dialog(
+        _Win(), log_tag="[抓鬼]", option_needles=needles,
+        wait_entry_fn=fake_wait_entry,
+        relocate_fn=lambda w: (True, "unused"),
+        open_map_fn=lambda w: (True, "unused"),
+        reloc_arrived_fn=lambda img, pos: False,
+        entry_first_wait=1.5, button_timeout=9)
+    assert out == (True, "已点击领取任务按钮", "领取任务按钮", (120, 240),
+                   (items, "np"))
+    assert calls["clicks"] == [(120, 240, 0)]
+    assert calls["waits"] == [(1.5, False, needles)]
+    assert calls["auto"] == []  # allow_auto_dialog=False：首轮不查自动对话框
+
+
+def test_click_entry_missing_entry_relocates_once_then_fails(monkeypatch):
+    """入口未出现：首轮小地图重走领取点一次；重走失败/重走后仍无
+    分别返回对应失败信息；第 2 次尝试用完整入口窗口并启用自动对话框检查。"""
+    logs = []
+    waits = []
+
+    def fake_wait_entry(win, timeout, allow_auto_dialog=False,
+                        auto_dialog_needles=()):
+        waits.append((timeout, allow_auto_dialog))
+        return None, None
+
+    monkeypatch.setattr(claim_flow, "wait_auto_claim_dialog",
+                        lambda win, ns, timeout=0.0: None)
+    monkeypatch.setattr(claim_flow, "log",
+                        lambda msg, level="INFO": logs.append(msg))
+    out = claim_flow.click_entry_ensuring_dialog(
+        _Win(), log_tag="[抓鬼]", option_needles=("x",),
+        wait_entry_fn=fake_wait_entry,
+        relocate_fn=lambda w: (False, "重走失败"),
+        open_map_fn=lambda w: (True, "unused"),
+        reloc_arrived_fn=lambda img, pos: False,
+        entry_missing_msg="到达后未出现任务入口",
+        entry_missing_after_relocate_msg="到达后仍无入口",
+        entry_first_wait=1.5, button_timeout=9)
+    assert out == (False, "到达后未出现任务入口", None, None, None)
+    assert waits == [(1.5, False)]
+    assert any("重走失败" in m for m in logs)
+    waits.clear()
+    relocated = []
+    out = claim_flow.click_entry_ensuring_dialog(
+        _Win(), log_tag="[抓鬼]", option_needles=("x",),
+        wait_entry_fn=fake_wait_entry,
+        relocate_fn=lambda w: relocated.append(1) or (True, "已重走到达"),
+        open_map_fn=lambda w: (True, "unused"),
+        reloc_arrived_fn=lambda img, pos: False,
+        entry_missing_msg="到达后未出现任务入口",
+        entry_missing_after_relocate_msg="到达后仍无入口",
+        entry_first_wait=1.5, button_timeout=9)
+    assert out == (False, "到达后仍无入口", None, None, None)
+    assert relocated == [1]
+    assert waits == [(1.5, False), (9, True)]
+
+
+def test_click_entry_dialog_missing_relocates_then_guard_fails(monkeypatch):
+    """点击后对话框未出现：开图重定位 + 轮询到达判据，第 2 次尝试用
+    完整对话框窗口；阻断提示（队伍不足警告）由 dialog_guard_fn 直接
+    终止并作为失败原因返回。"""
+    clock = _Clock()
+    monkeypatch.setattr(claim_flow, "time", clock)
+    monkeypatch.setattr(claim_flow.app_utils, "high_perf_on", lambda: False)
+    monkeypatch.setattr(claim_flow, "precise_click", lambda *a, **k: None)
+    monkeypatch.setattr(claim_flow, "log", lambda *a, **k: None)
+    ocr_calls = []
+    monkeypatch.setattr(claim_flow.game_map, "ocr_regions",
+                        lambda img, regions: ocr_calls.append(1) or ([], None))
+    monkeypatch.setattr(claim_flow, "find_claim_option",
+                        lambda its, img_np, ns: None)
+    monkeypatch.setattr(claim_flow, "wait_auto_claim_dialog",
+                        lambda win, ns, timeout=0.0: None)
+    monkeypatch.setattr(claim_flow.game_map, "read_map_position",
+                        lambda win, img=None: ("地府", 36, 54))
+    monkeypatch.setattr(claim_flow, "is_in_battle_frame", lambda img: False)
+    closed = []
+    monkeypatch.setattr(claim_flow.game_map, "close_maps",
+                        lambda win: closed.append(1))
+    opens = []
+    arrived = []
+
+    def fake_reloc_arrived(img, pos):
+        arrived.append(pos)
+        return len(arrived) >= 2  # 第 2 轮轮询到达
+
+    def fake_wait_entry(win, timeout, **k):
+        return (120, 240), "领取任务按钮"
+
+    out = claim_flow.click_entry_ensuring_dialog(
+        _Win(), log_tag="[抓鬼]", option_needles=("x",),
+        wait_entry_fn=fake_wait_entry,
+        relocate_fn=lambda w: (True, "unused"),
+        open_map_fn=lambda w: opens.append(1) or (True, "已打开小地图"),
+        reloc_arrived_fn=fake_reloc_arrived,
+        dialog_appear_timeout=0.1, dialog_timeout=0.7,
+        dialog_missing_msg="对话框始终未出现")
+    assert out == (False, "对话框始终未出现", "领取任务按钮",
+                   (120, 240), None)
+    assert opens == [1] and closed == [1]
+    assert arrived and arrived[0] == ("地府", 36, 54)
+    # 首次短窗口 1 次 OCR + 重定位后第 2 次完整窗口（0.7s / 0.3s 步进）3 次
+    assert len(ocr_calls) == 4
+
+    # 阻断提示：dialog_guard_fn 返回描述即终止（只点了入口，未点选项）
+    clicked = []
+    monkeypatch.setattr(claim_flow, "precise_click",
+                        lambda *a, **k: clicked.append(1))
+    monkeypatch.setattr(
+        claim_flow, "find_claim_option",
+        lambda its, img_np, ns: (450, 410, "我来帮你", False, True))
+    out = claim_flow.click_entry_ensuring_dialog(
+        _Win(), log_tag="[修罗]", option_needles=("x",),
+        wait_entry_fn=fake_wait_entry,
+        relocate_fn=lambda w: (True, "unused"),
+        open_map_fn=lambda w: (True, "unused"),
+        reloc_arrived_fn=lambda img, pos: True,
+        dialog_guard_fn=lambda w, its, np_: "队伍数量小于 3，无法领取")
+    assert out == (False, "队伍数量小于 3，无法领取", None, None, None)
+    assert clicked == [1]

@@ -18,7 +18,7 @@ from . import role_settings
 from . import user_data
 
 # ---- 任务模式（UI 多选项，角色设置持久化，记住上次选择） ----
-TASK_MODES = ["五环", "客栈", "修罗", "五倍", "种族比武", "玄枢轶闻", "名望",
+TASK_MODES = ["五环", "客栈", "修罗", "抓鬼", "五倍", "种族比武", "玄枢轶闻", "名望",
               "300环", "仅战斗"]
 _DEFAULT_MODES = ["五环"]  # 首次默认选中五环（与原单选默认一致）
 _MODES_KEY = "task_modes"           # 多选列表（新键）
@@ -470,7 +470,7 @@ def _as_bool(value):
 
 
 # ---- 任务次数设置（每个任务模式独立，步进 1，下限 0；部分模式有上限） ----
-TASK_COUNT_DEFAULTS = {"五环": 2, "客栈": 20, "修罗": 90, "五倍": 100,
+TASK_COUNT_DEFAULTS = {"五环": 2, "客栈": 20, "修罗": 90, "抓鬼": 90, "五倍": 100,
                        "种族比武": 10, "玄枢轶闻": 5, "名望": 5,
                        "300环": 1, "仅战斗": 0}  # 仅战斗持续运行无次数概念（0=不限；页面无步进器，
                                      # 方案快照 _settings_spec 按 _COUNT_KEYS 展开需要该键）
@@ -1454,6 +1454,212 @@ def load_zhongzu_tab_group():
 def save_zhongzu_tab_group(on):
     """保存种族比武组号专用开关，返回操作结果。"""
     role_settings.set_value(_ZHONGZU_TAB_GROUP_KEY, bool(on))
+    return {"status": "success"}
+
+
+# ---- 抓鬼设置（UI 开关，角色设置持久化；与修罗同款队伍任务，差异：
+#      无必须种族/无自动抢盒子；最少人数 3~5 默认 5；自动巫医走洛阳城
+#      共享流程；兼容无快捷寻路仅预留开关——手动寻路链路二期实现） ----
+ZHUAGUI_MIN_DEFAULT = 5
+ZHUAGUI_MIN_RANGE = (3, 5)
+ZHUAGUI_SHOUT_TEXT_DEFAULT = "百次抓鬼来人，效率队"
+_ZHUAGUI_MIN_KEY = "zhuagui_min_members"
+_ZHUAGUI_CHECK_TEAM_KEY = "zhuagui_check_team"
+_ZHUAGUI_AUTO_CREATE_TEAM_KEY = "zhuagui_auto_create_team"
+_ZHUAGUI_AUTO_REJOIN_KEY = "zhuagui_auto_rejoin"
+_ZHUAGUI_SHOUT_SWITCH_KEY = "zhuagui_shout"
+_ZHUAGUI_SHOUT_TEXT_KEY = "zhuagui_shout_text"
+_ZHUAGUI_AUTO_KICK_AWAY_KEY = "zhuagui_auto_kick_away"
+_ZHUAGUI_KICK_AWAY_MINUTES_KEY = "zhuagui_kick_away_minutes"
+_ZHUAGUI_AUTO_WUYI_KEY = "zhuagui_auto_wuyi"
+_ZHUAGUI_WUYI_INTERVAL_KEY = "zhuagui_wuyi_interval"
+_ZHUAGUI_AUTO_REPAIR_KEY = "zhuagui_auto_repair"
+_ZHUAGUI_REPAIR_INTERVAL_KEY = "zhuagui_repair_interval"
+_ZHUAGUI_TAB_GROUP_KEY = "zhuagui_tab_group"
+_ZHUAGUI_MANUAL_NAV_KEY = "zhuagui_manual_nav"
+
+
+def load_zhuagui_settings():
+    """读取抓鬼设置：最少人数（3~5，默认 5）。"""
+    try:
+        min_members = int(role_settings.get(_ZHUAGUI_MIN_KEY,
+                                            ZHUAGUI_MIN_DEFAULT))
+    except (TypeError, ValueError):
+        min_members = ZHUAGUI_MIN_DEFAULT
+    min_members = min(ZHUAGUI_MIN_RANGE[1],
+                      max(ZHUAGUI_MIN_RANGE[0], min_members))
+    return {"min_members": min_members}
+
+
+def save_zhuagui_min(value):
+    """保存抓鬼最少人数（夹取 3~5），返回操作结果。"""
+    value = min(ZHUAGUI_MIN_RANGE[1], max(ZHUAGUI_MIN_RANGE[0], int(value)))
+    role_settings.set_value(_ZHUAGUI_MIN_KEY, value)
+    return {"status": "success", "min_members": value}
+
+
+def load_zhuagui_check_team():
+    """读取抓鬼检查队伍开关（首次默认开启）。"""
+    return bool(role_settings.get(_ZHUAGUI_CHECK_TEAM_KEY, True))
+
+
+def save_zhuagui_check_team(on):
+    """保存抓鬼检查队伍开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_CHECK_TEAM_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_zhuagui_auto_create_team():
+    """读取抓鬼自动创建队伍开关（首次默认开启）。"""
+    return bool(role_settings.get(_ZHUAGUI_AUTO_CREATE_TEAM_KEY, True))
+
+
+def save_zhuagui_auto_create_team(on):
+    """保存抓鬼自动创建队伍开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_AUTO_CREATE_TEAM_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_zhuagui_auto_rejoin():
+    """读取抓鬼自动归队开关（首次默认开启）。"""
+    return bool(role_settings.get(_ZHUAGUI_AUTO_REJOIN_KEY, True))
+
+
+def save_zhuagui_auto_rejoin(on):
+    """保存抓鬼自动归队开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_AUTO_REJOIN_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_zhuagui_shout_switch():
+    """读取抓鬼缺人自动喊话开关（首次默认开启）。"""
+    return bool(role_settings.get(_ZHUAGUI_SHOUT_SWITCH_KEY, True))
+
+
+def save_zhuagui_shout_switch(on):
+    """保存抓鬼缺人自动喊话开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_SHOUT_SWITCH_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_zhuagui_shout_text():
+    """读取抓鬼喊话内容（默认「百次抓鬼来人，效率队」）。"""
+    return _norm_shout_text(role_settings.get(_ZHUAGUI_SHOUT_TEXT_KEY, None),
+                            ZHUAGUI_SHOUT_TEXT_DEFAULT)
+
+
+def save_zhuagui_shout_text(text):
+    """保存抓鬼喊话内容（去空白/截断，空恢复默认），返回生效内容。"""
+    value = _norm_shout_text(text, ZHUAGUI_SHOUT_TEXT_DEFAULT)
+    role_settings.set_value(_ZHUAGUI_SHOUT_TEXT_KEY, value)
+    return {"status": "success", "text": value}
+
+
+def load_zhuagui_auto_kick_away():
+    """读取抓鬼暂离超时自动请离开关（首次默认开启）。"""
+    return bool(role_settings.get(_ZHUAGUI_AUTO_KICK_AWAY_KEY, True))
+
+
+def save_zhuagui_auto_kick_away(on):
+    """保存抓鬼暂离超时自动请离开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_AUTO_KICK_AWAY_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_zhuagui_kick_away_minutes():
+    """读取抓鬼暂离超时（分钟，首次默认 5）。"""
+    return _load_kick_away_minutes(_ZHUAGUI_KICK_AWAY_MINUTES_KEY)
+
+
+def save_zhuagui_kick_away_minutes(value):
+    """保存抓鬼暂离超时（1~60 分钟），返回操作结果。"""
+    return _save_kick_away_minutes(_ZHUAGUI_KICK_AWAY_MINUTES_KEY, value)
+
+
+def load_zhuagui_auto_wuyi():
+    """读取抓鬼自动巫医开关（首次默认开启）。"""
+    return bool(role_settings.get(_ZHUAGUI_AUTO_WUYI_KEY, True))
+
+
+def save_zhuagui_auto_wuyi(on):
+    """保存抓鬼自动巫医开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_AUTO_WUYI_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_zhuagui_wuyi_interval():
+    """读取抓鬼自动巫医间隔（轮，首次默认 5）。"""
+    try:
+        value = int(role_settings.get(_ZHUAGUI_WUYI_INTERVAL_KEY, 5))
+    except (TypeError, ValueError):
+        value = 5
+    return max(_WUYI_INTERVAL_MIN, min(_WUYI_INTERVAL_MAX, value))
+
+
+def save_zhuagui_wuyi_interval(value):
+    """保存抓鬼自动巫医间隔（1~90 轮），返回操作结果。"""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return {"status": "error", "msg": "INVALID_INTERVAL"}
+    if not (_WUYI_INTERVAL_MIN <= value <= _WUYI_INTERVAL_MAX):
+        return {"status": "error", "msg": "OUT_OF_RANGE"}
+    role_settings.set_value(_ZHUAGUI_WUYI_INTERVAL_KEY, value)
+    return {"status": "success", "interval": value}
+
+
+def load_zhuagui_auto_repair():
+    """读取抓鬼自动修理装备开关（首次默认开启）。"""
+    return bool(role_settings.get(_ZHUAGUI_AUTO_REPAIR_KEY, True))
+
+
+def save_zhuagui_auto_repair(on):
+    """保存抓鬼自动修理装备开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_AUTO_REPAIR_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_zhuagui_repair_interval():
+    """读取抓鬼自动修理间隔（场战斗，首次默认 30）。"""
+    try:
+        value = int(role_settings.get(_ZHUAGUI_REPAIR_INTERVAL_KEY,
+                                      _REPAIR_INTERVAL_DEFAULT))
+    except (TypeError, ValueError):
+        value = _REPAIR_INTERVAL_DEFAULT
+    return max(_REPAIR_INTERVAL_MIN, min(_REPAIR_INTERVAL_MAX, value))
+
+
+def save_zhuagui_repair_interval(value):
+    """保存抓鬼自动修理间隔（1~999 场），返回操作结果。"""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return {"status": "error", "msg": "INVALID_INTERVAL"}
+    if not (_REPAIR_INTERVAL_MIN <= value <= _REPAIR_INTERVAL_MAX):
+        return {"status": "error", "msg": "OUT_OF_RANGE"}
+    role_settings.set_value(_ZHUAGUI_REPAIR_INTERVAL_KEY, value)
+    return {"status": "success", "interval": value}
+
+
+def load_zhuagui_tab_group():
+    """读取抓鬼组号专用开关（首次默认开启）。"""
+    return bool(role_settings.get(_ZHUAGUI_TAB_GROUP_KEY, True))
+
+
+def save_zhuagui_tab_group(on):
+    """保存抓鬼组号专用开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_TAB_GROUP_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_zhuagui_manual_nav():
+    """读取抓鬼兼容无快捷寻路开关（首次默认开启；手动寻路链路二期实现）。"""
+    return bool(role_settings.get(_ZHUAGUI_MANUAL_NAV_KEY, True))
+
+
+def save_zhuagui_manual_nav(on):
+    """保存抓鬼兼容无快捷寻路开关，返回操作结果。"""
+    role_settings.set_value(_ZHUAGUI_MANUAL_NAV_KEY, bool(on))
     return {"status": "success"}
 
 

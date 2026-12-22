@@ -15,7 +15,7 @@ import pytest
 from src.app import task_registry as registry
 from src.core import debug_overlay, settings
 from src.tasks import (kezhan, mingwang, sanbaihuan, wuhuan, wubei, xiuluo,
-                       xuanshu, zhongzu)
+                       xuanshu, zhongzu, zhuagui)
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +32,7 @@ def test_registry_real_mapping_is_pinned():
         "五环": wuhuan.run_loop,
         "客栈": kezhan.run_loop,
         "修罗": xiuluo.run_loop,
+        "抓鬼": zhuagui.run_loop,
         "五倍": wubei.run_loop,
         "种族比武": zhongzu.run_loop,
         "玄枢轶闻": xuanshu.run_loop,
@@ -42,12 +43,12 @@ def test_registry_real_mapping_is_pinned():
         assert registry.TASKS_BY_MODE[mode].run_loop is run_loop
     assert registry.TASKS_BY_MODE["客栈"].pre_run is registry._pre_kezhan
     assert registry.TASKS_BY_MODE["玄枢轶闻"].pre_run is registry._pre_xuanshu
-    for mode in ("五环", "修罗", "五倍", "种族比武", "名望"):
+    for mode in ("五环", "修罗", "抓鬼", "五倍", "种族比武", "名望"):
         assert registry.TASKS_BY_MODE[mode].pre_run is None
     # 任务结束自清理钩子：客栈（奇遇弹窗）/名望（山河名望面板）
     assert registry.TASKS_BY_MODE["客栈"].cleanup is kezhan.cleanup_leftovers
     assert registry.TASKS_BY_MODE["名望"].cleanup is mingwang.cleanup_leftovers
-    for mode in ("五环", "修罗", "五倍", "种族比武", "玄枢轶闻", "300环"):
+    for mode in ("五环", "修罗", "抓鬼", "五倍", "种族比武", "玄枢轶闻", "300环"):
         assert registry.TASKS_BY_MODE[mode].cleanup is None
 
 
@@ -112,16 +113,13 @@ def _runs(monkeypatch, state, modes, run_impl):
     return [c[1] for c in calls if c[0] == "run"]
 
 
-def test_wuhuan_deferred_to_end_when_cooling(monkeypatch):
-    """冷却未结束且还有其他任务：五环排到队尾先做其他任务。"""
+def test_queue_defers_wuhuan_and_stops_on_graceful_signal(monkeypatch):
+    """冷却未结束且还有其他任务：五环排到队尾先做其他任务；
+    自动关机优雅停止请求：当前任务返回后不再启动队列中的下一个任务。"""
     state = {"rem": 300.0}
     runs = _runs(monkeypatch, state, ["五环", "客栈", "修罗"],
                  lambda mode, calls: f"{mode} 完成")
     assert runs == ["客栈", "修罗", "五环"]
-
-
-def test_graceful_stop_breaks_remaining_queue(monkeypatch):
-    """自动关机优雅停止请求：当前任务返回后不再启动队列中的下一个任务。"""
     import main
     calls = []
     state = {"rem": 0.0, "stop": False}

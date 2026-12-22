@@ -24,11 +24,10 @@ DELEGATE_NAMES = sorted(
     if name.startswith("save_") and name not in _SPECIAL)
 
 
-def test_delegates_are_single_return_calls():
-    """每个薄方法必须是单条 `return settings_module.<同名>(...)`。
-
-    用 AST 而非子串匹配：docstring/注释里出现同名字符串不能蒙混过关。
-    """
+def test_delegates_are_single_return_calls_and_guards_work():
+    """每个薄方法必须是单条 `return settings_module.<同名>(...)`（用 AST
+    而非子串匹配：docstring/注释里出现同名字符串不能蒙混过关）；且
+    「运行中拒绝修改」守卫经 ControlWindow 解析路径生效。"""
     for name in DELEGATE_NAMES:
         source = textwrap.dedent(inspect.getsource(
             vars(settings_api.SettingsApiMixin)[name]))
@@ -46,15 +45,9 @@ def test_delegates_are_single_return_calls():
         assert len(call.args) == len(inspect.signature(
             getattr(settings, name)).parameters), name
         assert not call.keywords, name
-
-
-def test_guarded_saves_reject_while_running():
     host = settings_api.SettingsApiMixin()
     host._tm = type("Tm", (), {"is_running": lambda self, role=None: True})()
-    # 经 ControlWindow 解析调用，确保测的是生产路径而不是被遮蔽的死副本
     for result in (ControlWindow.save_task_modes(host, ["五环"]),
                    ControlWindow.save_task_count(host, "五环", 3)):
         assert result == {"status": "error",
                           "msg": "该窗口任务运行中，请先停止该窗口任务再修改"}
-
-

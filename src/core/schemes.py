@@ -170,6 +170,20 @@ def _settings_spec():
         cw._ZHONGZU_AUTO_REPAIR_KEY: True,
         cw._ZHONGZU_REPAIR_INTERVAL_KEY: 30,
         cw._ZHONGZU_TAB_GROUP_KEY: True,
+        cw._ZHUAGUI_MIN_KEY: cw.ZHUAGUI_MIN_DEFAULT,
+        cw._ZHUAGUI_CHECK_TEAM_KEY: True,
+        cw._ZHUAGUI_AUTO_CREATE_TEAM_KEY: True,
+        cw._ZHUAGUI_AUTO_REJOIN_KEY: True,
+        cw._ZHUAGUI_SHOUT_SWITCH_KEY: True,
+        cw._ZHUAGUI_SHOUT_TEXT_KEY: cw.ZHUAGUI_SHOUT_TEXT_DEFAULT,
+        cw._ZHUAGUI_AUTO_KICK_AWAY_KEY: True,
+        cw._ZHUAGUI_KICK_AWAY_MINUTES_KEY: 5,
+        cw._ZHUAGUI_AUTO_WUYI_KEY: True,
+        cw._ZHUAGUI_WUYI_INTERVAL_KEY: 5,
+        cw._ZHUAGUI_AUTO_REPAIR_KEY: True,
+        cw._ZHUAGUI_REPAIR_INTERVAL_KEY: 30,
+        cw._ZHUAGUI_TAB_GROUP_KEY: True,
+        cw._ZHUAGUI_MANUAL_NAV_KEY: True,
         cw._BATTLE_ONLY_AUTO_REJOIN_KEY: True,
         cw._BATTLE_ONLY_HEZI_KEY: False,
         cw._HIGH_PERF_KEY: True,
@@ -247,6 +261,20 @@ def _snapshot_current():
         cw._ZHONGZU_AUTO_REPAIR_KEY: cw.load_zhongzu_auto_repair(),
         cw._ZHONGZU_REPAIR_INTERVAL_KEY: cw.load_zhongzu_repair_interval(),
         cw._ZHONGZU_TAB_GROUP_KEY: cw.load_zhongzu_tab_group(),
+        cw._ZHUAGUI_MIN_KEY: cw.load_zhuagui_settings()["min_members"],
+        cw._ZHUAGUI_CHECK_TEAM_KEY: cw.load_zhuagui_check_team(),
+        cw._ZHUAGUI_AUTO_CREATE_TEAM_KEY: cw.load_zhuagui_auto_create_team(),
+        cw._ZHUAGUI_AUTO_REJOIN_KEY: cw.load_zhuagui_auto_rejoin(),
+        cw._ZHUAGUI_SHOUT_SWITCH_KEY: cw.load_zhuagui_shout_switch(),
+        cw._ZHUAGUI_SHOUT_TEXT_KEY: cw.load_zhuagui_shout_text(),
+        cw._ZHUAGUI_AUTO_KICK_AWAY_KEY: cw.load_zhuagui_auto_kick_away(),
+        cw._ZHUAGUI_KICK_AWAY_MINUTES_KEY: cw.load_zhuagui_kick_away_minutes(),
+        cw._ZHUAGUI_AUTO_WUYI_KEY: cw.load_zhuagui_auto_wuyi(),
+        cw._ZHUAGUI_WUYI_INTERVAL_KEY: cw.load_zhuagui_wuyi_interval(),
+        cw._ZHUAGUI_AUTO_REPAIR_KEY: cw.load_zhuagui_auto_repair(),
+        cw._ZHUAGUI_REPAIR_INTERVAL_KEY: cw.load_zhuagui_repair_interval(),
+        cw._ZHUAGUI_TAB_GROUP_KEY: cw.load_zhuagui_tab_group(),
+        cw._ZHUAGUI_MANUAL_NAV_KEY: cw.load_zhuagui_manual_nav(),
         cw._BATTLE_ONLY_AUTO_REJOIN_KEY: cw.load_battle_only_auto_rejoin(),
         cw._BATTLE_ONLY_HEZI_KEY: cw.load_battle_only_hezi(),
         cw._HIGH_PERF_KEY: cw.load_high_perf(),
@@ -273,13 +301,18 @@ def _coerce(key, value):
                 v = min(95, max(5, v))
             elif key == cw._XIULUO_MIN_KEY:
                 v = min(cw.XIULUO_MIN_RANGE[1], max(cw.XIULUO_MIN_RANGE[0], v))
+            elif key == cw._ZHUAGUI_MIN_KEY:
+                v = min(cw.ZHUAGUI_MIN_RANGE[1],
+                        max(cw.ZHUAGUI_MIN_RANGE[0], v))
             elif key in (cw._XIULUO_WUYI_INTERVAL_KEY,
                          cw._WUBEI_WUYI_INTERVAL_KEY,
-                         cw._ZHONGZU_WUYI_INTERVAL_KEY):
+                         cw._ZHONGZU_WUYI_INTERVAL_KEY,
+                         cw._ZHUAGUI_WUYI_INTERVAL_KEY):
                 v = min(cw._WUYI_INTERVAL_MAX, max(cw._WUYI_INTERVAL_MIN, v))
             elif key in (cw._XIULUO_REPAIR_INTERVAL_KEY,
                          cw._WUBEI_REPAIR_INTERVAL_KEY,
-                         cw._ZHONGZU_REPAIR_INTERVAL_KEY):
+                         cw._ZHONGZU_REPAIR_INTERVAL_KEY,
+                         cw._ZHUAGUI_REPAIR_INTERVAL_KEY):
                 v = min(cw._REPAIR_INTERVAL_MAX, max(cw._REPAIR_INTERVAL_MIN, v))
             elif key in cw._COUNT_KEYS.values():
                 v = max(0, v)

@@ -278,6 +278,62 @@ class SettingsApiMixin(ControlHost):
         """种族比武设置变更：保存自动巫医间隔（轮）。"""
         return settings_module.save_zhongzu_wuyi_interval(value)
 
+    def save_zhuagui_auto_create_team(self, on):
+        """抓鬼设置变更：保存自动创建队伍开关状态。"""
+        return settings_module.save_zhuagui_auto_create_team(on)
+
+    def save_zhuagui_auto_kick_away(self, on):
+        """抓鬼设置变更：保存暂离超时自动请离开关状态。"""
+        return settings_module.save_zhuagui_auto_kick_away(on)
+
+    def save_zhuagui_auto_rejoin(self, on):
+        """抓鬼设置变更：保存自动归队开关状态。"""
+        return settings_module.save_zhuagui_auto_rejoin(on)
+
+    def save_zhuagui_auto_repair(self, on):
+        """抓鬼设置变更：保存自动修理装备开关状态。"""
+        return settings_module.save_zhuagui_auto_repair(on)
+
+    def save_zhuagui_auto_wuyi(self, on):
+        """抓鬼设置变更：保存自动巫医开关状态。"""
+        return settings_module.save_zhuagui_auto_wuyi(on)
+
+    def save_zhuagui_check_team(self, on):
+        """抓鬼设置变更：保存检查队伍开关状态。"""
+        return settings_module.save_zhuagui_check_team(on)
+
+    def save_zhuagui_kick_away_minutes(self, value):
+        """抓鬼设置变更：保存暂离超时（分钟）。"""
+        return settings_module.save_zhuagui_kick_away_minutes(value)
+
+    def save_zhuagui_manual_nav(self, on):
+        """抓鬼设置变更：保存兼容无快捷寻路（手动寻路）开关状态。"""
+        return settings_module.save_zhuagui_manual_nav(on)
+
+    def save_zhuagui_min(self, value):
+        """抓鬼设置变更：保存最少人数。"""
+        return settings_module.save_zhuagui_min(value)
+
+    def save_zhuagui_repair_interval(self, value):
+        """抓鬼设置变更：保存自动修理间隔（场战斗）。"""
+        return settings_module.save_zhuagui_repair_interval(value)
+
+    def save_zhuagui_shout_switch(self, on):
+        """抓鬼设置变更：保存缺人自动喊话开关状态。"""
+        return settings_module.save_zhuagui_shout_switch(on)
+
+    def save_zhuagui_shout_text(self, text):
+        """抓鬼设置变更：保存喊话内容（返回规范化后的生效内容）。"""
+        return settings_module.save_zhuagui_shout_text(text)
+
+    def save_zhuagui_tab_group(self, on):
+        """抓鬼设置变更：保存组号专用开关状态。"""
+        return settings_module.save_zhuagui_tab_group(on)
+
+    def save_zhuagui_wuyi_interval(self, value):
+        """抓鬼设置变更：保存自动巫医间隔（轮）。"""
+        return settings_module.save_zhuagui_wuyi_interval(value)
+
     def save_task_modes(self, modes):
         """任务多选变更：保存选中列表。任务运行中拒绝修改（只能停止后
         修改，用户要求；页面侧同样禁用控件，此为双保险）。"""
