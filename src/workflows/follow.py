@@ -35,6 +35,7 @@ from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD, DIALOG_LOSE_TEXTS,
                              _click_screen_center, _dialog_text_present,
                              abort_if_kicked, click_first_green_option,
                              click_green_option_safe, close_scene_panels,
+                             dialog_box_has_text, dialog_box_zoom_items,
                              dialog_frame_score, dialog_ocr_skip)
 
 # ---- 共享默认对话表（自玄枢轶闻迁移；保持既有调用方行为）----
@@ -859,8 +860,11 @@ def _handle_dialogs(win, items, img_np, img, title="", prefix="",
     # 对话门每轮命中、对话区 OCR 每 0.5s 空烧，2026-11-10 实测）
     # img 为本轮已截帧（复用 OCR 结果时为 None，寻路判定内部补截）：
     # 寻路中点屏会取消自动寻路，人物停下不走（2026-11-11 用户实机）
+    # 返回值透传 try_dismiss：剧情对话点屏也算本帧已处理，看门狗/战后
+    # 补点的 dlg_handled 复位才能感知（2026-12-22 补）。
     if not handled and story_gate is not None:
-        story_gate.try_dismiss(win, items, img_np, prefix=prefix, img=img)
+        handled = story_gate.try_dismiss(win, items, img_np, prefix=prefix,
+                                         img=img)
     return handled
 
 
@@ -1371,7 +1375,12 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 f"补点任务链接失败: {info_s}", "WARN")
         return None
 
-    while time.time() < deadline:
+    # 战斗等待不消耗跟踪超时：battle_since 置位期间（战斗进行中）即使
+    # deadline 已过也不退出，战斗结束后才把等待时长顺延进 deadline。
+    # 原条件只看 deadline：战斗跨过超时点时循环直接退出判超时（违背
+    # 「战斗等待时间不计入超时」设计；2026-12-22 名望沙都修罗 follow
+    # 超时恰逢开战导致完成未计数教训）
+    while time.time() < deadline or battle_since is not None:
         # 上一轮以 continue 结束：补一次单轮耗时判定（点击成功路径在进入
         # 等待循环前已 finish，这里幂等空转）
         round_timer.finish()
@@ -1633,7 +1642,9 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
         # （2026-12-03 py-spy 实测 tobytes/np.asarray 为热路径成本之一）
         walk_watch = MoveWatch()
 
-        while time.time() < deadline:
+        # 战斗等待不消耗跟踪超时（同外层）：战斗跨过超时点仍继续等待，
+        # 战后顺延 deadline 再判进展
+        while time.time() < deadline or battle_since is not None:
             # 会话级中止（顶号）：检测线程只置标志（战斗帧/守卫内 OCR
             # 命中），内层等待循环可能长时间不回外层，必须每轮检查
             app_utils.raise_if_aborted()
@@ -1883,10 +1894,24 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     # 出现时模板必命中，开打/选项处理不受影响
                     dialog_items = []
                     img_np = np.zeros_like(img_np_poll)
+                    dialog_tpl_missed = True
                 else:
                     dialog_items, img_np = game_map.ocr_region(
                         img_np_poll, task_tracker.DIALOG_REGION)
+                    dialog_tpl_missed = False
                 track_gate.paste_track(img_np_poll, img_np)
+                # 对话框盲帧框内放大补识（2026-12-22 客栈灵兔封印教训）：
+                # 对话框模板在场但区域 OCR 框内 0 行可读（只读到框外角色名
+                # 浮字等）时，对 DIALOG_BOX_REGION 做 2x 放大补识并入 items
+                # ——问题行/选项行可被后续 extras/内置对话链正常匹配，不再
+                # 被当无选项剧情对话点屏幕中间。仅盲帧付一次（模板门未
+                # 判过的路径才需再匹配模板 ~9ms）。
+                if not dialog_tpl_missed and not dialog_box_has_text(dialog_items) \
+                        and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+                    zitems = dialog_box_zoom_items(img_np_poll)
+                    if zitems:
+                        dialog_items = sorted(dialog_items + zitems,
+                                              key=lambda x: x[1][1])
                 # 每轮询合并出新列表：extras 链共享帧缓存以 id(items) 作
                 # 「本轮询」键（wubei 显形镜/kezhan/mingwang/sanbaihuan 等，
                 # 见性能规则 1）——TrackGate 复用窗口内 track_items 是

@@ -166,7 +166,8 @@ from ..core.settings import load_task_counts
 from ..device import map as game_map
 from ..device.map import bgr_frame as _bgr_frame
 from ..device import task_tracker
-from ..device.battle import is_in_battle, is_in_battle_frame
+from ..device.battle import (is_in_battle, is_in_battle_frame,
+                             watch_in_battle as battle_watch_in_battle)
 from ..device.dialog_common import (_click_green_option_once,
                                     _dialog_text_present,
                                     _fuzzy_contains,
@@ -1718,14 +1719,18 @@ def _follow_task(win, timeout=FOLLOW_TIMEOUT):
 def _start_track(win, timeout=TRACK_TASK_TIMEOUT):
     """等待追踪面板出现「山河名望」后启动跟踪（follow_task 至任务完成）。
 
-    返回 (是否完成, 描述)。
+    返回 (是否完成, 描述, 是否见到任务进入追踪面板)：第三项供调用方
+    区分「任务在追踪但 follow 未确认完成（超时/战斗交界）」与「任务
+    从未出现在追踪面板（领取可能未生效）」——前者下一轮可按任务追踪
+    消失补计完成（2026-12-22 沙都修罗第 5 次完成漏计教训）。
     """
     deadline = time.time() + timeout
     while time.time() < deadline:
         if _task_in_tracker(win):
-            return _follow_task(win)
+            ok, info = _follow_task(win)
+            return ok, info, True
         time.sleep(0.5)
-    return False, f"任务追踪中未出现「{TASK_TITLE}」"
+    return False, f"任务追踪中未出现「{TASK_TITLE}」", False
 
 
 
@@ -1755,7 +1760,7 @@ def _resume_tracking(win):
 
     对齐玄枢轶闻 run_cycle 的「追踪已有任务 → 直接跟踪」分支。
     跟进前先确保山河名望面板已关闭（残留面板覆盖任务追踪/对话区）。
-    返回 (是否完成, 描述)。
+    返回 (是否完成, 描述, 是否见到任务在追踪面板)。
     """
     closed, cinfo = _close_shanhe_panel(win)
     if not closed:
@@ -1770,7 +1775,7 @@ def _post_claim_flow(win):
     任务已点击领取，跟踪失败返回 False 由主循环下一轮走续跑分支处理
     （不重走领取链重复接取）。新任务领取成功即复位五庄封印/灵力镐/
     传音石/天宫奇遇/蛟魔复仇暗雷战斗状态机，防上一轮状态残留。
-    返回 (是否完成, 描述)。
+    返回 (是否完成, 描述, 是否见到任务进入追踪面板)。
     """
     wuzhuang._reset_seal_state()
     lingligao._reset_pick_state()
@@ -1782,8 +1787,8 @@ def _post_claim_flow(win):
     diaoyu._reset_diaoyu_fail_state()  # 新任务领取：钓鱼失败重试计数清零
     dismissed, dinfo = _dismiss_claim_dialog(win)
     log(f"[名望] {dinfo}", "SYS" if dismissed else "INFO")
-    ok, info = _resume_tracking(win)
-    return ok, f"{dinfo}；{info}"
+    ok, info, seen = _resume_tracking(win)
+    return ok, f"{dinfo}；{info}", seen
 
 
 def run_cycle(win, race=None):
@@ -1792,15 +1797,19 @@ def run_cycle(win, race=None):
     种族判定在 run_loop 中需要领取时才执行（种族不随轮次变化）。
     race：已判定种族；任务已从追踪面板消失但种族未判定时本轮跳过
     领取（下一轮 run_loop 会重判，不猜测领取点）。
-    返回 (状态, 描述)；状态：done 任务完成 / daily_done 今日任务已全部
-    完成（提示对话框 + 面板已关闭）/ not_found 无目标任务 / fail 本轮
-    失败。
+    返回 (状态, 描述)；状态：done 任务完成 / pending 任务已领取并在
+    追踪面板但 follow 未确认完成（超时/战斗交界等，任务可能仍在追踪
+    面板或战后即已完成，由主循环下一轮判定）/ daily_done 今日任务已
+    全部完成（提示对话框 + 面板已关闭）/ not_found 无目标任务 / fail
+    本轮失败。
     """
     # 已有追踪任务：跳过领取直接跟踪到完成（对齐玄枢轶闻 run_cycle）
     if _task_in_tracker(win):
         log("[名望] 追踪面板已有「山河名望」任务，跳过领取直接续跑跟踪", "SYS")
-        ok, info = _resume_tracking(win)
-        return ("done", info) if ok else ("fail", info)
+        ok, info, seen = _resume_tracking(win)
+        if ok:
+            return "done", info
+        return ("pending" if seen else "fail"), info
     if race is None:
         return "fail", "种族未判定，跳过本轮领取（下一轮重判）"
     ok, info = _open_claim_panel(win, race)
@@ -1814,12 +1823,13 @@ def run_cycle(win, race=None):
         return "daily_done", info
     if status != "claimed":
         return status, info
-    # 领取已点击成功：跟踪未完成也按 fail 返回（任务已在追踪面板，
-    # 下一轮走续跑分支，不会重走领取链重复接取）
-    ok, pinfo = _post_claim_flow(win)
+    # 领取已点击成功：跟踪未确认完成时，任务见到进入过追踪面板 →
+    # pending（下一轮按任务追踪消失/仍在判定，不重走领取链重复接取）；
+    # 任务从未出现 → fail（下一轮重新走领取）
+    ok, pinfo, seen = _post_claim_flow(win)
     if ok:
         return "done", f"{info}；{pinfo}"
-    return "fail", f"{info}；{pinfo}"
+    return ("pending" if seen else "fail"), f"{info}；{pinfo}"
 
 
 def verify_claim_flow(win):
@@ -1905,7 +1915,7 @@ def verify_claim_task_flow(win):
     status, info = claim_panel_task(win)
     if status != "claimed":
         return False, info
-    ok, pinfo = _post_claim_flow(win)
+    ok, pinfo, _seen = _post_claim_flow(win)
     return ok, f"{info}；{pinfo}"
 
 
@@ -1941,10 +1951,37 @@ def run_loop(win, cycle_interval=3.0):
         log(f"[名望] 使用当天已缓存的种族判定: {race}"
             f"（每日判一次，不重开人物属性面板）", "SYS")
     round_no = 0
+    pending_task = False  # 上一轮任务已领取并在追踪面板但 follow 未确认完成
+                          # （超时/战斗交界等，如 2026-12-22 沙都修罗）
     while True:
         round_no += 1
         log(f"[名望] ==== 第 {round_no} 轮 ====", "SYS")
-        if not _task_in_tracker(win):
+        if pending_task and (battle_watch_in_battle() or is_in_battle(win)):
+            # 战斗中追踪面板不可读：先等战斗结束（不得把面板缺席当任务完成）
+            log("[名望] 战斗中，跳过本轮（等待战斗结束）", "WARN")
+            time.sleep(cycle_interval)
+            continue
+        in_tracker = _task_in_tracker(win)
+        if pending_task:
+            pending_task = False
+            if in_tracker:
+                log("[名望] 上一轮跟踪未确认完成的任务仍在追踪面板，"
+                    "继续跟踪", "SYS")
+            else:
+                # 任务追踪消失=任务结束（2026-11-12 用户规则）：上一轮任务
+                # 已在后续战斗/收尾中完成，补计 1 次。2026-12-22 名望第 5 次
+                # 沙都修罗漏计：follow 300s 超时恰逢点击怪物开战，战后直接
+                # 走领取链路命中「今日还请多加歇息」，上一轮完成从未计数。
+                done += 1
+                app_utils.task_progress_add(win, TASK_MODE, done)
+                total = max_rounds if max_rounds > 0 else "∞"
+                debug_overlay.set_progress(f"{done}/{total}")
+                debug_overlay.record_round()  # 统计页：完成轮次计数
+                log(f"[名望] 上一轮任务已从追踪面板消失（任务完成），"
+                    f"补计 1 次（{done}/{total}）", "SYS")
+                if 0 < max_rounds <= done:
+                    return f"已完成 {done} 次名望任务，达到次数上限 {max_rounds}"
+        if not in_tracker:
             # 当天刷新次数已用尽且无已实现任务：不再领取（用户 2026-11-21
             # 规则——卡片不会自己变化，再走领取链路只会空跑）
             skip_reason = _refresh_skip_reason(win)
@@ -1965,6 +2002,7 @@ def run_loop(win, cycle_interval=3.0):
                 return msg
         status, info = run_cycle(win, race)
         if status == "done":
+            pending_task = False
             done += 1
             app_utils.task_progress_add(win, TASK_MODE, done)
             total = max_rounds if max_rounds > 0 else "∞"
@@ -1973,6 +2011,9 @@ def run_loop(win, cycle_interval=3.0):
             log(f"[名望] {info}（{done}/{total}）", "SYS")
             if 0 < max_rounds <= done:
                 return f"已完成 {done} 次名望任务，达到次数上限 {max_rounds}"
+        elif status == "pending":
+            pending_task = True
+            log(f"[名望] {info}", "WARN")
         elif status == "daily_done":
             # 今日任务全部完成（用户 2026-11-15 规则）：不再重试领取
             log(f"[名望] {info}", "SYS")

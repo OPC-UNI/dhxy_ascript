@@ -92,6 +92,12 @@ SHADU_STANDSTILL_TIMEOUT = 2.5         # 到达后等站定上限（秒，走动
 SHADU_NPC_SCAN_TIMEOUT = 5.0           # 到达后等待 NPC 文案出现的时限（秒）
 SHADU_NPC_SCAN_INTERVAL = 0.4          # NPC 扫描间隔（秒）
 SHADU_RETRY_AFTER = 5.0                # 全部路点失败后的重试间隔（秒）
+SHADU_SEARCH_CALL_BUDGET = 30.0        # 单次 extras 调用固定路点搜索时间预算
+                                       # （秒）：超预算即返回让 follow 主循环
+                                       # 有机会检查跟踪超时/战斗/对话，已扫路点
+                                       # 跨调用保留（2026-12-22 教训：连续
+                                       # 跑完一圈路点阻塞 135s，follow 300s
+                                       # 超时点被推迟到怪物开战那一秒）
 SHADU_CLICK_COOLDOWN = 20.0            # 点击 NPC 并确认接管后冷却（防重复点）
 # 点击后接管确认（2026-12-05 实机教训）：旧实现点击即算成功、20s 冷却后
 # 从第 1 路点重新寻路——角色走到怪旁但没进战斗，冷却结束反而走远，任务
@@ -611,9 +617,18 @@ def _shadu_search_npc(win):
             f"坐标寻路将自动前往", "SYS")
     if _shadu_patrol:
         return _shadu_patrol_step(win, pos)
+    call_deadline = time.time() + SHADU_SEARCH_CALL_BUDGET
+    tried = False
     for idx, target in _shadu_waypoint_order(pos):
         if idx in _shadu_waypoint_seen:
             continue  # 本轮已扫过（跨 follow 调用累计）
+        if tried and time.time() >= call_deadline:
+            # 单次调用限时（见 SHADU_SEARCH_CALL_BUDGET）：已扫路点跨调用
+            # 保留，交回 follow 主循环后再由限频重试继续剩余路点
+            return False, (f"路点搜索继续中（已扫 "
+                           f"{len(_shadu_waypoint_seen)}/"
+                           f"{len(SHADU_WAYPOINTS)} 个）")
+        tried = True
         # 已在当前搜索点容差内且站定：跳过开图+标定点击，直接扫描 NPC
         still, _pos = game_map.near_and_still(
             win, SHADU_MAP, target[0], target[1], SHADU_POS_TOLERANCE)

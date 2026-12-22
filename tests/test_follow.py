@@ -153,32 +153,11 @@ def _animated_frame(n):
     return img
 
 
-def test_still_probe_real_walking_never_confirms_standing(monkeypatch):
-    """坐标读数持续变化（真在走路）→ 永不确认站定，返回 0。"""
-    from src.device import dialog_common
-    clock = _Clock()
-    monkeypatch.setattr(fw, "time", clock)
-    monkeypatch.setattr(dialog_common, "time", clock)
-    state = {"x": 100}
-
-    def _pos(*a, **k):
-        state["x"] += 3
-        return ("洛阳城", state["x"], 100)
-
-    monkeypatch.setattr(fw.game_map, "read_map_position", _pos)
-    probe = fw._StillProbe(verify_after=15.0)
-    worst = 0.0
-    n = 0
-    while clock.t < 1000.0 + 30.0:
-        clock.t += 0.5
-        n += 1
-        worst = max(worst, probe.seconds(_animated_frame(n), win=object()))
-    assert worst == 0.0
-
-
 def test_stall_watchdog_recovers_with_animated_position_hud(monkeypatch):
     """位置区背景动画（含闪烁帧）让像素恒判移动时，看门狗仍确认站定并补点。
 
+    两部分契约：① 坐标读数持续变化（真在走路）→ 永不确认站定；
+    ② 背景动画（含闪烁帧）让像素恒判移动时仍确认站定并补点。
     2026-12-15 实机：玄枢轶闻无对话框原地站定 2~2.5 分钟、五环龙宫
     站定 10 分钟无动作——旧 PositionStillness 对半透明位置标签背后的
     动画恒返回 0，看门狗永不触发。2026-12-18 客栈 蓬莱·瀛洲再实测：
@@ -188,6 +167,26 @@ def test_stall_watchdog_recovers_with_animated_position_hud(monkeypatch):
     3 次补点额度只用了 1 次就耗到 300s 超时）。每 4 帧插入一帧静止。
     """
     from src.device import dialog_common
+    # ① 真在走路（坐标读数持续变化）→ 永不确认站定
+    clock = _Clock()
+    monkeypatch.setattr(fw, "time", clock)
+    monkeypatch.setattr(dialog_common, "time", clock)
+    walk = {"x": 100}
+
+    def _walking_pos(*a, **k):
+        walk["x"] += 3
+        return ("洛阳城", walk["x"], 100)
+
+    monkeypatch.setattr(fw.game_map, "read_map_position", _walking_pos)
+    probe = fw._StillProbe(verify_after=15.0)
+    worst = 0.0
+    n = 0
+    while clock.t < 1000.0 + 30.0:
+        clock.t += 0.5
+        n += 1
+        worst = max(worst, probe.seconds(_animated_frame(n), win=object()))
+    assert worst == 0.0
+    # ② 背景动画站定：看门狗仍确认站定并补点
     clock = _Clock()
     monkeypatch.setattr(fw, "time", clock)
     monkeypatch.setattr(dialog_common, "time", clock)
@@ -477,10 +476,10 @@ def test_inner_poll_items_identity_fresh_for_extras(monkeypatch):
     clicks = []
     monkeypatch.setattr(fw.task_tracker, "track_task",
                         lambda *a, **k: clicks.append(1) or (True, "已点击"))
-    seen_ids = []
+    seen_items = []
 
     def _extras(win, items, img_np):
-        seen_ids.append(id(items))
+        seen_items.append(items)  # 持有引用：只存 id 会被内存复用误导
         return True  # 本帧已处理：短路线内层轮询
 
     state = {"n": 0}
@@ -497,7 +496,87 @@ def test_inner_poll_items_identity_fresh_for_extras(monkeypatch):
         story_dialog_dismiss=False, dialog_tpl_gate=False,
         walk_track_skip=True, stall_recheck=False)
     assert not ok and "超时" in info and len(clicks) == 1
-    assert len(seen_ids) >= 3
-    assert len(set(seen_ids)) == len(seen_ids)
+    assert len(seen_items) >= 3
+    assert len(set(map(id, seen_items))) == len(seen_items)
 
 
+def test_battle_across_deadline_waits_and_completes(monkeypatch):
+    """战斗跨过跟踪超时点仍等待（战斗时间不计入超时），战后任务消失算完成。
+
+    2026-12-22 名望沙都修罗教训：旧循环条件只看 deadline，战斗进行中
+    deadline 到期即退出返回超时，任务完成信号丢失（第 5 次完成未计数）。
+    现 battle_since 置位期间不退出，战后顺延 deadline 再判任务。
+    """
+    from src.device import dialog_common
+    clock = _Clock()
+    monkeypatch.setattr(fw, "time", clock)
+    monkeypatch.setattr(dialog_common, "time", clock)
+    monkeypatch.setattr(fw, "log", lambda *a, **k: None)
+    monkeypatch.setattr(fw, "_maybe_sheyaoxiang", lambda win: None)
+    monkeypatch.setattr(fw, "_handle_dialogs", lambda *a, **k: False)
+    monkeypatch.setattr(fw, "dialog_ocr_skip", lambda img, win=None: True)
+    monkeypatch.setattr(fw.tab_group, "pass_active", False)
+    monkeypatch.setattr(fw.tab_group, "active", lambda: False)
+    monkeypatch.setattr(fw.tab_group, "on_leader_screen", lambda win: True)
+    monkeypatch.setattr(fw, "battle_watch_in_battle", lambda: False)
+    monkeypatch.setattr(fw, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(fw.game_map, "ocr_region",
+                        lambda img, region:
+                        ([], np.zeros((831, 1378, 3), np.uint8)))
+    task = {"title": "五环[五环]",
+            "lines": [("去找大唐境内(223,21)武痴", None)], "text": "五环"}
+    state = {"gone": False, "battle_until": 0.0}
+    monkeypatch.setattr(fw.task_tracker, "ocr_follow",
+                        lambda img: ([], np.zeros((831, 1378, 3), np.uint8)))
+    monkeypatch.setattr(fw.task_tracker, "group_tasks",
+                        lambda items, xmax=0: list(items))
+    monkeypatch.setattr(fw.task_tracker, "panel_row_xmax",
+                        lambda img_np: 400)
+    monkeypatch.setattr(fw.task_tracker, "find_task",
+                        lambda tasks, title: None if state["gone"] else task)
+    monkeypatch.setattr(fw.task_tracker, "task_signature",
+                        lambda t: "五环五环|去找大唐境内武痴")
+    monkeypatch.setattr(fw, "_confirm_task_gone",
+                        lambda *a, **k: state["gone"])
+    monkeypatch.setattr(fw, "_task_gone_dialog_guard",
+                        lambda *a, **k: False)
+    clicks = []
+
+    def _track(win, title, **k):
+        clicks.append(clock.t)
+        state["battle_until"] = clock.t + 20.0  # 点击后开战 20s（超时 10s）
+        return True, "已点击"
+
+    monkeypatch.setattr(fw.task_tracker, "track_task", _track)
+
+    def _is_battle_frame(img):
+        if clock.t < state["battle_until"]:
+            return True
+        if state["battle_until"] > 0:
+            state["gone"] = True  # 战斗结束：任务已完成，追踪面板消失
+        return False
+
+    monkeypatch.setattr(fw, "is_in_battle_frame", _is_battle_frame)
+    ok, info = fw.follow_task(
+        _Win(), "五环", timeout=10.0, prefix="五环",
+        dialog_option_map={}, dialog_option_index_map={},
+        known_green_options=(), skip_texts={},
+        story_dialog_dismiss=False, dialog_tpl_gate=False,
+        stall_recheck=False)
+    assert ok is True and "任务已从任务追踪中消失" in info
+    assert len(clicks) == 1
+    assert clock.t >= state["battle_until"]  # 等待到了战斗结束
+
+
+
+
+def test_handle_dialogs_passes_story_dismiss_click(monkeypatch):
+    """剧情对话点屏算本帧已处理：try_dismiss 返回值透传（看门狗复位用）。"""
+    class _Gate:
+        def try_dismiss(self, *a, **k):
+            return True
+
+    handled = fw._handle_dialogs(
+        None, [], np.zeros((831, 1378, 3), np.uint8), None,
+        prefix="测试", story_gate=_Gate())
+    assert handled is True

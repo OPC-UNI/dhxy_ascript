@@ -54,11 +54,16 @@ def _paint_rect(frame, rect, color, count, start=0):
 
 
 def test_story_dismiss_static_polls_then_click(monkeypatch):
-    """连续 2 轮询命中后点对话框文字行推进（文字行目标优先）。"""
+    """连续 2 轮询命中后点对话框文字行推进（文字行目标优先）；
+    已知对话文案（选项未渲染时）只等待，不当剧情对话点屏。"""
     gate, clicks, frame = _dismiss_env(monkeypatch)
     assert _dismiss(gate, frame, "测试") is False
     assert _dismiss(gate, frame, "测试") is True  # 第 2 轮确认即点（文字行目标）
     assert clicks == [("text", (485, 410))]
+    gate2, clicks2, frame2 = _dismiss_env(monkeypatch, known=("有人骗走了我的",))
+    for _ in range(3):
+        assert gate2.try_dismiss(None, _STORY, frame2) is False
+    assert clicks2 == []
 
 
 def test_story_dismiss_skips_green_option(monkeypatch):
@@ -91,12 +96,96 @@ def test_story_dismiss_skips_green_option(monkeypatch):
     assert clicks2 == []
 
 
-def test_story_dismiss_skips_known_text(monkeypatch):
-    """已知对话文案（选项未渲染时）只等待，不当剧情对话点屏。"""
-    gate, clicks, frame = _dismiss_env(monkeypatch, known=("有人骗走了我的",))
+# ---- 盲帧中心点击宽限（2026-12-22 客栈灵兔封印：OCR 只读出框外角色名
+#      「长相思」、像素绿字判据未命中 → 立刻点屏幕中间把选项对话框点掉）----
+
+def test_story_dismiss_blind_frame_guard(monkeypatch):
+    """站定盲帧（框内无可读行、只有框外角色名）不立刻点屏幕中间。
+
+    ① 新帧仍盲：先记盲态等宽限，到期才回退中心点击，且不启动快速翻页；
+    ② 新帧读到框内正文行：按文字行推进，快速翻页照常；
+    ③ 新帧区域 OCR 仍盲、框内 2x 放大补识读出绿字选项行：不点屏。
+    """
+    import time
+    import numpy as np
+    from src.device import task_tracker
+    l, t, r, b = dialog_common.DIALOG_BOX_REGION
+    speaker = [("长相思", [450, 565, 520, 585], 0.99)]   # 框外世界浮字
+
+    class _Win:
+        def __init__(self, frame):
+            self.frame = frame
+            self.captures = 0
+
+        def capture(self, force_activate=False):
+            self.captures += 1
+            return self.frame
+
+    # ① 新帧仍盲：宽限内不点，宽限到期才点屏幕中间（不跑快速翻页）
+    gate, clicks, frame = _dismiss_env(monkeypatch,
+                                       green=task_tracker.is_green_text)
+    gate._walking = lambda *a, **k: False
+    monkeypatch.setattr(dialog_common, "STORY_BLIND_CENTER_DELAY", 0.05)
+    fast = []
+    monkeypatch.setattr(gate, "_fast_advance", lambda *a, **k: fast.append(1))
+    monkeypatch.setattr(dialog_common.game_map, "ocr_regions",
+                        lambda img, regions: (speaker, frame))
+    monkeypatch.setattr(dialog_common.game_map, "ocr_zoom",
+                        lambda img: ([], img))
+    win = _Win(frame)
+    assert gate.try_dismiss(win, speaker, frame, img=frame) is False  # streak=1
+    assert gate.try_dismiss(win, speaker, frame, img=frame) is False  # 盲态起始
+    assert win.captures and clicks == []       # 做了新帧复核、未点屏
+    time.sleep(0.08)
+    assert gate.try_dismiss(win, speaker, frame, img=frame) is True   # 宽限到期
+    assert clicks == [("center", 1)]
+    assert fast == []
+
+    # ② 新帧读到框内正文行：按文字行推进（不点中心），快速翻页照常
+    gate2, clicks2, frame2 = _dismiss_env(monkeypatch,
+                                          green=task_tracker.is_green_text)
+    gate2._walking = lambda *a, **k: False
+    fresh = [("第一行正文", [l + 10, t + 20, l + 120, t + 40], 0.99),
+             ("第二行最宽的正文行", [l + 10, t + 45, l + 210, t + 65], 0.99)]
+    fast2 = []
+    monkeypatch.setattr(gate2, "_fast_advance", lambda *a, **k: fast2.append(1))
+    monkeypatch.setattr(dialog_common.game_map, "ocr_regions",
+                        lambda img, regions: (fresh, frame2))
+    win2 = _Win(frame2)
+    assert gate2.try_dismiss(win2, speaker, frame2, img=frame2) is False
+    assert gate2.try_dismiss(win2, speaker, frame2, img=frame2) is True
+    assert clicks2 == [("text", (l + 110, t + 55))]
+    assert fast2 == [1]
+    # 框外世界浮字（玩家/NPC 名字）不参与点屏目标（2026-12-05 实机教训）
+    pt, txt = dialog_common._dialog_text_click_target(
+        [("有情有义星想本成", [430, 340, 830, 370], 0.99)] + fresh)
+    assert txt == "第二行最宽的正文行" and pt == (l + 110, t + 55)
+
+    # ③ 新帧区域 OCR 仍盲，框内 2x 放大补识读出绿字选项行 → 不点屏
+    gate3, clicks3, frame3 = _dismiss_env(monkeypatch,
+                                          green=task_tracker.is_green_text)
+    gate3._walking = lambda *a, **k: False
+    green_frame = np.zeros_like(frame3)
+    opt_rect = [l + 20, t + 50, l + 220, t + 70]
+    _paint_rect(green_frame, opt_rect, (60, 220, 60), 2000)
+    seen = {}
+
+    def _zoom(crop):
+        seen["shape"] = crop.shape
+        # 放大坐标系里的选项行（映射回全帧后恰为 opt_rect）+ 低分噪声
+        return ([("消耗灵气，破除封印",
+                  [(opt_rect[0] - l) * 2, (opt_rect[1] - t) * 2,
+                   (opt_rect[2] - l) * 2, (opt_rect[3] - t) * 2], 0.98),
+                 ("低分噪声", [10, 10, 60, 30], 0.40)], crop)
+
+    monkeypatch.setattr(dialog_common.game_map, "ocr_regions",
+                        lambda img, regions: (speaker, green_frame))
+    monkeypatch.setattr(dialog_common.game_map, "ocr_zoom", _zoom)
+    win3 = _Win(frame3)
     for _ in range(3):
-        assert gate.try_dismiss(None, _STORY, frame) is False
-    assert clicks == []
+        assert gate3.try_dismiss(win3, speaker, frame3, img=frame3) is False
+    assert clicks3 == []
+    assert seen["shape"] == ((b - t) * 2, (r - l) * 2, 3)
 
 
 # ---- 连点推进的对话框在场复检（2026-11-11：对话提前结束后的多余
@@ -292,26 +381,5 @@ def test_clean_task_leftovers_option_dialog_not_auto_chosen(monkeypatch):
     assert ok is False and "选项对话框" in info
     assert clicks == []
     assert any(level == "WARN" for _msg, level in logs)
-
-
-# ---- 点屏目标限定对话框面板内（2026-12-05 双窗口行走中误点实机） ----
-
-def test_dialog_click_target_ignores_float_text_outside_panel():
-    """框外世界浮字（玩家/NPC 名字）不得作为点击目标。
-
-    2026-12-05 双窗口实机：行走中对话区 OCR 读到面板上方的玩家名/NPC
-    名浮字（y≈346-372），旧实现按「最宽行」选中它点击 → 落点在对话框
-    外、穿透世界取消自动寻路。候选行中心必须在 DIALOG_BOX_REGION 内。
-    """
-    l, t, _r, _b = dialog_common.DIALOG_BOX_REGION
-    items = [
-        # 面板上方的长名字浮字（更宽）：框外，不参与
-        ("有情有义星想本成", [430, 340, 830, 370], 0.99),
-        ("短对话行", [l + 10, t + 20, l + 90, t + 40], 0.99),
-        ("第二条对话行", [l + 10, t + 45, l + 170, t + 65], 0.99),
-    ]
-    pt, txt = dialog_common._dialog_text_click_target(items)
-    assert txt == "第二条对话行"
-    assert pt == (l + 90, t + 55)
 
 

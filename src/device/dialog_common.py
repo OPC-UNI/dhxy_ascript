@@ -610,6 +610,65 @@ STORY_FAST_WALK_WAIT = 3.5
 # 烧在复核上）。读数失败的重试间隔（秒）：0.1s 级 OCR 不得每 0.12s
 # 轮询连着打。
 STORY_FAST_WALK_READ_INTERVAL = 0.5
+# 盲帧中心点击宽限（2026-12-22 客栈灵兔封印教训）：站定但对话区 OCR
+# 框内一行都读不到（只读到框外世界浮字，如角色名）时，旧实现立刻点
+# 屏幕中间——若这一帧是选项对话框（正文/选项尚未渲染完或区域 OCR 漏
+# 读），点正文不被对话框消费、穿透世界把选项对话框关掉（12-18/12-19/
+# 12-21/12-22 同款：灵兔封印选项「消耗灵气，破除封印」被点掉、任务
+# 停在原地等看门狗补点链接）。现在站定盲帧不立刻点：先重截新帧复核
+# （含框内 2x 放大补识），读出绿字选项=选项对话框交回选项链、读出正文
+# 行按文字行推进；仍盲则等宽限（转场/渲染过渡通常 1 拍内恢复），宽限
+# 到期才回退旧行为点屏幕中间（名望残留对话等 OCR 盲剧情页照常推进）。
+STORY_BLIND_CENTER_DELAY = 1.2  # 盲帧等待宽限（秒）；宽限内每拍新帧复核
+STORY_BLIND_ZOOM = 2.0          # 盲帧框内放大补识倍数
+
+
+def dialog_box_zoom_items(img_np, zoom=STORY_BLIND_ZOOM):
+    """对话框盲帧框内放大补识：裁 DIALOG_BOX_REGION 放大后快引擎 OCR。
+
+    2026-12-22 客栈灵兔封印教训：对话框模板在场但区域 OCR 框内一行都
+    读不出（只读到框外角色名浮字）时，对框内做一次放大重识别。返回
+    全帧坐标 [(txt, rect, score)]（仅 score>=0.55，按 y 排序）；帧不可
+    用/异常返回 []。只在盲帧分支调用（罕见路径），不进热路径。
+    """
+    import numpy as np
+    try:
+        import cv2
+    except Exception:  # noqa: BLE001 —— 放大补识不可用按未读出处理
+        return []
+    if img_np is None:
+        return []
+    arr = np.asarray(img_np)
+    l, t, r, b = DIALOG_BOX_REGION
+    if arr.ndim < 3 or arr.shape[0] < b or arr.shape[1] < r:
+        return []
+    crop = arr[t:b, l:r, :3]
+    crop_z = cv2.resize(crop,
+                        (int(round((r - l) * zoom)),
+                         int(round((b - t) * zoom))),
+                        interpolation=cv2.INTER_LANCZOS4)
+    try:
+        zitems, _ = game_map.ocr_zoom(crop_z)
+    except Exception:  # noqa: BLE001 —— OCR 异常按未读出处理
+        return []
+    out = []
+    for txt, rect, score in zitems:
+        if score < 0.55:
+            continue
+        out.append((txt,
+                    [l + int(round(rect[0] / zoom)),
+                     t + int(round(rect[1] / zoom)),
+                     l + int(round(rect[2] / zoom)),
+                     t + int(round(rect[3] / zoom))],
+                    score))
+    out.sort(key=lambda x: x[1][1])
+    return out
+
+
+def dialog_box_has_text(items):
+    """对话区 OCR 行中是否存在框内可读文字行（盲帧判定：框内 0 行）。
+    框外浮字（角色名/飘字）不算。"""
+    return bool(_dialog_box_items(list(items or [])))
 
 
 def _position_crop(img):
@@ -1240,6 +1299,11 @@ class StoryDialogDismisser:
        等待站定）；目标无法确认（单行碎片/未读到正文）→ 不点屏，
        交站定后处理。行走中不跑快速翻页（翻页复用首页坐标，页行数
        变化后点可能落空）。
+       ⑧ 站定但框内无可确认文字行（OCR 盲帧）：不立刻点屏幕中间——
+       先重截新帧复核（含框内 2x 放大补识）：读出绿字选项=选项对话框
+       不点屏，读出正文行按文字行推进；仍盲则等 STORY_BLIND_CENTER_DELAY
+       宽限，到期才回退点屏幕中间（2026-12-22 客栈灵兔封印选项对话框
+       被误点关闭教训）。中心点击兜底不启动快速翻页。
        刚点过任务追踪的 STORY_MOVE_TRACK_GRACE 秒内、背景动画误判
        「寻路中」等情况只影响无目标时的等待（有目标照常推进）；无目标
        时的站定判定由 WalkGuard 坐标复核兜底（2026-11-17 五庄观实机）。
@@ -1259,6 +1323,8 @@ class StoryDialogDismisser:
         # 上次点屏时的对话文字区像素：下一轮询比对出「已换页」即跳过
         # 2 轮确认（换页证明上次点击已被对话框消费，见 try_dismiss）。
         self._click_crop = None
+        # 站定盲帧（框内无可读文字行）首次观测时刻：中心点击宽限计时起点
+        self._blind_since = None
 
     def _reset_walk(self):
         """重置寻路判定状态（对话关闭/守卫失败时调用）。"""
@@ -1269,6 +1335,33 @@ class StoryDialogDismisser:
         self.streak = 0
         self._reset_walk()
         self._click_crop = None
+        self._blind_since = None
+
+    def _fresh_blind_check(self, win):
+        """盲帧新帧复核：重截一帧重跑对话区 OCR，框内无行再做 2x 放大补识。
+
+        仅在「站定且框内无可确认文字行」的盲帧分支调用（罕见路径）。
+        返回 (过滤后的对话区行, 同帧掩码图 img_np) 或 None（无窗口/截帧
+        失败）；放大补识只在普通区域 OCR 框内 0 行时报一次。
+        """
+        if win is None:
+            return None
+        fresh = win.capture(force_activate=False)
+        if fresh is None:
+            return None
+        dl, dt = task_tracker.DIALOG_REGION[0], task_tracker.DIALOG_REGION[1]
+        items, img_np = game_map.ocr_regions(fresh,
+                                             (task_tracker.DIALOG_REGION,))
+        region_items = [it for it in items
+                        if it[2] >= 0.55 and it[1][0] >= dl
+                        and it[1][1] >= dt]
+        if _dialog_box_items(region_items):
+            return region_items, img_np
+        zoomed = dialog_box_zoom_items(img_np)
+        if zoomed:
+            region_items = sorted(region_items + zoomed,
+                                  key=lambda x: x[1][1])
+        return region_items, img_np
 
     def _walking(self, win, img=None, quick_verify=False, page=False):
         """人物是否仍在寻路。True = 禁止点屏（判定见 WalkGuard）。
@@ -1341,14 +1434,41 @@ class StoryDialogDismisser:
         walking = self._walking(win, img)
         if walking is True and click_pt is None:
             # 行走中且无法确认正文位置：不点屏——穿透点击会取消自动
-            # 寻路（2026-11-11 教训）；站定后照常点
+            # 寻路（2026-11-11 教训）；站定后进入下方盲帧宽限流程
+            self._blind_since = None  # 站定后重新起算宽限
             if now - self._move_log_at >= STORY_MOVE_LOG_INTERVAL:
                 self._move_log_at = now
                 log(f"[{prefix}] 人物寻路中且无对话框文字区可点，"
                     f"暂不推进剧情对话", "INFO")
             return False
+        if click_pt is None:
+            # 站定盲帧（框内无可确认文字行）：不立刻点屏幕中间。先重截
+            # 新帧复核（含框内 2x 放大补识）：读出绿字选项=选项对话框，
+            # 交回选项链不点屏；读出正文行=剧情页，按文字行推进；仍盲
+            # 进宽限等待（转场/渲染过渡通常 1 拍内恢复），宽限到期才
+            # 回退旧行为点屏幕中间（2026-12-22 客栈灵兔封印教训）。
+            fresh = self._fresh_blind_check(win)
+            if fresh is not None:
+                fitems, fimg_np = fresh
+                if green_option_row_present(fimg_np, fitems) \
+                        or green_option_row_present_px(np.asarray(fimg_np)):
+                    self._reset_dialog()
+                    return False  # 选项对话框：不点屏，交回选项处理链
+                fpt, ftxt = _dialog_text_click_target(fitems)
+                if fpt is not None:
+                    click_pt, click_txt = fpt, ftxt
+            if click_pt is None:
+                if self._blind_since is None:
+                    self._blind_since = now
+                if now - self._blind_since < STORY_BLIND_CENTER_DELAY:
+                    return False
+            else:
+                self._blind_since = None
+        else:
+            self._blind_since = None
         self.last_click_at = now
         self.streak = 0
+        self._blind_since = None
         if crop is None:
             crop = _dialog_box_crop(img)
         self._click_crop = crop
@@ -1368,8 +1488,11 @@ class StoryDialogDismisser:
         # 行走中不跑：翻页复用首页点坐标，各页文字行数不同，点可能落到
         # 行间/框外（穿透点屏取消寻路）；交回正常轮询链逐页 OCR 后按
         # 各自文字行中心点。站定路径保持原快速翻页。
+        # 仅确认点中文字行时启动：中心点击兜底（OCR 盲帧，可能是选项
+        # 对话框/过渡帧）不跑——否则会把过渡/关闭帧当换页再补点多次
+        # （2026-12-22 客栈灵兔封印：连点 3 次、选项对话框被关掉）。
         try:
-            if walking is False:
+            if walking is False and click_pt is not None:
                 self._fast_advance(win, prefix=prefix, img=img)
         except Exception as e:  # 快速翻页异常不影响正常轮询路径
             log(f"[{prefix}] 剧情对话快速翻页异常: {e}", "WARN")

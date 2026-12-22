@@ -240,6 +240,63 @@ def test_run_loop_stops_on_daily_full(monkeypatch):
     assert "今日任务已全部完成" in info and "达到次数上限" not in info
 
 
+def test_pending_tracking_counted_after_battle(monkeypatch):
+    """上一轮 follow 超时未确认完成 → 战后追踪面板消失补计 1 次。
+
+    2026-12-22 实机（286958560）：第 5 次名望沙都修罗搜索阻塞使 follow
+    300s 超时恰逢点击怪物开战，返回 fail 未计数；战斗期各轮跳过；战后
+    任务实际已完成（追踪面板消失），旧逻辑直接走领取链路命中「今日还请
+    多加歇息」结束，进度停在 4/5。现按「任务追踪消失=任务结束」补计。
+    run_cycle 只对「见到任务进入追踪面板」的跟踪失败返回 pending——
+    任务从未出现时不进入补计，避免领取未生效也误计一次。
+    """
+    # ① run_cycle 状态映射：见到任务在追踪 → pending；从未出现 → fail
+    monkeypatch.setattr(mingwang, "_task_in_tracker", lambda w: False)
+    monkeypatch.setattr(mingwang, "_open_claim_panel",
+                        lambda w, r: (True, "面板已打开"))
+    monkeypatch.setattr(mingwang, "claim_panel_task",
+                        lambda w: ("claimed", "已领取高级任务「沙都修罗」"))
+    monkeypatch.setattr(mingwang.debug_overlay, "set_phase",
+                        lambda *a: None)
+    seen = {"v": True}
+    monkeypatch.setattr(
+        mingwang, "_post_claim_flow",
+        lambda w: (False, "第 5 轮跟踪后任务信息无变化（超时）", seen["v"]))
+    assert mingwang.run_cycle(object(), race="仙族")[0] == "pending"
+    seen["v"] = False
+    assert mingwang.run_cycle(object(), race="仙族")[0] == "fail"
+
+    # ② run_loop：pending → 战斗轮跳过 → 战后面板无任务补计（4→5 到上限）
+    added, rounds = [], []
+    cycle_calls = []
+    battle_seq = iter([True, False])  # 第 2 轮战斗中跳过；第 3 轮已结束
+
+    def _run_cycle(win, race=None):
+        cycle_calls.append(race)
+        return "pending", "已领取高级任务「沙都修罗」……超时"
+
+    monkeypatch.setattr(mingwang, "load_task_counts", lambda: {"名望": 5})
+    monkeypatch.setattr(mingwang.app_utils, "task_progress_done",
+                        lambda w, m: 4)
+    monkeypatch.setattr(mingwang.app_utils, "task_progress_add",
+                        lambda w, m, d: added.append((m, d)))
+    monkeypatch.setattr(mingwang, "_load_cached_race", lambda w: "仙族")
+    monkeypatch.setattr(mingwang, "_refresh_skip_reason", lambda w: None)
+    monkeypatch.setattr(mingwang, "battle_watch_in_battle", lambda: False)
+    monkeypatch.setattr(mingwang, "is_in_battle",
+                        lambda w: next(battle_seq))
+    monkeypatch.setattr(mingwang, "run_cycle", _run_cycle)
+    monkeypatch.setattr(mingwang.debug_overlay, "set_progress",
+                        lambda t: None)
+    monkeypatch.setattr(mingwang.debug_overlay, "record_round",
+                        lambda: rounds.append(1))
+    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
+    info = mingwang.run_loop(object())
+    assert "达到次数上限 5" in info
+    assert added == [("名望", 5)]
+    assert cycle_calls == ["仙族"] and rounds == [1]
+
+
 def test_known_dialog_table_skips_xinghun_arrive_when_task_active(monkeypatch):
     """星魂归位任务在场时，通用对话表不得抢点到达确认「星魂归位！」。
 

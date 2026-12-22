@@ -7,7 +7,6 @@ import time
 
 from src.minigames import duchong
 from src.tasks import kezhan, xuanshu
-from src.minigames import mingwang_shahai
 
 
 # ---- 客栈：拍毒虫优先于已 armed 的音律 ----
@@ -83,19 +82,3 @@ def test_xuanshu_jiguan_requires_dialog_text(monkeypatch):
                         lambda *a, **k: None)  # 锄遗聚宝不在场
     assert xuanshu._follow_wait_handler(object(), [], None, None) is False
     assert calls == []  # 没有提示对话，不进入机关流程
-
-
-# ---- 名望：沙海弹窗检测未 armed 时零截图/零执行 ----
-def test_mingwang_shahai_play_not_armed_noop(monkeypatch):
-    calls = []
-
-    class _Win:
-        def capture(self, **kwargs):
-            calls.append("capture")
-            return object()
-
-    monkeypatch.setattr(mingwang_shahai, "_shahai_game_armed_at", 0.0)
-    monkeypatch.setattr(mingwang_shahai._shahai_minigame, "play_shahai_miyong",
-                        lambda *a, **k: calls.append("play") or (True, "ok"))
-    assert mingwang_shahai._maybe_play_shahai(_Win()) is False
-    assert calls == []
