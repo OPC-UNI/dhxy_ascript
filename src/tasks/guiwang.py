@@ -109,6 +109,10 @@ TEAM_WARNING_TEXT = "鬼王无比厉害，请多找几位帮手再来找我"
 # 之士前往捉拿，成功者重重有赏！这事情就有劳阁下了！」）
 CLAIM_SUCCESS_TEXT = "刚收到鬼差信报"
 CLAIM_SUCCESS_TAIL = "这事情就有劳阁下了"
+# 领取成功对话链收尾页（用户 2026-12-22 实机：点掉成功提示后出现无选项
+# 对话框「这就去」，点屏幕中间可关闭）。只作关闭判据，不作成功证据；
+# 不关会残留在屏幕上——手动寻路分支不跑 follow，没有通用剧情对话兜底。
+CLAIM_SUCCESS_CLOSE_PAGE_TEXTS = ("这就去",)
 CLAIM_DEST_RE = re.compile(
     r"在([\u4e00-\u9fff]{2,8})\s*[（(]\s*(\d{1,4})\s*[,，]\s*(\d{1,4})\s*[)）]")
 COORD_RE = re.compile(r"[（(]\s*(\d{1,4})\s*[,，]\s*(\d{1,4})\s*[)）]")
@@ -239,6 +243,14 @@ def _claim_success_present(items):
                for t in (CLAIM_SUCCESS_TEXT, CLAIM_SUCCESS_TAIL))
 
 
+def _claim_success_close_present(items):
+    """领取成功对话链收尾页「这就去」是否在场（限对话区，防面板误命中）。"""
+    region_items = [it for it in items
+                    if it[1][0] >= task_tracker.PANEL_MAX_X]
+    return any(_norm_dialog_present(region_items, t)
+               for t in CLAIM_SUCCESS_CLOSE_PAGE_TEXTS)
+
+
 def _parse_dest_from_items(items):
     """从领取成功对话框 OCR 行解析目的地，返回 ((地图名, x, y) 或 None, 全文)。
 
@@ -275,7 +287,8 @@ def _parse_dest_from_items(items):
 
 
 def _dismiss_claim_success_dialog(win, items, img_np):
-    """关闭领取成功对话框：无绿字选项点屏幕中间；有选项点第一个绿字。"""
+    """关闭领取成功对话链当前页（成功提示页或收尾页「这就去」）：无绿字
+    选项点屏幕中间；有选项点第一个绿字。"""
     region_items = [it for it in items if it[2] >= 0.55
                     and it[1][0] >= task_tracker.PANEL_MAX_X]
     if green_option_row_present(img_np, region_items):
@@ -541,7 +554,12 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
         if task_tracker.has_new_task_in(items, img_np, TASK_TITLE,
                                         TASK_FALLBACK_TEXTS, pre_sig):
             found_frame = (items, img_np)
-            break
+            # 领取成功对话链（成功提示页/收尾页「这就去」）在场时不立刻
+            # 返回：先逐页点屏关完再交 follow（避免带着对话框点追踪链接
+            # 重放对话，也保证无快捷寻路分支不残留收尾页）
+            if not (_claim_success_present(items)
+                    or _claim_success_close_present(items)):
+                break
         if _handle_team_warning(win, items, img_np):
             if allow_fill:
                 log("[鬼王] 领取被拒：队伍人数不足（需 3 人以上），"
@@ -558,10 +576,16 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
                     + (f"（目的地 {success_dest[0]} "
                        f"({success_dest[1]},{success_dest[2]})）"
                        if success_dest else "（未解析到目的地坐标）"), "SYS")
+        # 领取成功对话链逐页点屏关闭：成功提示页 + 收尾无选项页「这就去」。
+        # 收尾页出现时不重置 success_seen（成功证据只认成功提示页）；点完
+        # 顺延 deadline，保证下一轮轮询能确认收尾页已关/继续点下一页。
+        if success_seen and (_claim_success_present(items)
+                             or _claim_success_close_present(items)):
             if dismiss_clicks < 4 and time.time() - dismiss_at >= 1.0:
                 if _dismiss_claim_success_dialog(win, items, img_np):
                     dismiss_at = time.time()
                     dismiss_clicks += 1
+                    deadline = max(deadline, dismiss_at + 1.5)
         if count is None and need_dialog:
             raw_count = re.sub(r"\s", "", "".join(
                 t for t, r, s in items

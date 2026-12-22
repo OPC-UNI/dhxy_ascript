@@ -64,6 +64,13 @@ def test_claim_option_team_warning_and_success_dest(monkeypatch):
             ("这事情就有劳阁下了！", [438, 400, 600, 420], 0.99)]
     assert guiwang._claim_success_present(succ) is True
     assert guiwang._parse_dest_from_items(succ)[0] == ("蟠桃园", 127, 141)
+    # 收尾无选项页「这就去」：只作关闭判据、不作成功证据；跟踪面板区不命中
+    tail = [("这就去", [438, 400, 500, 420], 0.99)]
+    assert guiwang._claim_success_present(tail) is False
+    assert guiwang._claim_success_close_present(tail) is True
+    assert guiwang._claim_success_close_present(succ) is False
+    assert guiwang._claim_success_close_present(
+        [("这就去", [20, 260, 140, 280], 0.99)]) is False
     clicks = []
     monkeypatch.setattr(guiwang, "human_click",
                         lambda w, x, y, **k: clicks.append((x, y)))
