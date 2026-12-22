@@ -2597,6 +2597,103 @@
                     </label>
                 </div>
             </div>
+            <div class="task-card" data-mode="阿三历练">
+                <div class="task-card-main">
+                    <span class="task-order"></span>
+                    <span class="task-name">阿三历练</span>
+                        <button class="task-expand" data-mode="阿三历练" title="阿三历练专属设置">▾</button>
+                    <div class="task-count">
+                        <button class="th-btn" onclick="count('阿三历练', -1)">−</button>
+                        <span class="th-val" id="cnt-阿三历练">90</span>
+                        <button class="th-btn" onclick="count('阿三历练', 1)">＋</button>
+                    </div>
+                </div>
+                <!-- 阿三历练设置手风琴：按生效对象分组（队长 / 队员 / 队长执行 / 组号） -->
+                <div class="task-accordion">
+                    <div class="group-title">阿三历练设置</div>
+                    <div class="set-sect"><span>队长</span><span class="sect-hint">检查队伍 / 补人喊话 / 请离 / 人数要求</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="lilian-check-team">
+                        <span class="switch-track"></span>
+                        <span>检查队伍</span>
+                    </label>
+                    <label class="switch-row">
+                        <input type="checkbox" id="lilian-auto-create-team">
+                        <span class="switch-track"></span>
+                        <span>自动创建队伍</span>
+                    </label>
+                    <div class="group-row">
+                        <span class="group-label">最少人数</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="lilianMin(-1)">−</button>
+                            <span class="th-val" id="lilian-min">5</span>
+                            <button class="th-btn" onclick="lilianMin(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="lilian-shout">
+                        <span class="switch-track"></span>
+                        <span>缺人自动喊话</span>
+                    </label>
+                    <div class="group-row shout-row">
+                        <span class="group-label">喊话内容</span>
+                        <input type="text" id="lilian-shout-text" class="shout-input"
+                               maxlength="60" placeholder="历练任务来人，效率队">
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="lilian-auto-kick-away">
+                        <span class="switch-track"></span>
+                        <span>暂离超时自动请离</span>
+                    </label>
+                    <div class="group-row" id="lilian-kick-away-row">
+                        <span class="group-label">超时（分钟）</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="lilianKickAwayMinutes(-1)">−</button>
+                            <span class="th-val" id="lilian-kick-away-minutes">5</span>
+                            <button class="th-btn" onclick="lilianKickAwayMinutes(1)">＋</button>
+                        </div>
+                    </div>
+                    <div class="set-sect"><span>队员</span><span class="sect-hint">非队长生效</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="lilian-auto-rejoin">
+                        <span class="switch-track"></span>
+                        <span>自动归队</span>
+                    </label>
+                    <div class="set-sect"><span>队长执行</span><span class="sect-hint">仅队长走 NPC，组号队员自动跟随；非队长开关无效</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="lilian-auto-wuyi">
+                        <span class="switch-track"></span>
+                        <span>自动巫医</span>
+                    </label>
+                    <div class="group-row">
+                        <span class="group-label">巫医间隔</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="lilianWuyiInterval(-1)">−</button>
+                            <span class="th-val" id="lilian-wuyi-interval">5</span>
+                            <button class="th-btn" onclick="lilianWuyiInterval(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="lilian-auto-repair">
+                        <span class="switch-track"></span>
+                        <span>自动修理装备</span>
+                    </label>
+                    <div class="group-row" id="lilian-repair-interval-row">
+                        <span class="group-label">修理间隔（场）</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="lilianRepairInterval(-1)">−</button>
+                            <span class="th-val" id="lilian-repair-interval">30</span>
+                            <button class="th-btn" onclick="lilianRepairInterval(1)">＋</button>
+                        </div>
+                    </div>
+                    <div class="set-sect"><span>组号</span><span class="sect-hint">一窗口多账号</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="lilian-tab-group">
+                        <span class="switch-track"></span>
+                        <span>组号专用（一窗口多账号）</span>
+                    </label>
+                </div>
+            </div>
             <div class="task-card" data-mode="五倍">
                 <div class="task-card-main">
                     <span class="task-order"></span>
@@ -2875,14 +2972,14 @@
             <div class="banner warn" id="group-lock-banner" style="display:none">该窗口任务运行中：组号设置只读，停止该窗口任务后可修改</div>
             <div class="group-box">
                 <div class="group-title">组号设置</div>
-                <div class="group-hint">组号模式（修罗/抓鬼/鬼王/五倍/种族比武任务设置里的「组号专用」开关）要求已开启「检查队伍」。本页枚举当前窗口已登录 Tab 中在队伍内的队员，为每个队员单独设置战斗动作；队长使用通用战斗设置或其账号的组号设置。启动任务时未设置的队员会停止任务并提示先设置。</div>
+                <div class="group-hint">组号模式（修罗/抓鬼/鬼王/阿三历练/五倍/种族比武任务设置里的「组号专用」开关）要求已开启「检查队伍」。本页枚举当前窗口已登录 Tab 中在队伍内的队员，为每个队员单独设置战斗动作；队长使用通用战斗设置或其账号的组号设置。启动任务时未设置的队员会停止任务并提示先设置。</div>
                 <div class="group-row">
                     <span class="group-label">队伍检查</span>
                     <button class="btn" id="btn-group-check" onclick="groupCheckTeam()">检查当前队伍</button>
                     <span class="group-sub" id="group-check-msg"></span>
                 </div>
                 <div class="group-row" id="group-switch-warn" style="display:none">
-                    <span class="group-sub" style="color:var(--danger-text)">注意：修罗/抓鬼/鬼王/五倍/种族比武「检查队伍」开关未开启，组号模式启动会停止任务。</span>
+                    <span class="group-sub" style="color:var(--danger-text)">注意：修罗/抓鬼/鬼王/阿三历练/五倍/种族比武「检查队伍」开关未开启，组号模式启动会停止任务。</span>
                 </div>
                 <div class="group-row" id="group-leader-row" style="display:none">
                     <span class="group-label" id="group-leader-name">-</span>
@@ -4148,7 +4245,7 @@
     let winRosterExtras = 0;       // 不在名录里的窗口数（未加入多开 / 未登录）
     let rosterOpen = false;        // 窗口名录展开态
     let rosterCursorKey = '';      // 名录键盘/悬停光标行（role:hwnd）
-    const TASK_MODES = ['五环', '客栈', '修罗', '抓鬼', '鬼王', '五倍', '种族比武', '玄枢轶闻', '名望', '300环', '仅战斗'];
+    const TASK_MODES = ['五环', '客栈', '修罗', '抓鬼', '鬼王', '阿三历练', '五倍', '种族比武', '玄枢轶闻', '名望', '300环', '仅战斗'];
     const BATTLE_ONLY = '仅战斗';   // 与其它任务互斥：勾选时禁用其它，勾选其它时禁用本项
     const COUNT_MAX = {'五环': 2, '客栈': 20, '种族比武': 100, '玄枢轶闻': 5, '名望': 5};
     // 印章动效：移动类阶段（左右轻摆走路节奏；其余按战斗/对话/默认分档）
@@ -4323,6 +4420,20 @@
     const guiwangRepairIntervalEl = document.getElementById('guiwang-repair-interval');
     const guiwangRepairIntervalRow = document.getElementById('guiwang-repair-interval-row');
     const guiwangTabGroup = document.getElementById('guiwang-tab-group');
+    const lilianCheckTeam = document.getElementById('lilian-check-team');
+    const lilianAutoCreateTeam = document.getElementById('lilian-auto-create-team');
+    const lilianAutoRejoin = document.getElementById('lilian-auto-rejoin');
+    const lilianShout = document.getElementById('lilian-shout');
+    const lilianShoutText = document.getElementById('lilian-shout-text');
+    const lilianAutoKickAway = document.getElementById('lilian-auto-kick-away');
+    const lilianKickAwayMinutesEl = document.getElementById('lilian-kick-away-minutes');
+    const lilianKickAwayRow = document.getElementById('lilian-kick-away-row');
+    const lilianAutoWuyi = document.getElementById('lilian-auto-wuyi');
+    const lilianWuyiIntervalEl = document.getElementById('lilian-wuyi-interval');
+    const lilianAutoRepair = document.getElementById('lilian-auto-repair');
+    const lilianRepairIntervalEl = document.getElementById('lilian-repair-interval');
+    const lilianRepairIntervalRow = document.getElementById('lilian-repair-interval-row');
+    const lilianTabGroup = document.getElementById('lilian-tab-group');
     const wubeiRepairIntervalRow = document.getElementById('wubei-repair-interval-row');
     const wubeiKuimulang = document.getElementById('wubei-kuimulang');
     const wubeiManualNav = document.getElementById('wubei-manual-nav');
@@ -7199,6 +7310,14 @@
         const r = await callPython('save_guiwang_min', val);
         if (r && r.status === 'success') el.innerText = r.min_members;
     }
+    async function lilianMin(delta) {
+        const el = document.getElementById('lilian-min');
+        const cur = parseInt(el.innerText);
+        const val = Math.min(5, Math.max(3, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_lilian_min', val);
+        if (r && r.status === 'success') el.innerText = r.min_members;
+    }
 
     async function saveXiuluoRaces() {
         const checked = [...xiuluoRaceGrid.querySelectorAll('input:checked')].map(el => el.value);
@@ -7237,6 +7356,9 @@
 
     function saveGuiwangShoutText() {
         return saveShoutText('save_guiwang_shout_text', guiwangShoutText);
+    }
+    function saveGuiwangShoutText() {
+        return saveShoutText('save_lilian_shout_text', lilianShoutText);
     }
 
     async function xiuluoWuyiInterval(delta) {
@@ -7368,6 +7490,33 @@
         if (r && r.status === 'success') el.innerText = r.interval;
     }
 
+    async function lilianKickAwayMinutes(delta) {
+        const el = lilianKickAwayMinutesEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(60, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_lilian_kick_away_minutes', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
+    async function lilianWuyiInterval(delta) {
+        const el = lilianWuyiIntervalEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(90, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_lilian_wuyi_interval', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
+    async function lilianRepairInterval(delta) {
+        const el = lilianRepairIntervalEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(999, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_lilian_repair_interval', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
     function applyXiuluoKickAwayVisibility() {
         xiuluoKickAwayRow.style.display = xiuluoAutoKickAway.checked ? '' : 'none';
     }
@@ -7402,6 +7551,14 @@
 
     function applyGuiwangRepairVisibility() {
         guiwangRepairIntervalRow.style.display = guiwangAutoRepair.checked ? '' : 'none';
+    }
+
+    function applyLilianKickAwayVisibility() {
+        lilianKickAwayRow.style.display = lilianAutoKickAway.checked ? '' : 'none';
+    }
+
+    function applyLilianRepairVisibility() {
+        lilianRepairIntervalRow.style.display = lilianAutoRepair.checked ? '' : 'none';
     }
 
     /* ================= 各开关变更：立即保存 ================= */
@@ -7583,6 +7740,35 @@
     });
     guiwangTabGroup.addEventListener('change', () => {
         callPython('save_guiwang_tab_group', guiwangTabGroup.checked);
+    });
+    lilianCheckTeam.addEventListener('change', () => {
+        callPython('save_lilian_check_team', lilianCheckTeam.checked);
+    });
+    lilianAutoCreateTeam.addEventListener('change', () => {
+        callPython('save_lilian_auto_create_team', lilianAutoCreateTeam.checked);
+    });
+    lilianAutoRejoin.addEventListener('change', () => {
+        callPython('save_lilian_auto_rejoin', lilianAutoRejoin.checked);
+    });
+    lilianShout.addEventListener('change', () => {
+        callPython('save_lilian_shout_switch', lilianShout.checked);
+    });
+    lilianShoutText.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') saveLilianShoutText();
+    });
+    lilianAutoKickAway.addEventListener('change', () => {
+        applyLilianKickAwayVisibility();
+        callPython('save_lilian_auto_kick_away', lilianAutoKickAway.checked);
+    });
+    lilianAutoWuyi.addEventListener('change', () => {
+        callPython('save_lilian_auto_wuyi', lilianAutoWuyi.checked);
+    });
+    lilianAutoRepair.addEventListener('change', () => {
+        applyLilianRepairVisibility();
+        callPython('save_lilian_auto_repair', lilianAutoRepair.checked);
+    });
+    lilianTabGroup.addEventListener('change', () => {
+        callPython('save_lilian_tab_group', lilianTabGroup.checked);
     });
     highPerf.addEventListener('change', () => {
         callPython('save_high_perf', highPerf.checked);
@@ -8587,7 +8773,8 @@
                 && info.group_check_team.wubei
                 && info.group_check_team.zhongzu
                 && info.group_check_team.zhuagui
-                && info.group_check_team.guiwang;
+                && info.group_check_team.guiwang
+                && info.group_check_team.lilian;
             groupSwitchWarn.style.display = allOn ? 'none' : 'flex';
         }
         xiuluoAutoCreateTeam.checked = !!info.xiuluo_auto_create_team;
@@ -8734,6 +8921,31 @@
             guiwangRepairIntervalEl.innerText = info.guiwang.repair_interval;
         }
         guiwangTabGroup.checked = !!(info.guiwang && info.guiwang.tab_group);
+        lilianCheckTeam.checked = !!(info.lilian && info.lilian.check_team);
+        lilianAutoCreateTeam.checked = !!(info.lilian && info.lilian.auto_create_team);
+        lilianAutoRejoin.checked = !!(info.lilian && info.lilian.auto_rejoin);
+        if (info.lilian && info.lilian.min_members !== undefined) {
+            document.getElementById('lilian-min').innerText = info.lilian.min_members;
+        }
+        lilianShout.checked = !!(info.lilian && info.lilian.shout);
+        if (info.lilian && info.lilian.shout_text !== undefined) {
+            lilianShoutText.value = info.lilian.shout_text;
+        }
+        lilianAutoKickAway.checked = !!(info.lilian && info.lilian.auto_kick_away);
+        applyLilianKickAwayVisibility();
+        if (info.lilian && info.lilian.kick_away_minutes !== undefined) {
+            lilianKickAwayMinutesEl.innerText = info.lilian.kick_away_minutes;
+        }
+        lilianAutoWuyi.checked = !!(info.lilian && info.lilian.auto_wuyi);
+        if (info.lilian && info.lilian.wuyi_interval) {
+            lilianWuyiIntervalEl.innerText = info.lilian.wuyi_interval;
+        }
+        lilianAutoRepair.checked = !!(info.lilian && info.lilian.auto_repair);
+        applyLilianRepairVisibility();
+        if (info.lilian && info.lilian.repair_interval !== undefined) {
+            lilianRepairIntervalEl.innerText = info.lilian.repair_interval;
+        }
+        lilianTabGroup.checked = !!(info.lilian && info.lilian.tab_group);
         xiuluoShout.checked = !!info.xiuluo_shout;
         if (info.xiuluo_shout_text !== undefined) {
             xiuluoShoutText.value = info.xiuluo_shout_text;

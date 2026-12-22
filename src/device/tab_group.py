@@ -104,7 +104,7 @@ REJOIN_NAME_RATIO = 0.7     # Tab 标题角色名与面板 OCR 昵称的模糊�
 # ---- 状态（任务进程内共享） ----
 _active = False        # 组号模式是否激活（init_task 置位）
 _mode = ""             # 激活时的任务模式（active() 校验模式仍为激活时模式）
-GROUP_TASK_MODES = ("修罗", "抓鬼", "鬼王", "五倍", "种族比武")  # 支持组号的任务模式
+GROUP_TASK_MODES = ("修罗", "抓鬼", "鬼王", "阿三历练", "五倍", "种族比武")  # 支持组号的任务模式
 _leader_id = None      # 队长账号 ID（任务启动时可见 Tab 子窗口标题解析）
 _tab_count = 0         # 窗口内 Tab 总数
 _logged_count = 0      # 已登录 Tab 数
@@ -156,7 +156,7 @@ def _exit_pass():
 def init_task(win, mode, switch_on):
     """任务启动时初始化组号状态（开关开才枚举，一次）。
 
-    激活条件：mode ∈ GROUP_TASK_MODES（修罗/抓鬼/鬼王/五倍/种族比武）且
+    激活条件：mode ∈ GROUP_TASK_MODES（修罗/抓鬼/鬼王/阿三历练/五倍/种族比武）且
     switch_on 且已登录 Tab ≥2 且当前 Tab ID 可解析（可见子窗口标题）。
     不满足时置不激活——单号（已登录 Tab <2）行为与旧版完全一致。
     枚举失败只告警不激活。
@@ -1585,6 +1585,86 @@ def member_rejoin_pass(win, away_names, force=False):
         if done:
             return done, f"已归队 {done} 名队员", matched_away
         return 0, f"队员归队未成功（{len(matched)} 名匹配队员）", matched_away
+    finally:
+        return_to_leader(win)
+        _exit_pass()
+
+
+# ---- 条状区归队 pass（阿三历练新手任务，2026-12-22 用户规则） ----
+# 阿三历练战斗结束后死亡队员不一定回轮回司而是留在原地：队长视角
+# 条状区出现「暂离」标记，队员自己 Tab 条状区出现「归队」按钮，点击即
+# 归队（可能需要走过去，有一定耗时）。与 member_rejoin_pass（队伍面板
+# 「回归队伍」按钮）不同：不做暂离昵称匹配、不开队伍面板，逐个队员 Tab
+# 看条状区有没有归队按钮，命中即点。
+STRIP_REJOIN_DEADLINE_BASE = 30.0        # pass 总时长基数（秒）
+STRIP_REJOIN_DEADLINE_PER_MEMBER = 60.0  # 每名队员 Tab 追加预算（秒，
+                                         # 覆盖点归队后走回归队/确认等待）
+
+
+def member_strip_rejoin_pass(win, force=False):
+    """条状区归队 pass：逐个队员 Tab 检查条状区「归队」按钮并点击。
+
+    多个队员暂离时每名暂离队员自己的 Tab 各有一个归队按钮，逐个处理
+    （team.rejoin_from_strip 点击后轮询归队标记消失确认）。不开队伍
+    面板、不依赖暂离昵称匹配（面板读不到也不影响）。
+    only_members：只操作启动检查确认「在队伍中」的队员 Tab；未确认到
+    任何队员 Tab 时整个 pass 跳过不切（与其余队员 pass 同款）。
+    force=True 供验证模式绕过 active()/队员确认检查。
+    返回 (已点击归队数, 描述)。
+    """
+    global pass_active, _no_members_logged
+    if not _active and not force:
+        return 0, ""
+    if not force and not _team_member_ids:
+        if not _no_members_logged:
+            _no_members_logged = True
+            log("[组号] 未确认到在队伍中的队员 Tab，跳过条状区归队 pass", "WARN")
+        return 0, ""
+    if not _try_enter_pass():
+        return 0, ""  # 另一 pass 进行中：放弃本轮，等下一轮时机
+    try:
+        if not _pass_foreground_ok(win):
+            log("[组号] 游戏窗口未在前台，跳过条状区归队 pass", "WARN")
+            return 0, ""
+        from . import team  # 函数内导入：避免循环依赖
+        from . import battle  # 函数内导入：与 _auto_one 同款
+        names = {}
+        try:
+            for c in game.list_tab_windows(win):
+                if c["id"] and c["id"] != _leader_id:
+                    names[c["id"]] = _tab_char_name(c["title"]) or c["id"]
+        except Exception:
+            pass
+        clicked = [0]
+
+        def _strip_one(w, tab_id):
+            img = w.capture(force_activate=False)
+            if img is None:
+                log(f"[组号] 队员 Tab（ID {tab_id}）截图失败，跳过条状区归队",
+                    "WARN")
+                return
+            # 帧级战斗判定（pass 期间 is_in_battle 恒 True，不能用）
+            if battle.is_in_battle_frame(img):
+                log(f"[组号] 队员 Tab（{names.get(tab_id, tab_id)}）战斗中，"
+                    f"跳过条状区归队", "INFO")
+                return
+            handled, info = team.rejoin_from_strip(
+                w, prefix="[组号]", img=img)
+            if not handled:
+                return  # 条状区无归队按钮：该队员未暂离，不点
+            ok = info.startswith("已归队")
+            log(f"[组号] 队员 Tab（{names.get(tab_id, tab_id)}）条状区归队: "
+                f"{info}", "SYS" if ok else "WARN")
+            clicked[0] += 1
+
+        total_deadline = (STRIP_REJOIN_DEADLINE_BASE
+                          + STRIP_REJOIN_DEADLINE_PER_MEMBER
+                          * max(1, len(_team_member_ids)))
+        _for_each_member(win, _strip_one, "条状区归队 pass", force=force,
+                         total_deadline=total_deadline, only_members=True)
+        if clicked[0]:
+            return clicked[0], f"已点击 {clicked[0]} 名队员条状区归队"
+        return 0, "组号队员 Tab 条状区未发现归队按钮"
     finally:
         return_to_leader(win)
         _exit_pass()

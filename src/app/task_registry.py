@@ -26,8 +26,8 @@ from ..core import app_utils
 from ..core.app_utils import log
 from ..core.settings import load_task_counts
 from ..device import dialog_common, task_tracker, team
-from ..tasks import (guiwang, kezhan, mingwang, sanbaihuan, wuhuan, wubei,
-                     xiuluo, xuanshu, zhongzu, zhuagui)
+from ..tasks import (guiwang, kezhan, lilian, mingwang, sanbaihuan, wuhuan,
+                     wubei, xiuluo, xuanshu, zhongzu, zhuagui)
 
 
 def _pre_xuanshu(win):
@@ -73,6 +73,7 @@ TASKS = (
     TaskSpec("修罗", xiuluo.run_loop),
     TaskSpec("抓鬼", zhuagui.run_loop),
     TaskSpec("鬼王", guiwang.run_loop),
+    TaskSpec("阿三历练", lilian.run_loop),
     TaskSpec("五倍", wubei.run_loop),
     TaskSpec("种族比武", zhongzu.run_loop),
     TaskSpec("玄枢轶闻", xuanshu.run_loop, _pre_xuanshu),

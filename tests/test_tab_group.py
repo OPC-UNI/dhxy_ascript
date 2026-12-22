@@ -218,6 +218,29 @@ def test_rejoin_pass_skips_non_member_tab(monkeypatch):
     assert done == 1
     assert len(called) == 1  # 只有组员 Tab（id-m1）执行了归队
     assert matched == {"碧桃娘子"}
+    # 条状区归队 pass：同样只操作确认组员 Tab，命中归队按钮才计入
+    strip_calls = []
+    monkeypatch.setattr(
+        team_mod, "rejoin_from_strip",
+        lambda w, prefix="[组队]", img=None:
+        strip_calls.append(prefix)
+        or (True, "已归队（条状区归队按钮已消失）"))
+    it2 = iter(["id-c", "id-m1"])
+    monkeypatch.setattr(tab_group, "_switch_next",
+                        lambda win: next(it2, None))
+    done2, info2 = tab_group.member_strip_rejoin_pass(
+        _CapWin(frame=object()))
+    assert done2 == 1 and "条状区归队" in info2
+    assert strip_calls == ["[组号]"]
+    # 队员 Tab 战斗中（帧级判定）：跳过不点
+    monkeypatch.setattr(battle_mod, "is_in_battle_frame",
+                        lambda img: True)
+    it3 = iter(["id-m1"])
+    monkeypatch.setattr(tab_group, "_switch_next",
+                        lambda win: next(it3, None))
+    done3, _info3 = tab_group.member_strip_rejoin_pass(
+        _CapWin(frame=object()))
+    assert done3 == 0 and len(strip_calls) == 1
 
 
 # ---- 主进程诊断护栏：切回绑定角色 Tab ----

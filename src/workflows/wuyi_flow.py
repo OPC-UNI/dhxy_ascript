@@ -1,7 +1,8 @@
-"""洛阳城巫医自动医治（跨任务共享流程：五环连续战败 / 种族比武自动巫医）。
+"""巫医自动医治（跨任务共享流程：五环连续战败 / 种族比武 / 鬼王 / 阿三历练）。
 
-流程（2026-12-15 五环实机标定；2026-12-17 从五环抽取共享，供五环与
-种族比武复用，原样保留时序/阈值）：
+默认目标为洛阳城 (325,104)（2026-12-15 五环实机标定；2026-12-17 从五环
+抽取共享，原样保留时序/阈值）；heal/wait_arrive 支持传入 map_name/spot/
+tolerance 复用到其他地图（如阿三历练东海渔村 (150,9)，2026-12-22）。
 1. 位置检查：是否在洛阳城 (325,104) 巫医坐标附近（±WUYI_NEAR_TOLERANCE）；
    读不到按不在处理——走去巫医无害。
 2. 不在 → 坐标寻路 `map_nav.start_navigation(洛阳城, 325, 104, trusted=True)`
@@ -44,9 +45,10 @@ WUYI_NPC_THRESHOLD = 0.8
 WUYI_NAME_TEXT = "巫医"              # OCR 名牌兜底文案（洛阳城无专属模板）
 
 
-def _near(pos):
-    return game_map.is_at_position(pos, WUYI_MAP, WUYI_SPOT[0], WUYI_SPOT[1],
-                                   WUYI_NEAR_TOLERANCE)
+def _near(pos, map_name=WUYI_MAP, spot=WUYI_SPOT,
+          tolerance=WUYI_NEAR_TOLERANCE):
+    return game_map.is_at_position(pos, map_name, spot[0], spot[1],
+                                   tolerance)
 
 
 def _find_nameplate(img):
@@ -99,10 +101,11 @@ def find_npc(win):
     return None, ""
 
 
-def wait_arrive(win, prefix="[巫医]"):
-    """等走到洛阳城巫医坐标附近（位置 ±容差 / 已见洛阳城且位置连续缺失）。"""
+def wait_arrive(win, prefix="[巫医]", map_name=WUYI_MAP, spot=WUYI_SPOT,
+                tolerance=WUYI_NEAR_TOLERANCE):
+    """等走到目标地图巫医坐标附近（位置 ±容差 / 已见该图且位置连续缺失）。"""
     deadline = time.time() + WUYI_ARRIVE_TIMEOUT
-    seen_luoyang = False
+    seen_map = False
     unread = 0
     while time.time() < deadline:
         img = win.capture(force_activate=False)
@@ -115,45 +118,52 @@ def wait_arrive(win, prefix="[巫医]"):
             deadline += time.time() - t0
             continue
         pos = game_map.read_map_position(win, img=img)
-        if _near(pos):
-            log(f"{prefix}[巫医] 已到达洛阳城巫医附近"
+        if _near(pos, map_name, spot, tolerance):
+            log(f"{prefix}[巫医] 已到达{map_name}巫医附近"
                 f"（{pos[0]} {pos[1]},{pos[2]}）", "SYS")
             return True
         if pos is not None:
             unread = 0
-            if pos[0].strip() == WUYI_MAP:
-                seen_luoyang = True
+            if pos[0].strip() == map_name:
+                seen_map = True
             time.sleep(1.5)
             continue
-        # 位置显示缺失：已见洛阳城且连续 2 轮（走到 NPC 旁位置显示会消失）
-        if seen_luoyang:
+        # 位置显示缺失：已见目标地图且连续 2 轮（走到 NPC 旁位置显示会消失）
+        if seen_map:
             unread += 1
             if unread >= 2:
-                log(f"{prefix}[巫医] 已到达洛阳城巫医附近（位置显示消失）",
+                log(f"{prefix}[巫医] 已到达{map_name}巫医附近（位置显示消失）",
                     "SYS")
                 return True
         time.sleep(1.5)
     return False
 
 
-def heal(win, prefix="[巫医]"):
-    """前往洛阳城 (325,104) 巫医处医治召唤兽。返回 (是否成功, 描述)。"""
+def heal(win, prefix="[巫医]", map_name=WUYI_MAP, spot=WUYI_SPOT,
+         tolerance=WUYI_NEAR_TOLERANCE):
+    """前往 map_name (spot) 巫医处医治召唤兽。返回 (是否成功, 描述)。
+
+    map_name/spot/tolerance 缺省为洛阳城 (325,104)（五环/种族比武）；
+    其他任务可在自己的领取地图复用同一流程（如阿三历练东海渔村 (150,9)）。
+    """
     if is_in_battle(win):
         return False, "战斗中，跳过巫医"
     pos = game_map.read_map_position(win)
-    if not _near(pos):
+    if not _near(pos, map_name, spot, tolerance):
         ok, info, _pt = map_nav.start_navigation(
-            win, WUYI_MAP, WUYI_SPOT[0], WUYI_SPOT[1],
+            win, map_name, spot[0], spot[1],
             log_fn=lambda m: log(f"{prefix}[巫医][坐标] {m}", "INFO"),
             trusted=True)
         if not ok:
             return False, f"坐标寻路失败: {info}"
-        log(f"{prefix}[巫医] 已按坐标 {WUYI_SPOT} 点击洛阳城地图点，"
+        log(f"{prefix}[巫医] 已按坐标 {spot} 点击{map_name}地图点，"
             f"自动寻路中", "SYS")
         time.sleep(1.0)
         game_map.close_maps(win)
-        if not wait_arrive(win, prefix=prefix):
-            return False, f"走到洛阳城巫医附近超时（{WUYI_ARRIVE_TIMEOUT}s）"
+        if not wait_arrive(win, prefix=prefix, map_name=map_name, spot=spot,
+                           tolerance=tolerance):
+            return False, (f"走到{map_name}巫医附近超时"
+                           f"（{WUYI_ARRIVE_TIMEOUT}s）")
     pt, how = find_npc(win)
     if pt is None:
         return False, f"到达后 {WUYI_NPC_TIMEOUT}s 内未识别到巫医 NPC"

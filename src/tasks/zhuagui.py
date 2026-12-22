@@ -546,8 +546,7 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
             time.sleep(1.0)
             continue
         polls += 1
-        need_dialog = polls <= 2 or used_cached or (count is None and polls <= 4) \
-            or (polls <= 4 and not option_seen)
+        need_dialog = polls <= 2 or used_cached
         if not need_dialog and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
             need_dialog = True
         track_items = track_gate.ocr(img, skip_when_absent=True)

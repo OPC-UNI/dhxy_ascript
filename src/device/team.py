@@ -138,9 +138,10 @@ _PANEL_WAIT_TRIES = 8      # 面板打开等待（队伍信息点击后，面板
 _PANEL_WAIT_INTERVAL = 0.5
 _OCR_MIN_SCORE = 0.55
 
-# 转生等级文案：未转102 / 1转120 / 2转120 / 3转120 / 飞升120
-# （容 OCR 噪声：木转=未转、飞异/飞昇=飞升、数字 12O/1 20 等）
-_LEVEL_RE = re.compile(r"(未转|木转|[123]转|飞[升异昇])\s*([0-9OoIlSs]{2,3})")
+# 转生等级文案：0转24 / 未转102 / 1转120 / 2转120 / 3转120 / 飞升120
+# （容 OCR 噪声：木转=未转、飞异/飞昇=飞升、数字 12O/1 20 等；0转=未转
+# 新号游戏内显示为「0转24」，2026-12-22 小号组号面板成员名全读不出教训）
+_LEVEL_RE = re.compile(r"(未转|木转|[0-3Oo〇]转|飞[升异昇])\s*([0-9OoIlSs]{2,3})")
 _LEVEL_DIGIT_MAP = str.maketrans({"O": "0", "o": "0", "S": "5", "s": "5",
                                   "I": "1", "l": "1"})
 
@@ -711,8 +712,10 @@ def _wait_panel(win):
 def _parse_level(txt):
     """解析转生等级文案，返回 (转生段, 等级数字) 或 None。
 
-    转生段为 未转/1转/2转/3转/飞升；容 OCR 噪声（木转→未转、
-    飞异→飞升、数字 12O→120）。
+    转生段为 0转/未转/1转/2转/3转/飞升；容 OCR 噪声（木转→未转、
+    飞异→飞升、O转→0转、数字 12O→120）。0转（未转新号游戏内
+    显示「0转24」）必须识别——成员昵称以等级行为锚点，读不到等级
+    会让 _member_name 全员返回 None、组号面板成员匹配全灭。
     """
     m = _LEVEL_RE.search(txt)
     if not m:
@@ -722,6 +725,8 @@ def _parse_level(txt):
         stage = "未转"
     elif stage.startswith("飞"):
         stage = "飞升"
+    elif stage[0] in "Oo〇":
+        stage = "0转"
     digits = m.group(2).translate(_LEVEL_DIGIT_MAP)
     if not digits.isdigit():
         return None
@@ -1867,6 +1872,76 @@ def rejoin_from_away(win, prefix="[组队]"):
         return True, "归队未确认: 点击归队后按钮仍在（未生效或已不在离队状态，稍后重试）"
     finally:
         close_team_panel(win)
+
+
+# ---- 条状区暂离标记 / 归队按钮（阿三历练新手任务，2026-12-22） ----
+# 阿三历练战斗结束后死亡队员不一定回轮回司而是留在原地：
+# - 队长视角：顶部队员头像条状区（580,57 - 938,134）该队员头像左下角
+#   显示「暂离」标记（zudui_strip_zanli.png，12x14 用户提供）；多个队员
+#   暂离 = 条状区多个标记（每名暂离队员一个）。
+# - 队员自己 Tab 视角：同一条状区该头像显示「归队」按钮
+#   （zudui_strip_guidui.png，13x14 用户提供），点击即可归队（可能需要
+#   走过去，有一定耗时 → 轮询按钮消失确认生效）。
+# 实机校准（2026-12-22，1378x831 窗口，真实暂离帧）：
+# - 队长屏暂离模板 1.000 @(660,123)，归队模板交叉最高 0.374；
+# - 队员 Tab 归队模板 1.000 @(659,123)，暂离模板交叉最高 0.469；
+# - 全帧无关区域暂离模板最高 0.641 → 条状区 + 0.85 阈值余量充足；
+# - 点击归队后 1s 内归队模板与队长屏暂离模板均消失（近距离即效）。
+ZUDUI_STRIP_REGION = (580, 57, 938, 134)
+ZUDUI_STRIP_ZANLI_ICON = "zudui_strip_zanli.png"
+ZUDUI_STRIP_GUIDUI_ICON = "zudui_strip_guidui.png"
+ZUDUI_STRIP_THRESHOLD = 0.85
+STRIP_GUIDUI_POLL_INTERVAL = 1.0     # 点归队后轮询归队标记消失间隔（秒）
+STRIP_GUIDUI_CONFIRM_TIMEOUT = 30.0  # 等归队标记消失上限（秒；覆盖走过去耗时）
+
+
+def _strip_hits(img, icon):
+    """条状区模板全部命中 [(score, x, y), ...]（按分数降序，原生 int 坐标
+    供点击——match_frame_all 返回 np.int64）。"""
+    if img is None:
+        return []
+    return [(float(s), int(x), int(y)) for s, x, y in game_map.match_frame_all(
+        game_map.bgr_frame(img), icon,
+        threshold=ZUDUI_STRIP_THRESHOLD, region=ZUDUI_STRIP_REGION)]
+
+
+def scan_strip_zanli(img):
+    """队长视角条状区「暂离」标记命中列表 [(score, x, y), ...]。
+
+    多个队员暂离时返回多个命中（每名暂离队员一个标记）。img 为
+    win.capture(force_activate=False) 的 PIL 帧。无命中返回 []。
+    """
+    return _strip_hits(img, ZUDUI_STRIP_ZANLI_ICON)
+
+
+def rejoin_from_strip(win, prefix="[组队]", img=None):
+    """条状区归队：队员自己 Tab 的条状区「归队」按钮 → 点击 → 轮询
+    按钮消失确认生效（归队可能需要走过去，耗时由超时上限覆盖）。
+
+    与 rejoin_from_away（队伍面板「回归队伍」按钮）不同：不开队伍
+    面板——按钮就在条状区（580,57 - 938,134）。无归队按钮（该 Tab
+    角色未暂离）返回 (False, "条状区未发现归队按钮") 不点击。
+    返回 (是否点击, 描述)；描述以「已归队」开头表示按钮已消失（确认生效）。
+    """
+    if img is None:
+        img = win.capture(force_activate=False)
+    if img is None:
+        return False, "截图失败"
+    hits = _strip_hits(img, ZUDUI_STRIP_GUIDUI_ICON)
+    if not hits:
+        return False, "条状区未发现归队按钮"
+    _score, x, y = hits[0]
+    human_click(win, x, y)
+    log(f"{prefix} 已点击条状区归队按钮 @ ({x},{y})，等待归队生效", "SYS")
+    deadline = time.time() + STRIP_GUIDUI_CONFIRM_TIMEOUT
+    while time.time() < deadline:
+        time.sleep(STRIP_GUIDUI_POLL_INTERVAL)
+        img2 = win.capture(force_activate=False)
+        if img2 is None:
+            continue
+        if not _strip_hits(img2, ZUDUI_STRIP_GUIDUI_ICON):
+            return True, "已归队（条状区归队按钮已消失）"
+    return True, "已点击归队但归队按钮仍在（可能仍在走回归队，稍后复查）"
 
 
 # ---- 暂离成员检测与请离（todo2：队长侧离队成员识别与请离） ----

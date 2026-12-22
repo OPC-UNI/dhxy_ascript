@@ -8,17 +8,15 @@ def _today():
     return time.strftime("%Y-%m-%d")
 
 
-def test_fresh_progress_reads_today_state(monkeypatch):
+def test_task_progress_summary_300ring_uses_ring_progress(monkeypatch):
+    """当天进度状态读取（过滤非法值）；300环展示口径=任务栏目前环数；
+    次数上限仍是完整链数（用户 2026-11-28）。"""
     monkeypatch.setattr(
         progress.user_data, "get_state",
         lambda *a, **k: {"date": _today(),
                          "modes": {"客栈": 3, "五倍": 2.0, "bad": "x"}})
     monkeypatch.setattr(progress.user_data, "is_migrated", lambda: True)
     assert progress._fresh_progress_modes() == {"客栈": 3, "五倍": 2}
-
-
-def test_task_progress_summary_300ring_uses_ring_progress(monkeypatch):
-    """300环展示口径=任务栏目前环数；次数上限仍是完整链数（用户 2026-11-28）。"""
     monkeypatch.setattr(progress, "load_selected_modes", lambda: ["300环"])
     monkeypatch.setattr(progress, "load_task_counts", lambda: {"300环": 1})
     monkeypatch.setattr(progress, "_fresh_progress_modes", lambda: {})
@@ -31,5 +29,3 @@ def test_task_progress_summary_300ring_uses_ring_progress(monkeypatch):
     assert item["detail"] == "168/300"
     assert item["done"] == 168 and item["count"] == 300
     assert item["chain_done"] == 0 and item["chain_count"] == 1
-
-

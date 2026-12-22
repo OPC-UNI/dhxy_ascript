@@ -117,12 +117,27 @@ def test_link_picker_refuses_when_link_line_missing():
     """链接行整段漏检（只剩替身行/剩余时间行）→ PICK_FAIL，不点任何行。
 
     旧路径点中替身行下划线 (69,285)（同为亮绿带下划线，颜色无法区分，
-    2026-10-31 点错教训）。
+    2026-10-31 点错教训）；同帧任务变化绿色浮字提示也不得参与同行
+    合并或成为点击目标（2026-11-19 五环实测：旧行采集只按
+    panel_row_xmax(≥400) 过滤行首，浮字行并入链接行合并框点到浮字
+    (258,262)，人物原地 93s 不动）。
     """
     img = _frame_with_link_fragments()
     items = [it for it in _panel_items() if "去找" not in it[0]
              and it[0] != "情缘"]
     assert wuhuan._wuhuan_link_picker(items, img) == task_tracker.PICK_FAIL
+    img2 = _frame_with_link_fragments_no_underline()
+    img2[252:269, 202:330] = (0, 255, 0)    # 浮字绿色文字块（连续实心）
+    items2 = _make([
+        ("五环[五环]", 14, 233, 100, 253),
+        ("去找大雁塔二", 21, 251, 120, 271),
+        ("情缘", 182, 252, 222, 272),
+        ("24载的替身[1/5]", 19, 262, 139, 293),
+        ("去找大雁塔二层(13，47)情缘", 202, 250, 330, 274),
+    ])
+    pt = wuhuan._wuhuan_link_picker(items2, img2)
+    assert pt[0] < 202, f"点到浮字区: {pt}"
+    assert 250 <= pt[1] <= 275, f"点击行不在链接行: {pt}"
 
 
 def _frame_with_link_fragments_no_underline():
@@ -136,31 +151,6 @@ def _frame_with_link_fragments_no_underline():
     img[255:268, 182:222:4] = (0, 255, 0)  # 「情缘」碎片（亮绿）
     return img
 
-
-def test_link_picker_ignores_change_float_row():
-    """任务变化绿色浮字提示（同帧、x≈200 起、与链接行纵向重叠）不得
-    参与同行合并或成为点击目标。
-
-    2026-11-19 五环实测：进度键变化确认的同一帧弹浮字，旧行采集只按
-    panel_row_xmax(≥400) 过滤行首，浮字行并入链接行合并框；链接行
-    过渡帧下划线未检出 → green_text_center 回退取最右绿块点到浮字
-    (258,262)，浮字不可点、人物原地 93s 不动（等进度键抖动重新点链接
-    才恢复）。修复后左列外浮字行被排除并从像素帧抹黑。
-    """
-    img = _frame_with_link_fragments_no_underline()
-    img[252:269, 202:330] = (0, 255, 0)    # 浮字绿色文字块（连续实心）
-    items = _make([
-        ("五环[五环]", 14, 233, 100, 253),
-        ("去找大雁塔二", 21, 251, 120, 271),
-        ("情缘", 182, 252, 222, 272),
-        ("24载的替身[1/5]", 19, 262, 139, 293),
-        # 浮字（同文案，落在追踪 OCR 区域「区域左缘+300」内）
-        ("去找大雁塔二层(13，47)情缘", 202, 250, 330, 274),
-    ])
-    pt = wuhuan._wuhuan_link_picker(items, img)
-    # 修复前 ≈(265,262)（浮字中心）；修复后落在面板链接行碎片上
-    assert pt[0] < 202, f"点到浮字区: {pt}"
-    assert 250 <= pt[1] <= 275, f"点击行不在链接行: {pt}"
 
 
 # ---- 进服装店前降落检查（2026-11-07：飞行中无法点击进店，到达布店
@@ -403,7 +393,7 @@ def test_combat_fail_wuyi_navigates_and_clicks_npc(monkeypatch):
     monkeypatch.setattr(wuyi_flow.game_map, "read_map_position",
                         lambda w, img=None: ("长安", 1, 1))
     monkeypatch.setattr(wuyi_flow, "wait_arrive",
-                        lambda w, prefix="[巫医]": True)
+                        lambda w, **k: True)
     monkeypatch.setattr(wuyi_flow.game_map, "close_maps",
                         lambda w, quiet=False: None)
     monkeypatch.setattr(wuyi_flow, "find_npc",

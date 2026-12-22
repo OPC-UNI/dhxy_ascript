@@ -302,6 +302,39 @@ def _dismiss_claim_success_dialog(win, items, img_np):
     return True
 
 
+def _claim_dialog_chain_present(items):
+    """领取成功对话链是否在场（成功提示页或收尾页「这就去」）。"""
+    return (_claim_success_present(items)
+            or _claim_success_close_present(items))
+
+
+def _log_claim_success(items):
+    """解析并记录领取成功提示，返回目的地 ((地图, x, y) 或 None)。"""
+    dest, raw = _parse_dest_from_items(items)
+    log(f"[鬼王] 领取成功提示已出现: {raw[:120]}"
+        + (f"（目的地 {dest[0]} ({dest[1]},{dest[2]})）" if dest
+           else "（未解析到目的地坐标）"), "SYS")
+    return dest
+
+
+def _dismiss_claim_result_dialogs(win, items=None, img_np=None,
+                                  timeout=None, log_success=True):
+    """确认领取后关闭领取成功对话链（成功提示页 + 收尾页「这就去」）。
+
+    共享实现在 workflows/claim_flow.dismiss_claim_dialogs：对齐修罗
+    确认帧复用（确认帧已含成功提示/收尾页时同帧解析并点屏，零额外
+    截图/OCR）+ 对话框模板门短轮询等成功提示渲染 + 多页/吞点击按
+    冷却重点。成功提示解析仅作日志与手动寻路目的地。返回是否处理过
+    成功对话链。
+    """
+    on_seen = _log_claim_success if log_success else None
+    return claim_flow.dismiss_claim_dialogs(
+        win, _claim_dialog_chain_present, _dismiss_claim_success_dialog,
+        items, img_np, on_seen=on_seen,
+        timeout=(claim_flow.CLAIM_DIALOG_DISMISS_WAIT
+                 if timeout is None else timeout))
+
+
 def _set_claim_task_filter(state):
     global _claim_task_filter_on
     _claim_task_filter_on = state
@@ -352,32 +385,23 @@ def _walk_to_claim_spot(win, just_returned=False):
             if img2 is not None:
                 img = img2
                 pos = game_map.read_map_position(win, img=img)
-    if _in_claim_map(pos):
+    # 到达判据必须坐标在领取点附近（±CLAIM_NEAR_TOLERANCE）：阎王书房是
+    # 小房间，整间屋子在视口内，站在 (1,12) 也能看到 (21,10) 的「任务」
+    # 卷轴模板——只看模板可见会误判已到达、原地不走去领（2026-12-22 实机）
+    if _near_claim_spot(pos, CLAIM_NEAR_TOLERANCE):
         frame = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
         if game_map.match_frame_np(frame, LINGQU_ICON) is not None:
             return True, "已在领取点附近（领取按钮可见）"
-        if _near_claim_spot(pos, CLAIM_NEAR_TOLERANCE):
-            deadline = time.time() + CLAIM_NEAR_BTN_GRACE
-            while time.time() < deadline:
-                if game_map.find_template(win, LINGQU_ICON) is not None:
-                    return True, "已在领取点附近（领取按钮可见）"
-                time.sleep(0.5)
-            log("[鬼王] 位置近但领取入口未出现，重新寻路领取点", "WARN")
+        deadline = time.time() + CLAIM_NEAR_BTN_GRACE
+        while time.time() < deadline:
+            if game_map.find_template(win, LINGQU_ICON) is not None:
+                return True, "已在领取点附近（领取按钮可见）"
+            time.sleep(0.5)
+        log("[鬼王] 位置近但领取入口未出现，重新寻路领取点", "WARN")
     ok, info = _navigate_to_claim_spot(win)
     if not ok:
         return False, info
     return True, info
-
-
-def _relocate_arrived(img, pos):
-    """重定位到达判据：地图名门控 + 领取模板可见 / 已到坐标附近。"""
-    if not _in_claim_map(pos):
-        return False
-    if _near_claim_spot(pos, WALK_ARRIVE_TOLERANCE):
-        return True
-    return game_map.match_frame_np(
-        cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR),
-        LINGQU_ICON) is not None
 
 
 def _relocate_to_claim_spot(win):
@@ -418,10 +442,11 @@ def _wait_claim_entry(win, timeout, allow_auto_dialog=False,
 
 
 def _entry_reloc_arrived(img, pos):
-    """入口重定位到达判据：地图名门控 + 领取模板可见。"""
-    return _in_claim_map(pos) and game_map.match_frame_np(
-        cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR),
-        LINGQU_ICON) is not None
+    """入口重定位到达判据：已到领取点附近 + 地图名门控 + 领取模板可见。"""
+    return _near_claim_spot(pos, WALK_ARRIVE_TOLERANCE) \
+        and game_map.match_frame_np(
+            cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR),
+            LINGQU_ICON) is not None
 
 
 def _click_entry_ensuring_dialog(win, allow_auto_dialog=False):
@@ -529,8 +554,7 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
     option_seen = False
     success_seen = False
     success_dest = None
-    dismiss_at = 0.0
-    dismiss_clicks = 0
+    success_frame = None
     track_gate = task_tracker.TrackGate(min_interval=0.0)
     while time.time() < deadline:
         img = win.capture(force_activate=False)
@@ -538,8 +562,11 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
             time.sleep(1.0)
             continue
         polls += 1
-        need_dialog = (polls <= 4 or used_cached or not success_seen
-                       or dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD)
+        # 对话框区域 OCR 门控（对齐修罗）：前 2 轮无条件 + 之后仅对话框
+        # 模板命中（~9ms）才做，避免无对话框轮次白付区域 OCR
+        need_dialog = polls <= 2 or used_cached
+        if not need_dialog and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
+            need_dialog = True
         track_items = track_gate.ocr(img, skip_when_absent=True)
         if need_dialog:
             dialog_items, img_np = game_map.ocr_region(
@@ -553,13 +580,10 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
             track_gate.paste_track(img, img_np)
         if task_tracker.has_new_task_in(items, img_np, TASK_TITLE,
                                         TASK_FALLBACK_TEXTS, pre_sig):
+            # 任务进追踪即确认领取（对齐修罗/抓鬼）：成功对话链交
+            # _dismiss_claim_result_dialogs 在循环外快速关闭
             found_frame = (items, img_np)
-            # 领取成功对话链（成功提示页/收尾页「这就去」）在场时不立刻
-            # 返回：先逐页点屏关完再交 follow（避免带着对话框点追踪链接
-            # 重放对话，也保证无快捷寻路分支不残留收尾页）
-            if not (_claim_success_present(items)
-                    or _claim_success_close_present(items)):
-                break
+            break
         if _handle_team_warning(win, items, img_np):
             if allow_fill:
                 log("[鬼王] 领取被拒：队伍人数不足（需 3 人以上），"
@@ -571,21 +595,12 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
         if _claim_success_present(items):
             if not success_seen:
                 success_seen = True
-                success_dest, raw = _parse_dest_from_items(items)
-                log(f"[鬼王] 领取成功提示已出现: {raw[:120]}"
-                    + (f"（目的地 {success_dest[0]} "
-                       f"({success_dest[1]},{success_dest[2]})）"
-                       if success_dest else "（未解析到目的地坐标）"), "SYS")
-        # 领取成功对话链逐页点屏关闭：成功提示页 + 收尾无选项页「这就去」。
-        # 收尾页出现时不重置 success_seen（成功证据只认成功提示页）；点完
-        # 顺延 deadline，保证下一轮轮询能确认收尾页已关/继续点下一页。
-        if success_seen and (_claim_success_present(items)
-                             or _claim_success_close_present(items)):
-            if dismiss_clicks < 4 and time.time() - dismiss_at >= 1.0:
-                if _dismiss_claim_success_dialog(win, items, img_np):
-                    dismiss_at = time.time()
-                    dismiss_clicks += 1
-                    deadline = max(deadline, dismiss_at + 1.5)
+                success_dest = _log_claim_success(items)
+                success_frame = (items, img_np)
+            if manual_enabled and not task_tracker.panel_visible(img=img):
+                # 无快捷寻路（追踪面板缺席）：成功提示即确认领取，立即
+                # 结束校验交手动寻路（旧实现空等到校验 deadline）
+                break
         if count is None and need_dialog:
             raw_count = re.sub(r"\s", "", "".join(
                 t for t, r, s in items
@@ -617,9 +632,14 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
                 break
         _claim_verify_wait(win, pre_sig, t_opt, polls)
     if found_frame is not None:
+        _dismiss_claim_result_dialogs(win, found_frame[0], found_frame[1],
+                                      log_success=not success_seen)
         tail = f"（今日已完成次数：{count}）" if count is not None else ""
         return True, f"鬼王任务已领取{tail}", found_frame
     if success_seen:
+        _dismiss_claim_result_dialogs(
+            win, success_frame[0] if success_frame else None,
+            success_frame[1] if success_frame else None, log_success=False)
         if manual_enabled:
             _claim_manual_dialog = True
             _claim_dest = success_dest
@@ -1195,12 +1215,9 @@ def run_loop(win, cycle_interval=1.0):
                     img0 = win.capture(force_activate=False)
                     pos0 = game_map.read_map_position(win, img=img0) \
                         if img0 is not None else None
-                    frame0 = cv2.cvtColor(np.asarray(img0), cv2.COLOR_RGB2BGR) \
-                        if img0 is not None else None
-                    at_spot = _near_claim_spot(pos0, CLAIM_NEAR_TOLERANCE) \
-                        or (frame0 is not None and _in_claim_map(pos0)
-                            and game_map.match_frame_np(
-                                frame0, LINGQU_ICON) is not None)
+                    # 只认坐标在领取点附近（阎王书房小房间模板全屏可见，
+                    # 不能拿模板可见当已到达）
+                    at_spot = _near_claim_spot(pos0, CLAIM_NEAR_TOLERANCE)
                     if not at_spot:
                         while True:
                             status, info = _check_team_with_retry(

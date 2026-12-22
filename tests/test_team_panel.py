@@ -60,28 +60,23 @@ def _fake_items(rows):
     return [(txt, rect, score) for txt, rect, score in rows], None
 
 
+def test_member_name_zero_stage_level_anchor():
+    """新号等级行「0转24」须被识别（2026-12-22 组号面板成员名全读不出：
+    _LEVEL_RE 缺 0转 → _member_name 全员 None → 组号未识别）。"""
+    items, _ = _fake_items([
+        ("男魔", (598, 305, 619, 344), 1.0),        # 竖排种族行
+        ("飘过小虎鱼★", (502, 516, 599, 538), 1.0),  # 名字行
+        ("0转24", (527, 541, 575, 563), 1.0),        # 等级行（名字锚点）
+    ])
+    assert team._parse_level("0转24") == ("0转", 24)
+    assert team._parse_level("O转24") == ("0转", 24)
+    assert team._member_name(items) == "飘过小虎鱼★"
+    # 等级行缺失仍保守返回 None（不把称谓当名字）
+    no_level, _ = _fake_items([("称谓某某", (500, 480, 600, 505), 1.0)])
+    assert team._member_name(no_level) is None
+
+
 # ---- 面板整体扫描 ----
-
-
-# ---- 空位双模板 ----
-
-def test_region_is_empty_dual_template_union(monkeypatch):
-    """双空位模板任一命中即空位；都未命中非空位；全部缺失返回 None（OCR 兜底）。"""
-    img = _dummy_img()
-    rect = (373, 320, 497, 585)
-    monkeypatch.setattr(team, "_empty_icons_present",
-                        lambda: [team.EMPTY_REGION_ICON, team.EMPTY_REGION_ICON2])
-    # 模板 1 未命中、模板 2 命中 → 空位（find_template_in 未命中返回 None）
-    monkeypatch.setattr(team.game_map, "find_template_in",
-                        lambda crop, icon, threshold: (0, 0) if icon == team.EMPTY_REGION_ICON2 else None)
-    assert team._region_is_empty(img, rect) is True
-    # 都未命中 → 非空位
-    monkeypatch.setattr(team.game_map, "find_template_in",
-                        lambda crop, icon, threshold: None)
-    assert team._region_is_empty(img, rect) is False
-    # 全部缺失 → None（OCR 兜底）
-    monkeypatch.setattr(team, "_empty_icons_present", lambda: [])
-    assert team._region_is_empty(img, rect) is None
 
 
 # ---- 诊断入口（诊断页「检查队伍信息」按钮） ----

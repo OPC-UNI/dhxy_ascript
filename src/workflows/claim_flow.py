@@ -83,6 +83,87 @@ def claim_verify_wait(win, pre_sig, t_opt, polls, *, prefix, interval,
     time.sleep(max(0.0, interval - (time.time() - t0)))
 
 
+# 领取确认后成功对话链关闭参数（2026-12-22 从修罗「阻止对话」模式下沉：
+# 领取校验循环确认任务进追踪即返回，对话链交 dismiss_claim_dialogs）。
+CLAIM_DIALOG_DISMISS_WAIT = 2.0      # 成功提示出现等待窗口（秒，同修罗）
+CLAIM_DIALOG_DISMISS_COOLDOWN = 0.6  # 逐页点击最小间隔（秒；点击后先等翻页/关闭落定）
+CLAIM_DIALOG_DISMISS_MAX_CLICKS = 4  # 单次确认最多点屏次数
+
+
+def dismiss_claim_dialogs(win, dialog_present_fn, dismiss_fn,
+                          items=None, img_np=None, *,
+                          on_seen=None,
+                          timeout=CLAIM_DIALOG_DISMISS_WAIT,
+                          cooldown=CLAIM_DIALOG_DISMISS_COOLDOWN,
+                          max_clicks=CLAIM_DIALOG_DISMISS_MAX_CLICKS):
+    """确认领取后逐页点屏关闭领取成功对话链（对齐修罗确认帧复用）。
+
+    2026-12-22：领取校验循环确认任务进追踪即返回；成功对话链在此关闭
+    （旧实现留在校验循环内等对话逐页关完 + 每轮强制对话区 OCR，领取
+    阶段 5~6s vs 修罗 1.5~3s）。
+    - 确认帧 OCR 已命中 dialog_present_fn → 同帧回调 on_seen 并点屏一次
+      （零额外截图/OCR，同修罗确认帧复用 ~0.2s）；
+    - 未命中时用对话框模板门（~9ms）短轮询等待成功提示出现（选项点击
+      后约 1~2s 渲染），模板命中才做对话区 OCR；
+    - 点击后继续模板门轮询：模板消失即算关完返回；若对话仍在（多页链
+      如鬼王「这就去」收尾页 / 点击被弹出动画吞掉），冷却 cooldown 后
+      模板仍命中才再 OCR 判断并重点，最多 max_clicks 次（模板未命中
+      不 OCR，冷却期内不 OCR 防关闭动画期间连点落到世界）。
+    dialog_present_fn(items) -> bool；dismiss_fn(win, items, img_np) -> bool；
+    on_seen(items) 首次命中成功提示时回调（解析/日志，可 None）。
+    返回是否处理过成功对话链（至少命中一次）。
+    """
+    deadline = time.time() + timeout
+    dismiss_at = 0.0
+    clicks = 0
+    seen = False
+    first = True
+    cur_items = list(items or [])
+    cur_img_np = img_np
+    while True:
+        if first:
+            first = False
+            if cur_img_np is not None and dialog_present_fn(cur_items):
+                seen = True
+                if on_seen is not None:
+                    on_seen(cur_items)
+                if clicks < max_clicks and dismiss_fn(
+                        win, cur_items, cur_img_np):
+                    dismiss_at = time.time()
+                    clicks += 1
+                    deadline = max(deadline, dismiss_at + 1.5)
+        else:
+            if time.time() >= deadline:
+                return seen
+            img = win.capture(force_activate=False)
+            if img is None:
+                time.sleep(0.2)
+                continue
+            if is_in_battle_frame(img):
+                return seen
+            if dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
+                if seen:
+                    return True  # 对话已消失（含多页链最后一页）
+            elif not seen or time.time() - dismiss_at >= cooldown:
+                cur_items, cur_img_np = game_map.ocr_region(
+                    img, task_tracker.DIALOG_REGION)
+                if dialog_present_fn(cur_items):
+                    if not seen:
+                        seen = True
+                        if on_seen is not None:
+                            on_seen(cur_items)
+                    if clicks < max_clicks and dismiss_fn(
+                            win, cur_items, cur_img_np):
+                        dismiss_at = time.time()
+                        clicks += 1
+                        deadline = max(deadline, dismiss_at + 1.5)
+                elif seen:
+                    return True  # 对话仍在但已非成功提示页：交 follow 处理
+        if time.time() >= deadline:
+            return seen
+        time.sleep(0.15)
+
+
 # 领取选项单行 OCR 框的最大高度（可缓存性判定）：单行选项框实测
 # 19~23px（2026-11-22 修罗领取对话框真帧：闲来无事，要我帮忙吗 /
 # 我想取消任务 / 我想了解更多细节 / 离开 四行框高 19~21px）；OCR 把

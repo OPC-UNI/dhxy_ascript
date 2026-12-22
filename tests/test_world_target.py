@@ -32,15 +32,14 @@ def test_find_named_points_merged_line_narrows_subrect(monkeypatch):
     pts = world_target.find_named_points(_img(), ("愤怒的黄袍怪",))
     # 子串从第 6 字起（12 字行）→ 子框 (250,500,400,520) → 中心 325
     assert pts == [("20可乐可口愤怒的黄袍怪", (325, 460))]
-
-
-def test_find_named_points_exact_beats_fuzzy(monkeypatch):
-    """同屏有精确命中时不做模糊（防相似名怪误点）。"""
+    # 同屏有精确命中时不做模糊（防相似名怪误点）
     items = [("「可岩慧魔尊", (1240, 581, 1338, 605), 0.902),
              ("智慧魔尊", (510, 441, 578, 464), 0.995)]
     _env(monkeypatch, items)
-    pts = world_target.find_named_points(_img(), ("智慧魔尊",))
-    assert pts == [("智慧魔尊", (544, 401))]
+    assert world_target.find_named_points(_img(), ("智慧魔尊",)) == [
+        ("智慧魔尊", (544, 401))]
+
+
 
 
 def _img_with(rects, color=(255, 200, 40)):

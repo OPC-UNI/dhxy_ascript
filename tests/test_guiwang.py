@@ -86,6 +86,23 @@ def test_claim_option_team_warning_and_success_dest(monkeypatch):
     assert clicks == [SCREEN_CENTER_POS]
     assert guiwang._handle_team_warning(_Win(), succ, img) is False
     assert clicks == [SCREEN_CENTER_POS]
+    # 确认领取后成功对话链关闭：确认帧已含成功提示 → 同帧点屏一次，
+    # 下一帧对话框模板消失即返回（共享辅助，对齐修罗确认帧复用）
+    dismissed = []
+    monkeypatch.setattr(guiwang, "_dismiss_claim_success_dialog",
+                        lambda w, it, im: dismissed.append(1) or True)
+    monkeypatch.setattr(guiwang.claim_flow, "dialog_frame_score",
+                        lambda im: 0.1)
+    monkeypatch.setattr(guiwang.claim_flow, "is_in_battle_frame",
+                        lambda f: False)
+
+    class _CapWin:
+        def capture(self, force_activate=False):
+            return object()
+
+    assert guiwang._dismiss_claim_result_dialogs(
+        _CapWin(), succ, img) is True
+    assert dismissed == [1]
 
 
 def test_fight_dialog_and_battle_failure_signals(monkeypatch):
@@ -155,6 +172,28 @@ def test_claim_spot_navigation_uses_special_map_navigation(monkeypatch):
                         lambda *a, **k: (False, "未触发传送"))
     ok, info = guiwang._navigate_to_claim_spot(_Win())
     assert ok is False and "未触发传送" in info
+    # 站在远处 (1,12) 时即使「任务」模板可见也必须走过去（阎王书房小
+    # 房间整屏可见）；坐标到领取点附近才免寻路
+    class _ImgWin:
+        def capture(self, force_activate=False):
+            return np.zeros((831, 1378, 3), np.uint8)
+    monkeypatch.setattr(guiwang, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(guiwang.game_map, "match_frame_np",
+                        lambda frame, icon, **k: (900, 500))
+    monkeypatch.setattr(guiwang.game_map, "read_map_position",
+                        lambda w, img=None: ("阎王书房", 1, 12))
+    calls.clear()
+    monkeypatch.setattr(guiwang.map_nav, "navigate_to_map_coordinate",
+                        lambda win, target, x, y, **kw:
+                        calls.append((target, x, y)) or (True, "ok"))
+    ok, _info = guiwang._walk_to_claim_spot(_ImgWin())
+    assert ok is True and calls == [("阎王书房", 21, 10)]
+    monkeypatch.setattr(guiwang.game_map, "read_map_position",
+                        lambda w, img=None: ("阎王书房", 21, 10))
+    calls.clear()
+    ok, info = guiwang._walk_to_claim_spot(_ImgWin())
+    assert ok is True and calls == []
+    assert "领取点附近" in info
 
 
 def test_recover_battle_failure_walks_back_and_reclaims(monkeypatch):

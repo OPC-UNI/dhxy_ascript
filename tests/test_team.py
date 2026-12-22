@@ -142,13 +142,44 @@ def _paste_bgr(bgr, icon, x, y):
     return out
 
 
-def test_guidui_cross_buttons_below_threshold():
-    """非目标帧（离开队伍/解散队伍按钮，同含「队伍」文案样式相近）
-    全帧最佳分须低于归队阈值——0.9 恰好分开实测 0.825。"""
+def test_strip_templates_and_rejoin_from_strip(monkeypatch):
+    """归队/条状区模板校准与点击归队（2026-12-22 实机帧贴图验证）。
+
+    - 面板归队按钮不误匹配离开/解散按钮（既有 0.9 校准）
+    - 条状区暂离/归队模板互不误命中；多个暂离模板全部检出
+    - rejoin_from_strip 命中即点模板中心并轮询到按钮消失=已归队；
+      无归队按钮不点击。
+    """
     frame = _paste_bgr(_bgr_frame(), "likaiduiwu.png", 600, 500)
     frame = _paste_bgr(frame, "jiesanduiwu.png", 900, 500)
     score, _ = team.game_map.best_match_np(frame, team.ZUDUI_GUIDUI_ICON)
     assert score < team.GUIDUI_THRESHOLD
+    base = _frame()
+    zanli = _paste_tpl(base, team.ZUDUI_STRIP_ZANLI_ICON, 654, 116)
+    zanli = _paste_tpl(zanli, team.ZUDUI_STRIP_ZANLI_ICON, 726, 116)
+    hits = team.scan_strip_zanli(zanli)
+    assert sorted((int(x), int(y)) for _s, x, y in hits) == [
+        (660, 123), (732, 123)]
+    assert team._strip_hits(zanli, team.ZUDUI_STRIP_GUIDUI_ICON) == []
+    member = _paste_tpl(base, team.ZUDUI_STRIP_GUIDUI_ICON, 653, 116)
+    assert team.scan_strip_zanli(member) == []
+    clicks = []
+    monkeypatch.setattr(team, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(team, "log", lambda *a, **k: None)
+    monkeypatch.setattr(team.time, "sleep", lambda _s: None)
+    seq = [member, base]
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return seq.pop(0) if seq else base
+
+    handled, info = team.rejoin_from_strip(_Win())
+    assert handled is True and info.startswith("已归队")
+    assert clicks == [(659, 123)]
+    clicks.clear()
+    handled2, _info2 = team.rejoin_from_strip(_Win(), img=base)
+    assert handled2 is False and clicks == []
 
 
 # ---- todo2：暂离成员检测与请离（召回标记/请离队伍按钮） ----

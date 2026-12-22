@@ -80,7 +80,7 @@ class AutoShutdownController:
     COUNTDOWN_SECONDS = 60
     BATTLE_WAIT_SECONDS = 300.0     # 其他任务战斗中：最多等 5 分钟
     GRACEFUL_WAIT_SECONDS = 600.0   # 五倍/修罗/种族比武返程后停止：最多等 10 分钟
-    GRACEFUL_TASK_MODES = ("五倍", "修罗", "抓鬼", "鬼王", "种族比武")
+    GRACEFUL_TASK_MODES = ("五倍", "修罗", "抓鬼", "鬼王", "阿三历练", "种族比武")
     TICK_INTERVAL = 0.5
     SETTLE_SECONDS = 4.0            # 五倍/修罗/种族比武探测战斗或返程的观察窗
     SETTLE_POLL = 0.5

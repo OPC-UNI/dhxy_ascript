@@ -74,7 +74,7 @@ REPAIR_RESUME_WAIT = 3.0           # 点完选项后等 3s 再重新点任务追
 
 # ---- 战斗场次计数（按角色持久化、自然日清零、按任务模式独立） ----
 _REPAIR_COUNT_KEY = "repair_battles"  # {"date": "YYYY-MM-DD", "modes": {mode: n}}
-REPAIR_TASK_MODES = ("修罗", "抓鬼", "鬼王", "五倍", "种族比武")
+REPAIR_TASK_MODES = ("修罗", "抓鬼", "鬼王", "阿三历练", "五倍", "种族比武")
 
 
 def _today():
