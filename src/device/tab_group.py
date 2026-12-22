@@ -103,7 +103,8 @@ REJOIN_NAME_RATIO = 0.7     # Tab 标题角色名与面板 OCR 昵称的模糊�
 
 # ---- 状态（任务进程内共享） ----
 _active = False        # 组号模式是否激活（init_task 置位）
-_mode = ""             # 激活时的任务模式（active() 校验模式仍为修罗/五倍）
+_mode = ""             # 激活时的任务模式（active() 校验模式仍为激活时模式）
+GROUP_TASK_MODES = ("修罗", "抓鬼", "鬼王", "五倍", "种族比武")  # 支持组号的任务模式
 _leader_id = None      # 队长账号 ID（任务启动时可见 Tab 子窗口标题解析）
 _tab_count = 0         # 窗口内 Tab 总数
 _logged_count = 0      # 已登录 Tab 数
@@ -155,9 +156,10 @@ def _exit_pass():
 def init_task(win, mode, switch_on):
     """任务启动时初始化组号状态（开关开才枚举，一次）。
 
-    激活条件：mode ∈ {修罗, 五倍, 种族比武} 且 switch_on 且已登录 Tab ≥2 且
-    当前 Tab ID 可解析（可见子窗口标题）。不满足时置不激活——单号
-    （已登录 Tab <2）行为与旧版完全一致。枚举失败只告警不激活。
+    激活条件：mode ∈ GROUP_TASK_MODES（修罗/抓鬼/鬼王/五倍/种族比武）且
+    switch_on 且已登录 Tab ≥2 且当前 Tab ID 可解析（可见子窗口标题）。
+    不满足时置不激活——单号（已登录 Tab <2）行为与旧版完全一致。
+    枚举失败只告警不激活。
 
     注意（2026-11-07 用户纠正）：本阶段只能陈述「在哪个 Tab 启动、
     窗口内登录了几个 Tab」——_leader_id 只是启动所在 Tab 的账号 ID
@@ -178,7 +180,7 @@ def init_task(win, mode, switch_on):
     _no_members_logged = False
     _switch_fail_streak = 0      # 新任务重新计失败链（上任务残留不继承）
     _switch_fail_alerted = False
-    if mode not in ("修罗", "五倍", "种族比武") or not switch_on:
+    if mode not in GROUP_TASK_MODES or not switch_on:
         return
     try:
         children = game.list_tab_windows(win)

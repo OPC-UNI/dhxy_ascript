@@ -42,11 +42,8 @@ def test_win32ui_error_converts_to_none_and_logs():
     assert cls().capture(force_activate=False) is None
     assert len(logs) == 1
     assert logs[0][1] == "WARN" and "按 None" in logs[0][0]
-
-
-def test_install_is_idempotent():
+    # 重复安装幂等：只包装一层，正常调用仍返回原值
     cls = _make_window_class()
     assert sdk_patches.install_window_capture_guard(cls) is True
     assert sdk_patches.install_window_capture_guard(cls) is True
-    # 只包装一层：正常调用仍返回原值，不会因重复安装递归
     assert cls().capture() == "frame"

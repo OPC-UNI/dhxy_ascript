@@ -4,7 +4,7 @@
 
 **大话西游2经典版 · 日常任务自动化助手**
 
-五环 · 客栈 · 修罗 · 抓鬼 · 五倍 · 玄枢轶闻 · 名望 · 300环 —— 点一下，整晚不用管。
+五环 · 客栈 · 修罗 · 抓鬼 · 鬼王 · 五倍 · 玄枢轶闻 · 名望 · 300环 —— 点一下，整晚不用管。
 
 [![Release](https://img.shields.io/github/v/release/OPC-UNI/dhxy_ascript?color=2ea44f&label=release&sort=semver)](https://github.com/OPC-UNI/dhxy_ascript/releases) [![CI](https://img.shields.io/github/actions/workflow/status/OPC-UNI/dhxy_ascript/ci.yml?branch=main&label=CI&logo=github)](https://github.com/OPC-UNI/dhxy_ascript/actions/workflows/ci.yml) [![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-0078D4?logo=windows&logoColor=white)](#运行要求) [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](#-快速开始) [![License](https://img.shields.io/badge/license-MIT-blue)](#-许可证) [![Telegram](https://img.shields.io/badge/Telegram-关注频道-26A5E4?logo=telegram&logoColor=white)](https://t.me/zhuomuniaonew_channel)
 
@@ -35,8 +35,9 @@
 
 ### 🧭 任务托管
 
-- **九种任务模式**：五环 / 客栈 / 修罗 / 抓鬼 / 五倍 / 种族比武 / 玄枢轶闻 / 名望 / 300环。
+- **十种任务模式**：五环 / 客栈 / 修罗 / 抓鬼 / 鬼王 / 五倍 / 种族比武 / 玄枢轶闻 / 名望 / 300环。
 - **抓鬼任务**（2026-12-22）：地府 (36,54) 领取（标准对话框点「我来帮你（支持伙伴助战）」，默认 90 次、无上限）；追踪标题「抓鬼任务」绿色下划线目标名点击自动寻路 → 到达后对话框点「妖孽，受死吧」开打（等价修罗看打）→ 战斗结束后任务储物格右键「三界符」回地府再领；战败走路回领取点直接重新领取（无取消任务流程）；队伍检查/补人/喊话/暂离请离/自动归队/组号专用/自动巫医（洛阳城共享流程）/自动修理与修罗同款，独立「抓鬼设置」手风琴（`zhuagui_*` 键）。
+- **鬼王任务**（2026-12-22）：阎王书房 (21,10) 领取（特殊地图嵌套入口，复用抓鬼领取模板，对话框点「在下愿为三界出一份力！」；队伍不足 3 人提示领取失败，检查队伍开启时自动补人；成功后追踪面板出现「鬼王任务」，点击绿色链接寻路（无快捷寻路次数时按领取提示中的目的地坐标手动寻路）；到达后对话框点「休要狡辩，看打！」开打；战后任务储物格右键回城符返程（模板 `guiwang_huichengfu.png`）；战败走回领取点直接重新领取；独立「鬼王设置」手风琴（`guiwang_*` 键）。
 - **顺序执行**：任务页多选并拖动排序（或 ↑↓ 调整），按顺序依次执行；运行中禁止修改选择与专属设置。
 - **任务结束自清理**（2026-11-28）：每个任务正常结束（含次数达到上限直接返回）后，自动清理本任务遗留的对话框/奇遇弹窗/小地图/世界地图/物品栏，再启动下一任务——避免残留界面遮住下一任务的领取按钮（实机：10 次客栈后接修罗，残留奇遇弹窗挡住灵兽村领取按钮导致领取失败）；带绿字选项的对话框不自动选择（防错选取消/接取任务），战斗中跳过，清理失败只告警不阻断队列。
 - **进度持久化**：次数与当天进度按角色保存，停止、重启、换号互不干扰。
@@ -225,7 +226,7 @@ dhxy2/
 │  ├─ device/               # 感知与执行：battle / map / task_tracker / dialog_common / team / tab_group
 │  ├─ workflows/            # 跨任务业务流：follow（共享任务跟踪引擎）等
 │  ├─ minigames/            # 小游戏闭环
-│  ├─ tasks/                # 任务编排（五环 / 客栈 / 修罗 / 抓鬼 / 五倍 / 玄枢 / 名望……）
+│  ├─ tasks/                # 任务编排（五环 / 客栈 / 修罗 / 抓鬼 / 鬼王 / 五倍 / 玄枢 / 名望……）
 │  └─ app/                  # 控制面板 / 窗口名录切换器 / 进程管理 / 更新 / 热键 / 消息服务
 ├─ res/                     # 界面 HTML 与图片模板
 ├─ docs/                    # 架构、性能、约定与设计文档

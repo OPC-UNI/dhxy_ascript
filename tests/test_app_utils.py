@@ -111,6 +111,8 @@ def test_ensure_alt4_clear_presses_once_until_reset(monkeypatch):
 
 
 def test_human_click_silent_mode_delegates(monkeypatch):
+    """静默点击走消息通道且物理鼠标零操作；静默长按按下失败（窗口
+    坐标不可用）不保持状态、不泄漏输入锁。"""
     monkeypatch.setattr(app_utils, "_SILENT_CLICK", True)
     calls = []
     monkeypatch.setattr("src.device.silent_click.send_silent_click",
@@ -126,14 +128,7 @@ def test_human_click_silent_mode_delegates(monkeypatch):
                      (win, 50, 60, "secondary", True),
                      (win, 70, 80, "primary", False)]
     assert fake_mouse.calls == []  # 物理鼠标零操作
-
-
-# ---- 长按（钓鱼小游戏「长按」按钮：按住保持、松开抬起） ----
-
-
-def test_mouse_hold_start_failure_releases_lock(monkeypatch):
-    """静默长按按下失败（窗口坐标不可用）：不保持状态且不泄漏输入锁。"""
-    monkeypatch.setattr(app_utils, "_SILENT_CLICK", True)
+    # 长按按下失败：不保持状态且不泄漏输入锁
     monkeypatch.setattr("src.device.silent_click.begin_silent_hold",
                         lambda *a, **k: None)
     hold = app_utils.MouseHold(_FakeWin(), 10, 20)

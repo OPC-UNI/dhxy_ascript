@@ -14,15 +14,12 @@ def _adapter(**overrides):
     return TelegramAdapter(config)
 
 
-def test_error_public_redacts_token():
+def test_error_public_redacts_token_and_send_splits_long_text():
     error = TelegramError(
         401, "Unauthorized 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
     text = error.public()
     assert "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ" not in text
     assert "<token>" in text
-
-
-def test_send_text_splits_long_text():
     adapter = _adapter()
     calls = []
 

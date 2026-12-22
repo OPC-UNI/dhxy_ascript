@@ -192,6 +192,28 @@ SPECIAL_MAP_ENTRIES = {
         # 天宫 19,96 一带）——路网避让，防途中误踩传送出图
         "portal": (92, 17),
     },
+    "阎王殿": {
+        # 地府室内场景（世界地图无标签、殿内无小地图）：2026-12-22 人工
+        # 描边录入，路网见 res/special_map_routes.json（trace 69 点 /
+        # boundary 13 点 / self_anchor 29 样品，窗口 1378x831）。进出均为
+        # 踩点自动传送（无 NPC 交互）——用户 2026-12-22 实测：地府走到
+        # (24,65) 进入阎王殿；殿内 (55,16) 走回地府。portal 用于路网
+        # 避让，防途中误踩传送出图。
+        "parent": "地府",
+        "entry": (24, 65),
+        "portal": (55, 16),
+    },
+    "阎王书房": {
+        # 阎王殿内室（世界地图无标签、书房内无小地图）：2026-12-22 人工
+        # 描边录入，路网见 res/special_map_routes.json（trace 56 点 /
+        # boundary 7 点 / self_anchor 22 样品，窗口 1378x831）。父地图
+        # 本身也是特殊地图（嵌套入口，见 _navigate_special_map）：用户
+        # 2026-12-22 实测——阎王殿走到 (8,34) 进入阎王书房；书房内
+        # (29,4) 走回阎王殿。portal 用于路网避让，防途中误踩传送出图。
+        "parent": "阎王殿",
+        "entry": (8, 34),
+        "portal": (29, 4),
+    },
 }
 # 到达父地图入口后等待自动进门的短窗口（光圈触发通常在 1s 内）
 SPECIAL_AUTO_ENTER_WAIT = 6.0
@@ -2761,27 +2783,8 @@ def _name_hit(text, name):
     return False
 
 
-def _name_label_anchor(img, name, box=None):
-    """2x 放大 OCR 找角色名字标签，返回 (score, ax, ay) 或 None。
-
-    名字标签显示在角色脚下（如「20「可乐可口」」），是小号彩色字：
-    2026-11-23 实机实测全帧引擎时好时坏、区域快引擎基本读不到；裁剪后
-    2x 放大交给 ocr_zoom 引擎稳定识别（2x 裁剪 0.07~0.5s、0.9 置信度），
-    1 字误识别由 _name_hit 容忍。box 为搜索框（窗口坐标，默认游戏画面
-    中部），返回坐标已映射回窗口坐标；ax=名字框中心，ay=名字框上沿-3。
-    """
-    if img is None or not name:
-        return None
-    l, t, r, b = box or SPECIAL_NAME_REGION
-    l, t = int(l), int(t)
-    w, h = max(1, int(r) - l), max(1, int(b) - t)
-    try:
-        crop = img.crop((l, t, l + w, t + h))
-        crop = crop.resize((w * SPECIAL_NAME_ZOOM_SCALE,
-                            h * SPECIAL_NAME_ZOOM_SCALE), Image.LANCZOS)
-        items, _ = game_map.ocr_zoom(crop)
-    except Exception:  # noqa: BLE001 —— 裁剪/OCR 失败按未找到处理
-        return None
+def _name_label_best(items, name, l, t):
+    """从 2x 放大 OCR items 里挑命中的角色名标签 → (score, ax, ay) 或 None。"""
     best = None
     for text, rect, score in items:
         if score < SPECIAL_NAME_MIN_SCORE or not _name_hit(text, name):
@@ -2793,6 +2796,50 @@ def _name_label_anchor(img, name, box=None):
         if best is None or cand[0] > best[0]:
             best = cand
     return best
+
+
+def _name_label_anchor(img, name, box=None):
+    """2x 放大 OCR 找角色名字标签，返回 (score, ax, ay) 或 None。
+
+    名字标签显示在角色脚下（如「20「可乐可口」」），是小号彩色字：
+    2026-11-23 实机实测全帧引擎时好时坏、区域快引擎基本读不到；裁剪后
+    2x 放大交给 ocr_zoom 引擎稳定识别（2x 裁剪 0.07~0.5s、0.9 置信度），
+    1 字误识别由 _name_hit 容忍。box 为搜索框（窗口坐标，默认游戏画面
+    中部），返回坐标已映射回窗口坐标；ax=名字框中心，ay=名字框上沿-3。
+
+    低对比度兜底（2026-12-22 阎王殿）：深色地板上紫色名字标签（「可乐
+    可口」紫字）原始 2x OCR 读不到 → 再跑一次紫色掩码（白字黑底 + 2x2
+    膨胀）2x 放大 OCR，只做颜色隔离不碰其他颜色标签（红名/黄名不会
+    误命中）。仅在原始路径无命中时触发（全区域 ~1.7s，小框 ~0.5s）。
+    """
+    if img is None or not name:
+        return None
+    l, t, r, b = box or SPECIAL_NAME_REGION
+    l, t = int(l), int(t)
+    w, h = max(1, int(r) - l), max(1, int(b) - t)
+    try:
+        crop = img.crop((l, t, l + w, t + h)).convert("RGB")
+        zoomed = crop.resize((w * SPECIAL_NAME_ZOOM_SCALE,
+                              h * SPECIAL_NAME_ZOOM_SCALE), Image.LANCZOS)
+        items, _ = game_map.ocr_zoom(zoomed)
+        best = _name_label_best(items, name, l, t)
+        if best is not None:
+            return best
+        arr = np.asarray(crop).astype(np.int16)
+        r_, g_, b_ = arr[..., 0], arr[..., 1], arr[..., 2]
+        mask = ((b_ - g_) > 10) & ((r_ - g_) > 0) & (b_ > 40)
+        if not mask.any():
+            return None
+        out = np.zeros(arr.shape[:2], dtype=np.uint8)
+        out[mask] = 255
+        out = cv2.dilate(out, np.ones((2, 2), np.uint8))
+        mask_img = Image.fromarray(out).resize(
+            (w * SPECIAL_NAME_ZOOM_SCALE, h * SPECIAL_NAME_ZOOM_SCALE),
+            Image.LANCZOS).convert("RGB")
+        mitems, _ = game_map.ocr_zoom(mask_img)
+        return _name_label_best(mitems, name, l, t)
+    except Exception:  # noqa: BLE001 —— 裁剪/OCR 失败按未找到处理
+        return None
 
 
 def player_screen_anchor(win, img=None, box=None):
@@ -4558,9 +4605,11 @@ def _navigate_special_map(win, target, x, y, entry, emit, verbose=False,
     场景地图、勾选「普通」、点入口 NPC（金角大王/银角大王）自动寻路
     进入。带 dialog_entry 配置的特殊地图（老君丹房）：先到父地图入口
     坐标（长安 385,9 门派使者聚集处）再走门派牌匾模板对话入口
-    （_enter_special_by_dialog）。进入后洞内无小地图，用
-    _walk_special_zones 右键小步按 HUD 坐标走到目标（分区图先经洞口
-    传送，±3 格即可）。
+    （_enter_special_by_dialog）。父地图本身也是特殊地图时（嵌套入口，
+    阎王书房 ← 阎王殿 ← 地府）：递归导航进父特殊地图并走到父图入口
+    坐标（(8,34) 踩点自动传送进书房），未触发时短等待 + 朝入口方向
+    补点重试。进入后洞内无小地图，用 _walk_special_zones 右键小步按
+    HUD 坐标走到目标（分区图先经洞口传送，±3 格即可）。
     """
     t_start = time.time()
 
@@ -4572,6 +4621,38 @@ def _navigate_special_map(win, target, x, y, entry, emit, verbose=False,
     parent = entry["parent"]
     ex, ey = entry["entry"]
     dialog_entry = entry.get("dialog_entry")
+    parent_entry = special_map_entry(parent)
+    if parent_entry is not None:
+        # 父地图是特殊地图（嵌套入口）：先递归到父图入口坐标，踩点传送
+        # 触发后 HUD 地名变为目标图即进场；未触发则短等待 + 补点重试
+        # （同分区洞口触发逻辑，传送可能发生在步行途中）。
+        emit(f"{target} 世界地图无标签：经父特殊地图{parent}入口 "
+             f"({ex},{ey}) 进入")
+        _navigate_special_map(win, parent, ex, ey, parent_entry, emit,
+                              verbose=verbose,
+                              on_walk_start=on_walk_start)
+        pos = _read_pos(win)
+        entered = pos is not None and _special_map_name_match(pos[0], target)
+        if not entered:
+            entered = _wait_special_enter(win, target, SPECIAL_AUTO_ENTER_WAIT,
+                                          emit)
+        for _ in range(SPECIAL_TELEPORT_NUDGES):
+            if entered:
+                break
+            emit(f"到达{parent}入口 ({ex},{ey}) 未触发传送，朝入口方向补点")
+            _special_trigger_nudge(win, parent, (ex, ey), None, None, emit,
+                                   verbose=verbose)
+            entered = _wait_special_enter(win, target, SPECIAL_AUTO_ENTER_WAIT,
+                                          emit)
+        if not entered:
+            return False, (f"{target} 进入失败（经{parent}入口 "
+                           f"({ex},{ey}) 未触发传送）")
+        ok_w, info_w = _walk_special_zones(win, target, x, y, emit,
+                                           verbose=verbose)
+        if not ok_w:
+            return False, f"已进入{target}，但未能走到坐标：{info_w}"
+        emit(f"{target} 导航完成（总耗时 {time.time() - t_start:.1f}s）")
+        return True, info_w
     if dialog_entry:
         emit(f"{target} 经{parent} ({ex},{ey}) 门派使者入口进入")
     else:

@@ -352,6 +352,43 @@ def test_navigate_special_enters_via_parent_entry(monkeypatch):
     assert calls == [("平顶山", 102, 42, "莲花洞")]
     assert any("经平顶山入口" in m for m in emits)
 
+    # 嵌套特殊父地图（阎王书房 ← 阎王殿 ← 地府）：递归进父特殊地图、
+    # 在阎王殿内走到 (8,34) 踩点传送进书房，再在书房内走到目标
+    state = {"pos": ("地府", 20, 40)}
+    nested_calls = []
+    monkeypatch.setattr(map_nav, "_read_pos", lambda win: state["pos"])
+    monkeypatch.setattr(map_nav, "_wait_special_enter",
+                        lambda *a, **k: False)
+    monkeypatch.setattr(map_nav, "_special_trigger_nudge",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("已传送不应补点")))
+
+    def fake_nested_impl(win, target, x, y, emit, **kw):
+        nested_calls.append((target, x, y))
+        assert (target, x, y) == ("地府", 24, 65)
+        state["pos"] = ("阎王殿", 51, 19)      # 地府入口踩点进入阎王殿
+        return True, "已进入阎王殿"
+
+    def fake_nested_walk(win, target, x, y, emit, **kw):
+        nested_calls.append((target, x, y))
+        if target == "阎王殿":
+            assert (x, y) == (8, 34)
+            state["pos"] = ("阎王书房", 28, 4)  # 阎王殿入口踩点进书房
+            return False, "洞内步行时场景变化：阎王书房"
+        assert (target, x, y) == ("阎王书房", 30, 10)
+        return True, "已到达阎王书房 (30,10)"
+
+    monkeypatch.setattr(map_nav, "_navigate_impl", fake_nested_impl)
+    monkeypatch.setattr(map_nav, "_walk_special_zones", fake_nested_walk)
+    entry2 = map_nav.special_map_entry("阎王书房")
+    assert entry2["parent"] == "阎王殿" and entry2["entry"] == (8, 34)
+    assert entry2["portal"] == (29, 4)
+    ok, info = map_nav._navigate_special_map(
+        object(), "阎王书房", 30, 10, entry2, lambda m: None)
+    assert ok and "已到达阎王书房" in info
+    assert nested_calls == [("地府", 24, 65), ("阎王殿", 8, 34),
+                            ("阎王书房", 30, 10)]
+
 
 def test_special_dialog_entry_orders_plaque_and_switches(monkeypatch):
     """门派使者入口（老君丹房）：多块牌匾先点 y 第二大的；头像不匹配

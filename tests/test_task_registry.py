@@ -14,8 +14,8 @@ import pytest
 
 from src.app import task_registry as registry
 from src.core import debug_overlay, settings
-from src.tasks import (kezhan, mingwang, sanbaihuan, wuhuan, wubei, xiuluo,
-                       xuanshu, zhongzu, zhuagui)
+from src.tasks import (guiwang, kezhan, mingwang, sanbaihuan, wuhuan, wubei,
+                       xiuluo, xuanshu, zhongzu, zhuagui)
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +33,7 @@ def test_registry_real_mapping_is_pinned():
         "客栈": kezhan.run_loop,
         "修罗": xiuluo.run_loop,
         "抓鬼": zhuagui.run_loop,
+        "鬼王": guiwang.run_loop,
         "五倍": wubei.run_loop,
         "种族比武": zhongzu.run_loop,
         "玄枢轶闻": xuanshu.run_loop,
@@ -43,12 +44,12 @@ def test_registry_real_mapping_is_pinned():
         assert registry.TASKS_BY_MODE[mode].run_loop is run_loop
     assert registry.TASKS_BY_MODE["客栈"].pre_run is registry._pre_kezhan
     assert registry.TASKS_BY_MODE["玄枢轶闻"].pre_run is registry._pre_xuanshu
-    for mode in ("五环", "修罗", "抓鬼", "五倍", "种族比武", "名望"):
+    for mode in ("五环", "修罗", "抓鬼", "鬼王", "五倍", "种族比武", "名望"):
         assert registry.TASKS_BY_MODE[mode].pre_run is None
     # 任务结束自清理钩子：客栈（奇遇弹窗）/名望（山河名望面板）
     assert registry.TASKS_BY_MODE["客栈"].cleanup is kezhan.cleanup_leftovers
     assert registry.TASKS_BY_MODE["名望"].cleanup is mingwang.cleanup_leftovers
-    for mode in ("五环", "修罗", "抓鬼", "五倍", "种族比武", "玄枢轶闻", "300环"):
+    for mode in ("五环", "修罗", "抓鬼", "鬼王", "五倍", "种族比武", "玄枢轶闻", "300环"):
         assert registry.TASKS_BY_MODE[mode].cleanup is None
 
 

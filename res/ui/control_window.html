@@ -2495,6 +2495,108 @@
                     </label>
                 </div>
             </div>
+            <div class="task-card" data-mode="鬼王">
+                <div class="task-card-main">
+                    <span class="task-order"></span>
+                    <span class="task-name">鬼王</span>
+                        <button class="task-expand" data-mode="鬼王" title="鬼王专属设置">▾</button>
+                    <div class="task-count">
+                        <button class="th-btn" onclick="count('鬼王', -1)">−</button>
+                        <span class="th-val" id="cnt-鬼王">90</span>
+                        <button class="th-btn" onclick="count('鬼王', 1)">＋</button>
+                    </div>
+                </div>
+                <!-- 鬼王设置手风琴：按生效对象分组（队长 / 队员 / 队长执行 / 组号） -->
+                <div class="task-accordion">
+                    <div class="group-title">鬼王设置</div>
+                    <div class="set-sect"><span>队长</span><span class="sect-hint">检查队伍 / 补人喊话 / 请离 / 人数要求</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-check-team">
+                        <span class="switch-track"></span>
+                        <span>检查队伍</span>
+                    </label>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-auto-create-team">
+                        <span class="switch-track"></span>
+                        <span>自动创建队伍</span>
+                    </label>
+                    <div class="group-row">
+                        <span class="group-label">最少人数</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="guiwangMin(-1)">−</button>
+                            <span class="th-val" id="guiwang-min">5</span>
+                            <button class="th-btn" onclick="guiwangMin(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-shout">
+                        <span class="switch-track"></span>
+                        <span>缺人自动喊话</span>
+                    </label>
+                    <div class="group-row shout-row">
+                        <span class="group-label">喊话内容</span>
+                        <input type="text" id="guiwang-shout-text" class="shout-input"
+                               maxlength="60" placeholder="鬼王任务来人，效率队">
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-auto-kick-away">
+                        <span class="switch-track"></span>
+                        <span>暂离超时自动请离</span>
+                    </label>
+                    <div class="group-row" id="guiwang-kick-away-row">
+                        <span class="group-label">超时（分钟）</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="guiwangKickAwayMinutes(-1)">−</button>
+                            <span class="th-val" id="guiwang-kick-away-minutes">5</span>
+                            <button class="th-btn" onclick="guiwangKickAwayMinutes(1)">＋</button>
+                        </div>
+                    </div>
+                    <div class="set-sect"><span>队员</span><span class="sect-hint">非队长生效</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-auto-rejoin">
+                        <span class="switch-track"></span>
+                        <span>自动归队</span>
+                    </label>
+                    <div class="set-sect"><span>队长执行</span><span class="sect-hint">仅队长走 NPC，组号队员自动跟随；非队长开关无效</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-manual-nav">
+                        <span class="switch-track"></span>
+                        <span>兼容无快捷寻路（手动寻路）</span>
+                    </label>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-auto-wuyi">
+                        <span class="switch-track"></span>
+                        <span>自动巫医</span>
+                    </label>
+                    <div class="group-row">
+                        <span class="group-label">巫医间隔</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="guiwangWuyiInterval(-1)">−</button>
+                            <span class="th-val" id="guiwang-wuyi-interval">5</span>
+                            <button class="th-btn" onclick="guiwangWuyiInterval(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-auto-repair">
+                        <span class="switch-track"></span>
+                        <span>自动修理装备</span>
+                    </label>
+                    <div class="group-row" id="guiwang-repair-interval-row">
+                        <span class="group-label">修理间隔（场）</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="guiwangRepairInterval(-1)">−</button>
+                            <span class="th-val" id="guiwang-repair-interval">30</span>
+                            <button class="th-btn" onclick="guiwangRepairInterval(1)">＋</button>
+                        </div>
+                    </div>
+                    <div class="set-sect"><span>组号</span><span class="sect-hint">一窗口多账号</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="guiwang-tab-group">
+                        <span class="switch-track"></span>
+                        <span>组号专用（一窗口多账号）</span>
+                    </label>
+                </div>
+            </div>
             <div class="task-card" data-mode="五倍">
                 <div class="task-card-main">
                     <span class="task-order"></span>
@@ -2773,14 +2875,14 @@
             <div class="banner warn" id="group-lock-banner" style="display:none">该窗口任务运行中：组号设置只读，停止该窗口任务后可修改</div>
             <div class="group-box">
                 <div class="group-title">组号设置</div>
-                <div class="group-hint">组号模式（修罗/抓鬼/五倍/种族比武任务设置里的「组号专用」开关）要求已开启「检查队伍」。本页枚举当前窗口已登录 Tab 中在队伍内的队员，为每个队员单独设置战斗动作；队长使用通用战斗设置或其账号的组号设置。启动任务时未设置的队员会停止任务并提示先设置。</div>
+                <div class="group-hint">组号模式（修罗/抓鬼/鬼王/五倍/种族比武任务设置里的「组号专用」开关）要求已开启「检查队伍」。本页枚举当前窗口已登录 Tab 中在队伍内的队员，为每个队员单独设置战斗动作；队长使用通用战斗设置或其账号的组号设置。启动任务时未设置的队员会停止任务并提示先设置。</div>
                 <div class="group-row">
                     <span class="group-label">队伍检查</span>
                     <button class="btn" id="btn-group-check" onclick="groupCheckTeam()">检查当前队伍</button>
                     <span class="group-sub" id="group-check-msg"></span>
                 </div>
                 <div class="group-row" id="group-switch-warn" style="display:none">
-                    <span class="group-sub" style="color:var(--danger-text)">注意：修罗/抓鬼/五倍/种族比武「检查队伍」开关未开启，组号模式启动会停止任务。</span>
+                    <span class="group-sub" style="color:var(--danger-text)">注意：修罗/抓鬼/鬼王/五倍/种族比武「检查队伍」开关未开启，组号模式启动会停止任务。</span>
                 </div>
                 <div class="group-row" id="group-leader-row" style="display:none">
                     <span class="group-label" id="group-leader-name">-</span>
@@ -4046,7 +4148,7 @@
     let winRosterExtras = 0;       // 不在名录里的窗口数（未加入多开 / 未登录）
     let rosterOpen = false;        // 窗口名录展开态
     let rosterCursorKey = '';      // 名录键盘/悬停光标行（role:hwnd）
-    const TASK_MODES = ['五环', '客栈', '修罗', '抓鬼', '五倍', '种族比武', '玄枢轶闻', '名望', '300环', '仅战斗'];
+    const TASK_MODES = ['五环', '客栈', '修罗', '抓鬼', '鬼王', '五倍', '种族比武', '玄枢轶闻', '名望', '300环', '仅战斗'];
     const BATTLE_ONLY = '仅战斗';   // 与其它任务互斥：勾选时禁用其它，勾选其它时禁用本项
     const COUNT_MAX = {'五环': 2, '客栈': 20, '种族比武': 100, '玄枢轶闻': 5, '名望': 5};
     // 印章动效：移动类阶段（左右轻摆走路节奏；其余按战斗/对话/默认分档）
@@ -4206,6 +4308,21 @@
     const zhuaguiRepairIntervalEl = document.getElementById('zhuagui-repair-interval');
     const zhuaguiRepairIntervalRow = document.getElementById('zhuagui-repair-interval-row');
     const zhuaguiTabGroup = document.getElementById('zhuagui-tab-group');
+    const guiwangCheckTeam = document.getElementById('guiwang-check-team');
+    const guiwangAutoCreateTeam = document.getElementById('guiwang-auto-create-team');
+    const guiwangAutoRejoin = document.getElementById('guiwang-auto-rejoin');
+    const guiwangShout = document.getElementById('guiwang-shout');
+    const guiwangShoutText = document.getElementById('guiwang-shout-text');
+    const guiwangAutoKickAway = document.getElementById('guiwang-auto-kick-away');
+    const guiwangKickAwayMinutesEl = document.getElementById('guiwang-kick-away-minutes');
+    const guiwangKickAwayRow = document.getElementById('guiwang-kick-away-row');
+    const guiwangManualNav = document.getElementById('guiwang-manual-nav');
+    const guiwangAutoWuyi = document.getElementById('guiwang-auto-wuyi');
+    const guiwangWuyiIntervalEl = document.getElementById('guiwang-wuyi-interval');
+    const guiwangAutoRepair = document.getElementById('guiwang-auto-repair');
+    const guiwangRepairIntervalEl = document.getElementById('guiwang-repair-interval');
+    const guiwangRepairIntervalRow = document.getElementById('guiwang-repair-interval-row');
+    const guiwangTabGroup = document.getElementById('guiwang-tab-group');
     const wubeiRepairIntervalRow = document.getElementById('wubei-repair-interval-row');
     const wubeiKuimulang = document.getElementById('wubei-kuimulang');
     const wubeiManualNav = document.getElementById('wubei-manual-nav');
@@ -7074,6 +7191,15 @@
         if (r && r.status === 'success') el.innerText = r.min_members;
     }
 
+    async function guiwangMin(delta) {
+        const el = document.getElementById('guiwang-min');
+        const cur = parseInt(el.innerText);
+        const val = Math.min(5, Math.max(3, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_guiwang_min', val);
+        if (r && r.status === 'success') el.innerText = r.min_members;
+    }
+
     async function saveXiuluoRaces() {
         const checked = [...xiuluoRaceGrid.querySelectorAll('input:checked')].map(el => el.value);
         callPython('save_xiuluo_races', checked);
@@ -7107,6 +7233,10 @@
 
     function saveZhuaguiShoutText() {
         return saveShoutText('save_zhuagui_shout_text', zhuaguiShoutText);
+    }
+
+    function saveGuiwangShoutText() {
+        return saveShoutText('save_guiwang_shout_text', guiwangShoutText);
     }
 
     async function xiuluoWuyiInterval(delta) {
@@ -7211,6 +7341,33 @@
         if (r && r.status === 'success') el.innerText = r.interval;
     }
 
+    async function guiwangKickAwayMinutes(delta) {
+        const el = guiwangKickAwayMinutesEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(60, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_guiwang_kick_away_minutes', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
+    async function guiwangWuyiInterval(delta) {
+        const el = guiwangWuyiIntervalEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(90, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_guiwang_wuyi_interval', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
+    async function guiwangRepairInterval(delta) {
+        const el = guiwangRepairIntervalEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(999, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_guiwang_repair_interval', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
     function applyXiuluoKickAwayVisibility() {
         xiuluoKickAwayRow.style.display = xiuluoAutoKickAway.checked ? '' : 'none';
     }
@@ -7237,6 +7394,14 @@
 
     function applyZhuaguiRepairVisibility() {
         zhuaguiRepairIntervalRow.style.display = zhuaguiAutoRepair.checked ? '' : 'none';
+    }
+
+    function applyGuiwangKickAwayVisibility() {
+        guiwangKickAwayRow.style.display = guiwangAutoKickAway.checked ? '' : 'none';
+    }
+
+    function applyGuiwangRepairVisibility() {
+        guiwangRepairIntervalRow.style.display = guiwangAutoRepair.checked ? '' : 'none';
     }
 
     /* ================= 各开关变更：立即保存 ================= */
@@ -7386,6 +7551,38 @@
     });
     zhuaguiTabGroup.addEventListener('change', () => {
         callPython('save_zhuagui_tab_group', zhuaguiTabGroup.checked);
+    });
+    guiwangCheckTeam.addEventListener('change', () => {
+        callPython('save_guiwang_check_team', guiwangCheckTeam.checked);
+    });
+    guiwangAutoCreateTeam.addEventListener('change', () => {
+        callPython('save_guiwang_auto_create_team', guiwangAutoCreateTeam.checked);
+    });
+    guiwangAutoRejoin.addEventListener('change', () => {
+        callPython('save_guiwang_auto_rejoin', guiwangAutoRejoin.checked);
+    });
+    guiwangShout.addEventListener('change', () => {
+        callPython('save_guiwang_shout_switch', guiwangShout.checked);
+    });
+    guiwangShoutText.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') saveGuiwangShoutText();
+    });
+    guiwangAutoKickAway.addEventListener('change', () => {
+        applyGuiwangKickAwayVisibility();
+        callPython('save_guiwang_auto_kick_away', guiwangAutoKickAway.checked);
+    });
+    guiwangManualNav.addEventListener('change', () => {
+        callPython('save_guiwang_manual_nav', guiwangManualNav.checked);
+    });
+    guiwangAutoWuyi.addEventListener('change', () => {
+        callPython('save_guiwang_auto_wuyi', guiwangAutoWuyi.checked);
+    });
+    guiwangAutoRepair.addEventListener('change', () => {
+        applyGuiwangRepairVisibility();
+        callPython('save_guiwang_auto_repair', guiwangAutoRepair.checked);
+    });
+    guiwangTabGroup.addEventListener('change', () => {
+        callPython('save_guiwang_tab_group', guiwangTabGroup.checked);
     });
     highPerf.addEventListener('change', () => {
         callPython('save_high_perf', highPerf.checked);
@@ -8389,7 +8586,8 @@
             const allOn = info.group_check_team.xiuluo
                 && info.group_check_team.wubei
                 && info.group_check_team.zhongzu
-                && info.group_check_team.zhuagui;
+                && info.group_check_team.zhuagui
+                && info.group_check_team.guiwang;
             groupSwitchWarn.style.display = allOn ? 'none' : 'flex';
         }
         xiuluoAutoCreateTeam.checked = !!info.xiuluo_auto_create_team;
@@ -8510,6 +8708,32 @@
             zhuaguiRepairIntervalEl.innerText = info.zhuagui.repair_interval;
         }
         zhuaguiTabGroup.checked = !!(info.zhuagui && info.zhuagui.tab_group);
+        guiwangCheckTeam.checked = !!(info.guiwang && info.guiwang.check_team);
+        guiwangAutoCreateTeam.checked = !!(info.guiwang && info.guiwang.auto_create_team);
+        guiwangAutoRejoin.checked = !!(info.guiwang && info.guiwang.auto_rejoin);
+        if (info.guiwang && info.guiwang.min_members !== undefined) {
+            document.getElementById('guiwang-min').innerText = info.guiwang.min_members;
+        }
+        guiwangShout.checked = !!(info.guiwang && info.guiwang.shout);
+        if (info.guiwang && info.guiwang.shout_text !== undefined) {
+            guiwangShoutText.value = info.guiwang.shout_text;
+        }
+        guiwangAutoKickAway.checked = !!(info.guiwang && info.guiwang.auto_kick_away);
+        applyGuiwangKickAwayVisibility();
+        if (info.guiwang && info.guiwang.kick_away_minutes !== undefined) {
+            guiwangKickAwayMinutesEl.innerText = info.guiwang.kick_away_minutes;
+        }
+        guiwangManualNav.checked = !!(info.guiwang && info.guiwang.manual_nav);
+        guiwangAutoWuyi.checked = !!(info.guiwang && info.guiwang.auto_wuyi);
+        if (info.guiwang && info.guiwang.wuyi_interval) {
+            guiwangWuyiIntervalEl.innerText = info.guiwang.wuyi_interval;
+        }
+        guiwangAutoRepair.checked = !!(info.guiwang && info.guiwang.auto_repair);
+        applyGuiwangRepairVisibility();
+        if (info.guiwang && info.guiwang.repair_interval !== undefined) {
+            guiwangRepairIntervalEl.innerText = info.guiwang.repair_interval;
+        }
+        guiwangTabGroup.checked = !!(info.guiwang && info.guiwang.tab_group);
         xiuluoShout.checked = !!info.xiuluo_shout;
         if (info.xiuluo_shout_text !== undefined) {
             xiuluoShoutText.value = info.xiuluo_shout_text;

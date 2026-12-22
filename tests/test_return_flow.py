@@ -53,15 +53,8 @@ def test_wait_battle_end_requires_consecutive_confirmation(monkeypatch):
     assert ok is True and info == "战斗已结束"
     # 3 帧非战斗时不能提前返回：耗时恰为 7 次轮询间隔（第 8 帧确认）
     assert clock.t >= 7 * return_flow.BATTLE_END_POLL
-
-
-def test_wait_battle_end_coordinate_signal(monkeypatch):
-    """进战斗满 10s 后坐标可读连续 2 轮询即确认结束（≈1s）。
-
-    坐标信号是战斗线程同款快速信号（场景已恢复=战斗实质结束），回合
-    演出间隙坐标仍不可读，天然免疫模板沟壑误判；应早于模板 2s 窗口
-    返回（实测战斗线程坐标信号从未误判，用户 2026-11-22 确认）。
-    """
+    # 进战斗满 10s 后坐标可读连续 2 轮询即确认结束（≈1s）：坐标信号是
+    # 战斗线程同款快速信号（场景已恢复=战斗实质结束），早于模板 2s 窗口
     calls = {"n": 0}
 
     def _battle(bgr):
@@ -74,7 +67,6 @@ def test_wait_battle_end_coordinate_signal(monkeypatch):
     assert ok is True
     # 10s 门未开之前不读坐标（防开场过渡帧误判）
     assert reads and clock.t >= return_flow.BATTLE_END_POS_AFTER
-    # 坐标路径 2 轮询确认：远早于模板路径的 4 轮询（2s）
     assert clock.t <= return_flow.BATTLE_END_POS_AFTER + 1.0
 
 
