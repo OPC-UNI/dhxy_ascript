@@ -630,6 +630,8 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     monkeypatch.setattr(sb.debug_overlay, "set_progress",
                         lambda *a, **k: None)
     monkeypatch.setattr(sb, "_ring_stats_note", lambda *a, **k: None)
+    from src.device import dialog_common as dc
+    dc._LAST_OPTION_CLICK.update(at=0.0, text="", grace=0.0)
     sb._RING_STATE.update(no=12, total=300, active=True, read_at=0.0)
     assert sb._publish_ring(None, 1, 300) is False
     assert sb._RING_STATE["no"] == 12
@@ -651,6 +653,19 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
                         lambda win=None, img=None, quick_verify=False: False)
     assert sb._ring_refresh_tick(None, [], None) is True
     assert reads == [1] and sb._RING_STATE["no"] == 20
+
+    # ⑧b 对话框选项点击保护窗口：点开战选项「我来助你平静」后 20s 内
+    #    环数刷新不投递 Alt+Q（2026-12-23 实机：点完 2s 后恰逢进战斗）；
+    #    窗口过期且未进战斗后恢复刷新。
+    reads.clear()
+    sb._RING_STATE["read_at"] = 0.0
+    dc.mark_option_clicked("我来助你平静。")
+    assert dc.option_click_grace_left() > 15.0
+    assert sb._ring_refresh_tick(None, [], None) is False and reads == []
+    dc._LAST_OPTION_CLICK["at"] -= 30.0
+    assert dc.option_click_grace_left() == 0.0
+    assert sb._ring_refresh_tick(None, [], None) is True and reads == [1]
+    assert sb._RING_STATE["no"] == 20
 
     monkeypatch.setattr(sb.task_panel, "ensure_group_expanded",
                         lambda *a, **k: (True, "ok", None))

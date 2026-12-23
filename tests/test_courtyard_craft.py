@@ -75,6 +75,29 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
     ok, _info = cc.craft_item(_Win(), "灵宝天威印")
     assert ok and trusted == [True]
 
+    # ④ 灵气储存量不足（所需 3000 > 储存 1000）→ 不点打造、不等确认框，
+    # 失败收尾关面板并返回「灵气不足」供 300环 改走灵力打造。
+    _patch_courtyard_entry(monkeypatch)
+    monkeypatch.setattr(cc, "_log_spirit_info", lambda items: 1000)
+    monkeypatch.setattr(cc, "_wait_panel_or_done",
+                        lambda win: ("panel", (803, 565)))
+    monkeypatch.setattr(cc.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(cc, "_read_craft_cost", lambda img, btn: 3000)
+    confirms = []
+    monkeypatch.setattr(cc, "_wait_confirm_dialog",
+                        lambda win: confirms.append(1) or None)
+    closed = []
+    monkeypatch.setattr(cc, "_close_residual_ui",
+                        lambda win: closed.append(1) or False)
+    ok, info = cc.craft_item(_Win(), "灵宝天威印")
+    assert not ok and "灵气不足" in info and "3000" in info and "1000" in info
+    assert confirms == [] and closed == [1]
+    # 储量充足（9300 ≥ 3000）时照常选中，不误报灵气不足
+    assert cc._select_craft_item(_Win(), None, (803, 565), storage=9300) \
+        == (True, "")
+    assert cc._select_craft_item(_Win(), None, (803, 565), storage=1000) \
+        == (False, "灵气不足：所需灵气 3000，灵气储存量 1000")
+
 
 def test_wait_progress_done_requires_two_absent_frames(monkeypatch):
     """进度标志：出现后连续两帧未命中才算完成（单帧抖动不误判）。"""

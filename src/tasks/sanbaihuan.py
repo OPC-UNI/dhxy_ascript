@@ -98,6 +98,7 @@ from ..device.dialog_common import (_click_green_option_once,
                                     click_green_option_safe,
                                     DIALOG_FRAME_THRESHOLD,
                                     dialog_frame_score,
+                                    option_click_grace_left,
                                     PositionStillness,
                                     WalkGuard)
 from ..minigames import huafu as huafu_mini
@@ -713,15 +714,21 @@ def _ring_refresh_tick(win, items, img):
     """运行中限频从任务栏刷新当前环数（用户 2026-11-28 指定路径）。
 
     只在安全帧执行：非战斗、无标准对话框、无居中对话框文本（300环 NPC
-    对话常无标准边框，靠 OCR 行判断）、人物真正站定（WalkGuard 像素差分
-    + 坐标 OCR 复核，防暗雷战斗撞车且免疫背景动画误判）；小游戏/给与
-    面板已在 _wait_handler 前序分支处理，不会走到这里。
+    对话常无标准边框，靠 OCR 行判断）、对话框选项点击后的 UI 避让窗口
+    已结束（点选项可能触发进战斗/切场景，300环「我来助你平静。」点完
+    2s 后投递 Alt+Q 恰逢进战斗，2026-12-23 实机）、人物真正站定
+    （WalkGuard 像素差分 + 坐标 OCR 复核，防暗雷战斗撞车且免疫背景动画
+    误判）；小游戏/给与面板已在 _wait_handler 前序分支处理，不会走到这里。
     返回 True = 本帧执行了刷新（follow 跳过本帧识别）。
     """
     if not _RING_STATE.get("active"):
         return False
     now = time.time()
     if now - _RING_STATE["read_at"] < RING_REFRESH_INTERVAL:
+        return False
+    # 对话框选项刚点过：选项可能触发进战斗/切场景（开战选项给更长窗口），
+    # 过渡期内不投递 Alt+Q 打开任务栏；窗口结束且战斗未起再正常刷新。
+    if option_click_grace_left(now) > 0:
         return False
     if battle_lib.watch_in_battle() or is_in_battle_frame(img):
         return False
@@ -2179,8 +2186,8 @@ def _courtyard_craft_guard_impl(win, items, img_np):
     （_choice_craft_fallback），这里不按首个物品提前打造。
     同一任务键处理成功后不再重复；背包里已有任务物品则跳过打造
     （用户 2026-11-28）。背包检查无法判定时按需要打造继续。打造失败
-    重试 COURTYARD_CRAFT_ATTEMPTS 次（灵力不足不重试），连续 3 次失败
-    升级 ERROR（用户规则）。
+    重试 COURTYARD_CRAFT_ATTEMPTS 次（庭院灵气不足/灵力不足不重试），
+    连续 3 次失败升级 ERROR（用户规则）。
     """
     text = _task_text_from_items(items)
     cy_key, cy_item, cy_target = _courtyard_craft_key(items)
@@ -2268,6 +2275,8 @@ def _courtyard_craft_guard_impl(win, items, img_np):
                                                       prefix=TAG)
                 if ok:
                     break
+                if "灵气不足" in (info or ""):
+                    break  # 储量够不上需求，重试结论相同（直接转灵力打造）
                 if attempt < COURTYARD_CRAFT_ATTEMPTS:
                     log(f"{TAG}庭院打造第 {attempt} 次失败：{info}，"
                         f"{COURTYARD_CRAFT_RETRY_GAP:.0f}s 后重试", "WARN")

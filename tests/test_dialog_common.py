@@ -338,6 +338,11 @@ def test_click_first_green_option_picks_top_row(monkeypatch):
     assert len(clicks) == 1
     x, y = clicks[0]
     assert l <= x <= l + 215 and t + 72 <= y <= t + 90
+    # 点击选项记录 UI 避让窗口（普通 6s；开战选项 20s）
+    assert dialog_common.last_option_click_text() == "乱世乆久夏"
+    assert 0 < dialog_common.option_click_grace_left() <= 6.0
+    dialog_common.mark_option_clicked("我来助你平静。")
+    assert dialog_common.option_click_grace_left() > 15.0
 
     # 无整行绿字选项（纯剧情对话）：不点击
     clicks.clear()

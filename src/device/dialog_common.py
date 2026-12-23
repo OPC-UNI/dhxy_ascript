@@ -37,6 +37,39 @@ INDEX_CLICK_DEBOUNCE = 3.0
 _INDEX_LAST_CLICK = {}    # (prefix, dtxt, idx) -> 上次点击时间戳
 _INDEX_LAST_WARN = {}     # (prefix, dtxt, idx) -> 上次未检出告警时间戳（限频用）
 
+# ---- 对话框选项点击后的 UI 避让窗口（2026-12-23 300环实机）----
+# 点完选项可能 1~3s 后才进战斗/小游戏/切场景（300环「我来助你平静。」
+# 点完 2s 后环数刷新投递 Alt+Q 恰逢进战斗——热键落在进战斗过渡帧很危险）。
+# 窗口内禁止后台链（300环环数刷新）投递 Alt+Q 打开任务栏；开战类选项
+# 给更长窗口，覆盖战斗线程确认开战前的过渡期。
+OPTION_CLICK_UI_GRACE = 6.0
+BATTLE_OPTION_CLICK_UI_GRACE = 20.0
+BATTLE_OPTION_CLICK_NEEDLES = ("我来助你平静", "助你平静")
+_LAST_OPTION_CLICK = {"at": 0.0, "text": "", "grace": OPTION_CLICK_UI_GRACE}
+
+
+def mark_option_clicked(text):
+    """记录一次对话框选项点击（供任务栏/热键类操作避让过渡期）。"""
+    t = (text or "").strip()
+    grace = (BATTLE_OPTION_CLICK_UI_GRACE
+             if any(n in t for n in BATTLE_OPTION_CLICK_NEEDLES)
+             else OPTION_CLICK_UI_GRACE)
+    _LAST_OPTION_CLICK.update(at=time.time(), text=t, grace=grace)
+
+
+def option_click_grace_left(now=None):
+    """对话框选项点击后的 UI 避让窗口剩余秒数（>0 = 仍在过渡期）。"""
+    d = _LAST_OPTION_CLICK
+    if not d["at"]:
+        return 0.0
+    left = d["at"] + d["grace"] - (time.time() if now is None else now)
+    return left if left > 0 else 0.0
+
+
+def last_option_click_text():
+    """最近一次点击的对话框选项文案（诊断/日志用）。"""
+    return _LAST_OPTION_CLICK["text"]
+
 
 def green_option_center(img_np, rect, opt_len, line_len, target_center=None):
     """选项点击中心：全行绿字中心；OCR 行合并了相邻文字时（line_len
@@ -144,6 +177,7 @@ def _click_green_option_once(win, items, img_np, text, prefix=""):
             center = _option_target_center(joined, text)
             cx, cy = green_option_center(img_np, rect, len(text), len(joined), center)
             human_click(win, cx, cy)
+            mark_option_clicked(joined)
             app_utils.fixed_pos_set(f"option_{text}", win, cx, cy)
             log(f"{tag}已点击对话框绿色选项「{joined}」@({cx},{cy})（同行拆框拼接）", "SYS")
             move_away(win)  # 鼠标停留选项上会使其悬停变色，干扰后续绿字判定
@@ -152,6 +186,7 @@ def _click_green_option_once(win, items, img_np, text, prefix=""):
     txt, rect, center = tgt[0]
     cx, cy = green_option_center(img_np, rect, len(text), len(txt), center)
     human_click(win, cx, cy)
+    mark_option_clicked(txt)
     # 高性能：记录选项固定位置（按文案做键，各任务模块共用；
     # 位置漂移时由本路径自然刷新）。键为选项文案，互为子串的
     # 不同选项会共用一键互相覆写（实测「玄枢轶闻」与「玄闻辨真
@@ -272,6 +307,7 @@ def click_dialog_green_option(win, text, timeout=10.0, abort_text=None,
                         f"（对话框关闭或状态已变），清缓存回退识别", "WARN")
                 else:
                     human_click(win, pos[0], pos[1])
+                    mark_option_clicked(text)
                     log(f"{tag}[高性能] 已按缓存坐标点击「{text}」 ({pos[0]}, {pos[1]})", "SYS")
                     if _option_gone(win, text):
                         return True, f"已按缓存坐标点击对话框绿色选项「{text}」"
@@ -370,6 +406,7 @@ def _click_dialog_option_by_index(win, items, img_np, dtxt, idx, prefix=""):
     cx, cy = rows[idx - 1]
     _INDEX_LAST_CLICK[key] = now
     human_click(win, cx, cy)
+    mark_option_clicked("")
     log(f"{tag}已按序号点击第 {idx} 项选项 @({cx},{cy})", "SYS")
     move_away(win)  # 鼠标停留选项上会使其悬停变色，干扰后续绿字判定
     return True
@@ -1168,6 +1205,7 @@ def click_first_green_option(win, items, img_np, prefix="", region=None):
     txt, rect = rows[0]
     cx, cy = green_option_center(arr, rect, len(txt), len(txt))
     human_click(win, cx, cy)
+    mark_option_clicked(txt)
     log(f"{tag}对话框选项未配置，默认点击第一个选项「{txt}」@({cx},{cy})", "SYS")
     move_away(win)  # 鼠标停留选项上会使其悬停变色，干扰后续绿字判定
     return True, txt

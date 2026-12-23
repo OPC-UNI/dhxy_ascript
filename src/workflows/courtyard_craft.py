@@ -16,6 +16,11 @@
 6. 二次确认「你确定要用3000点灵气打造属性13的忆梦符吗？」→ 点「确定」；
 7. 下方「打造物品」进度标志与进度条出现，消失 = 打造完成。
 
+灵气不足兜底（2026-12-23）：选中后「所需灵气」大于聚灵台对话框
+「灵气储存量」时不再白点「打造」等确认框超时——直接返回「灵气不足：
+所需灵气 X，灵气储存量 Y」，失败收尾 Esc 关闭打造面板，由 300环 路由
+改走老君丹房灵力打造（若该物品在周易清单内）。
+
 2026-11-27 实机标定（可乐可口 36096466）：
 - 管家模板 40x18：长安 (170,123) 帧命中 (618,300) 0.994，次优 0.426；
   点击后对话框四选项，目标「送我回自己的庭院」绿字 (497,443)；
@@ -169,6 +174,7 @@ def _log_spirit_info(items):
 
     实机文案：「聚灵台的灵气储存量：17615/20000」「每小时回灵：150/600」。
     识别失败只提示、不阻断流程（信息行是浮层文字，偶发 OCR 漏读）。
+    返回当前灵气储存量（int）或 None（未读到则跳过灵气不足预检）。
     """
     text = "".join(t for t, _r, s in (items or []) if s >= 0.5)
     storage = re.search(r"灵气储存量[：:]\s*(\d+)\s*/\s*(\d+)", text)
@@ -179,6 +185,7 @@ def _log_spirit_info(items):
         log(f"{TAG}每小时回灵 {regen.group(1)}/{regen.group(2)}", "SYS")
     if not storage and not regen:
         log(f"{TAG}聚灵台对话框未识别到灵气信息（忽略）", "WARN")
+    return int(storage.group(1)) if storage else None
 
 
 def _wait_green_option(win, needles, timeout=DIALOG_WAIT_TIMEOUT):
@@ -337,23 +344,42 @@ def _find_craft_halo(frame_bgr, btn_pt):
     return (cx, cy), best[4]
 
 
-def _select_craft_item(win, frame_bgr, btn_pt):
+def _select_craft_item(win, frame_bgr, btn_pt, storage=None):
     """在打造面板点击光圈物品并确认已选中（所需灵气 > 0）。
 
     已选中（所需灵气 > 0）直接返回；否则按金色光圈定位点击，OCR 复核
     「所需灵气」从 0 变为具体值后成功。用户 2026-11-27：光圈是「要打造
     的物品」，可能有多个，任选其一。
+
+    storage（灵气储存量）给出时校验「所需灵气 ≤ 储存量」；不足返回
+    (False, "灵气不足：...")，不点「打造」（由调用方失败收尾关面板并
+    改走灵力打造）。返回 (ok, 失败原因/成功为空串)。
     """
+    def _cost_too_high(cost):
+        if storage is None or cost <= storage:
+            return ""
+        # 需求行 OCR 复核一次（防把 3000 误读成极大值）：仍超储量才判定
+        fresh = win.capture(force_activate=False)
+        cost2 = _read_craft_cost(fresh, btn_pt)
+        if not cost2 or cost2 <= storage:
+            return ""
+        log(f"{TAG}灵气不足（所需灵气 {cost2}，灵气储存量 {storage}），"
+            f"不执行庭院打造", "WARN")
+        return f"灵气不足：所需灵气 {cost2}，灵气储存量 {storage}"
+
     img = win.capture(force_activate=False)
     cost = _read_craft_cost(img, btn_pt)
     if cost:
+        err = _cost_too_high(cost)
+        if err:
+            return False, err
         log(f"{TAG}打造面板已选中物品（所需灵气 {cost}）", "SYS")
-        return True
+        return True, ""
     for _attempt in range(1, CRAFT_SELECT_RETRIES + 1):
         halo = _find_craft_halo(frame_bgr, btn_pt)
         if halo is None:
             log(f"{TAG}打造面板未找到光圈物品（金色像素不足）", "WARN")
-            return False
+            return False, "打造面板未找到/未选中光圈物品"
         pt, area = halo
         human_click(win, pt[0], pt[1])
         log(f"{TAG}已点击光圈物品 @{pt}（金色像素 {area}）", "SYS")
@@ -361,12 +387,15 @@ def _select_craft_item(win, frame_bgr, btn_pt):
         img = win.capture(force_activate=False)
         cost = _read_craft_cost(img, btn_pt)
         if cost:
+            err = _cost_too_high(cost)
+            if err:
+                return False, err
             log(f"{TAG}物品已选中（所需灵气 {cost}）", "SYS")
-            return True
+            return True, ""
         if img is not None:
             frame_bgr = game_map.bgr_frame(img)
     log(f"{TAG}光圈物品选中失败（所需灵气仍为 0/未识别）", "WARN")
-    return False
+    return False, "打造面板未找到/未选中光圈物品"
 
 
 def _wait_confirm_dialog(win):
@@ -485,13 +514,20 @@ def _dialog_option_visible(win):
 def _close_residual_ui(win):
     """失败收尾：面板或管家/聚灵台对话框残留时按 Esc 关闭。
 
-    残留对话框会挡住 follow 的任务链接点击，让整轮跟踪空转。
+    残留对话框会挡住 follow 的任务链接点击，让整轮跟踪空转。可能同时
+    叠着提示框/二次确认 + 打造面板两层，单次 Esc 只关最上层——循环按
+    Esc 并复查（最多 3 次）直到面板与对话框都消失。
     """
-    if _panel_visible(win) or _dialog_option_visible(win):
+    pressed = False
+    for _ in range(3):
+        if not (_panel_visible(win) or _dialog_option_visible(win)):
+            break
         _send_esc(win)
+        pressed = True
+        time.sleep(0.3)
+    if pressed:
         log(f"{TAG}已按 Esc 关闭残留面板/对话框", "INFO")
-        return True
-    return False
+    return pressed
 
 
 def _open_butler_dialog(win):
@@ -1262,7 +1298,7 @@ def craft_item(win, item_name="", prefix=TAG):
         if not ok:
             return False, frame
         items, img_np = frame
-        _log_spirit_info(items)
+        storage = _log_spirit_info(items)
         if not claim_flow.click_claim_option(
                 win, items, img_np, needles=JULING_OPTION_NEEDLES, prefix=tag):
             return False, f"点击「{JULING_OPTION}」失败"
@@ -1275,9 +1311,12 @@ def craft_item(win, item_name="", prefix=TAG):
         if kind != "panel" or pt is None:
             return False, f"{PANEL_WAIT_TIMEOUT:.0f}s 内未出现打造面板"
         img = win.capture(force_activate=False)
-        if img is None or not _select_craft_item(
-                win, game_map.bgr_frame(img), pt):
+        if img is None:
             return False, "打造面板未找到/未选中光圈物品"
+        sel_ok, sel_err = _select_craft_item(
+            win, game_map.bgr_frame(img), pt, storage=storage)
+        if not sel_ok:
+            return False, sel_err or "打造面板未找到/未选中光圈物品"
         human_click(win, pt[0], pt[1])
         log(f"{tag}已点击「打造」@{pt}", "SYS")
         confirm = _wait_confirm_dialog(win)
