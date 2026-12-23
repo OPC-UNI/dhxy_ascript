@@ -1617,11 +1617,11 @@ class DiagnosticsMixin(ControlHost):
                 pass
 
     def verify_rejoin(self):
-        """诊断-测试归队按钮：读取当前位置判定是否在轮回司（打日志），
-        在轮回司则直接走 team.maybe_rejoin 自动归队链路（点「回归队伍」
-        按钮传送回队长）。测试流程由用户手动操作、无法模拟战斗结束——
-        按用户约定假设战斗已结束（maybe_rejoin 的战斗判定本就在调用方，
-        此处不判战斗）。全程真实点击（组队按钮/队伍面板/归队按钮）。
+        """诊断-测试归队按钮：检测条状区「归队」按钮（zudui_strip_guidui），
+        命中则直接走 team.maybe_rejoin 自动归队链路（点模板归队，不开队伍
+        面板）。测试流程由用户手动操作、无法模拟战斗结束——按用户约定
+        假设战斗已结束（maybe_rejoin 的战斗判定本就在调用方，此处不判战斗）。
+        条带未命中按场景不对处理（与旧版不在轮回司同口径，不算链路失败）。
         """
         if _task_running_here(self._tm):
             return {"status": "error", "msg": "本窗口任务运行中，请先停止本窗口任务再验证"}
@@ -1636,12 +1636,11 @@ class DiagnosticsMixin(ControlHost):
         threading.Thread(target=self._run_rejoin_verify, args=(win,),
                          daemon=True, name="rejoin-verify").start()
         return {"status": "success",
-                "msg": "测试已开始：读取当前位置 → 轮回司判定 → 自动归队，结果见日志"}
+                "msg": "测试已开始：检测条状区归队按钮 → 自动归队，结果见日志"}
 
     def _run_rejoin_verify(self, win):
-        """测试归队线程体：位置判定 + maybe_rejoin 链路，结果打印日志并回推页面。"""
+        """测试归队线程体：条状区归队按钮检测 + maybe_rejoin 链路，结果打印日志并回推页面。"""
         from ..device import team  # 延迟导入：与其余验证模块保持一致
-        from ..device import map as game_map  # 位置读取（轮回司判定）
         ok_tab, tab_info = self._ensure_bound_tab(win)
         if not ok_tab:
             self._notify_rejoin_verify_result(False, tab_info)
@@ -1649,22 +1648,21 @@ class DiagnosticsMixin(ControlHost):
             return
         ok, info = False, ""
         try:
-            self.add_logs(["[验证] 开始测试归队（读取当前位置 → 轮回司判定 → "
+            self.add_logs(["[验证] 开始测试归队（检测条状区归队按钮 → "
                            "自动归队，按约定假设战斗已结束）..."])
-            pos = game_map.read_map_position(win)
-            if pos is None:
-                info = "位置读取失败（无法判定是否在轮回司），未执行归队"
+            img = win.capture(force_activate=False)
+            if img is None:
+                info = "窗口截图失败，未执行归队"
                 self.add_logs([f"[验证] {info}"])
-            elif not team.is_in_lunhuisi(pos):
-                # 判定链路正常即算通过：不在轮回司是场景不对（归队测试
-                # 须死亡后落轮回司再点），不算链路失败
-                info = (f"当前位置: {pos[0]}[{pos[1]},{pos[2]}]，不在轮回司，"
-                        f"未执行归队（归队测试须死亡后落轮回司再点）")
+            elif not team.scan_strip_guidui(img):
+                # 判定链路正常即算通过：条带无归队按钮是场景不对（归队
+                # 测试须非队长角色暂离/死亡后出现归队按钮再点），不算链路失败
+                info = ("条状区未发现归队按钮，未执行归队"
+                        "（归队测试须非队长暂离出现归队按钮后再点）")
                 self.add_logs([f"[验证] {info}"])
                 ok = True
             else:
-                self.add_logs([f"[验证] 当前位置: {pos[0]}[{pos[1]},{pos[2]}]，"
-                               f"在轮回司，开始自动归队..."])
+                self.add_logs(["[验证] 条状区检测到归队按钮，开始自动归队..."])
                 handled, desc = team.maybe_rejoin(win, prefix="[验证]")
                 info = desc
                 ok = handled and desc.startswith("已归队")

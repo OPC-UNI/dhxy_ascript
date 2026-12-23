@@ -231,13 +231,14 @@ def _battle_only_loop(win):
     # 「仅战斗-自动抢盒子」开关）按模式决策。task_start 已按 modes[0]
     # 置位，此处显式再置一次使本函数自包含（不依赖调用方前置）
     app_utils.set_current_task_mode(BATTLE_ONLY_MODE)
-    # 自动归队（仅战斗设置开关，默认开；用户 2026-11-07 要求）：仅战斗
-    # 不判定身份，死亡落轮回司即开队伍面板点「归队」——队长身份由
-    # maybe_rejoin 自动跳过（队长面板无归队按钮）。轮询与五倍/修罗
-    # 非队长保持循环同款：3s 位置轮询 + 归队尝试后 30s 放慢
+    # 自动归队（仅战斗设置开关，默认开；2026-12-23 起条带识别）：
+    # 非战斗轮询条状区「归队」按钮模板，命中直接点击归队（不依赖
+    # 轮回司位置）；队长视角条状区显示暂离标记而非归队按钮，不会触发。
+    # 轮询与五倍/修罗非队长保持循环同款：3s 轮询 + 归队尝试后 30s 放慢
     auto_rejoin = load_battle_only_auto_rejoin()
     log(f"[任务] 仅战斗自动归队: "
-        f"{'开（死亡落轮回司自动点归队回队长）' if auto_rejoin else '关'}", "SYS")
+        f"{'开（条状区出现归队按钮自动点击归队）' if auto_rejoin else '关'}",
+        "SYS")
     from src.device import tab_group  # 延迟导入：pass_active 抑制（与 162 行同款）
     battle_thread = threading.Thread(target=battle.watch_loop,
                                      args=(win,), daemon=True,

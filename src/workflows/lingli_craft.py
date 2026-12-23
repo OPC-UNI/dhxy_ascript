@@ -38,6 +38,7 @@ from ..device import dialog_common
 from ..device import map as game_map
 from ..device import map_nav
 from ..device import silent_click
+from ..device import task_info
 from ..device import task_tracker
 from ..device import world_target
 from . import follow
@@ -265,11 +266,39 @@ def _find_panel_anchor(img):
     return score, (pt if score >= PANEL_BTN_THRESHOLD else None)
 
 
+def _read_lingli(img, anchor):
+    """读「灵力」当前值 → (值 | None, OCR 原文)。1x 读不到时 3x 放大重识别。
+
+    2026-12-23 实机：15:46 之后每次「未读到当前灵力值」（单价同框读数
+    正常），1x 小字数字 OCR 对深色输入框里的白字偶发漏读；放大 3x 兜底
+    并保留原始 OCR 文本便于日志排查。
+    """
+    box = _box_at(anchor, LINGLI_BOX)
+    raw = _ocr_text(img, box)
+    val = _parse_int(raw)
+    if val is not None:
+        return val, raw
+    try:
+        l, t, r, b = box
+        crop = img.crop((max(0, l), max(0, t),
+                         min(img.size[0], r), min(img.size[1], b)))
+        if crop.size[0] > 0 and crop.size[1] > 0:
+            big = crop.resize((crop.size[0] * 3, crop.size[1] * 3))
+            raw2 = _ocr_text(big, (0, 0, big.size[0], big.size[1]))
+            val2 = _parse_int(raw2)
+            if val2 is not None:
+                return val2, raw2
+            raw = raw or raw2
+    except Exception:  # noqa: BLE001 —— 放大识别失败按未读到处理
+        pass
+    return None, raw
+
+
 def read_panel_state(win, img=None, anchor=None):
     """读面板状态：{anchor, page, pages, lingli, cost, qty, total}。
 
     面板不在场/按钮模板不命中返回 None。cost/total/qty 未选物品时
-    为 None（或 0）。
+    为 None（或 0）。lingli_raw 为灵力字段 OCR 原文（诊断用）。
     """
     if img is None:
         img = win.capture(force_activate=False)
@@ -283,12 +312,13 @@ def read_panel_state(win, img=None, anchor=None):
     m = _PAGE_RE.search(page_txt.replace(" ", ""))
     page = int(m.group(1)) if m else None
     pages = int(m.group(2)) if m else None
-    lingli = _parse_int(_ocr_text(img, _box_at(anchor, LINGLI_BOX)))
+    lingli, lingli_raw = _read_lingli(img, anchor)
     cost = _parse_int(_ocr_text(img, _box_at(anchor, COST_BOX)))
     total = _parse_int(_ocr_text(img, _box_at(anchor, TOTAL_BOX)))
     qty = _read_qty(img, anchor)
     return {"anchor": anchor, "page": page, "pages": pages,
-            "lingli": lingli, "cost": cost, "qty": qty, "total": total}
+            "lingli": lingli, "lingli_raw": lingli_raw,
+            "cost": cost, "qty": qty, "total": total}
 
 
 # ---- 周易定位与对话 ---- #
@@ -579,6 +609,21 @@ def _lines_match_name(lines, name):
     return False
 
 
+def _lines_match_entry(lines, name):
+    """悬停 tooltip 行是否匹配清单条目名（含天书残卷卷号整框复核）。
+
+    天书残卷标题行 OCR 偶发丢卷号（实测期望「天书残卷一」只读出
+    「天书残卷」），同框描述行「残卷第一卷，可以…」仍带卷号
+    （2026-12-23 实机）——对齐物按整框行 volume_any 复核。
+    """
+    if _lines_match_name(lines, name):
+        return True
+    req = task_info.volume_of(name)
+    if req is None or not (name or "").startswith("天书残卷"):
+        return False
+    return any(task_info.volume_any(t) == req for t in (lines or ()) if t)
+
+
 def _select_item(win, anchor, entry, tag):
     """翻页并点选目标物品 → 校验单价/悬停名/灵力/数量。
 
@@ -605,7 +650,7 @@ def _select_item(win, anchor, entry, tag):
     lines = []
     for _ in range(2):
         lines = _slot_tooltip_lines(win, slot, entry.row)
-        if _lines_match_name(lines, entry.name):
+        if _lines_match_entry(lines, entry.name):
             matched = True
             break
         silent_click.send_silent_move(win, 8, 8)
@@ -621,7 +666,18 @@ def _select_item(win, anchor, entry, tag):
     state = read_panel_state(win, anchor=anchor) or state
     lingli = state.get("lingli")
     if lingli is None:
-        return None, "未读到当前灵力值"
+        # 新帧重读两次（面板刚渲染/截帧抖动），仍读不到返回 OCR 原文
+        for _ in range(2):
+            time.sleep(0.4)
+            st2 = read_panel_state(win, anchor=anchor)
+            if st2 is not None:
+                state = st2
+                lingli = state.get("lingli")
+                if lingli is not None:
+                    break
+    if lingli is None:
+        return None, (f"未读到当前灵力值"
+                      f"（OCR 原文 {state.get('lingli_raw', '')!r}）")
     if lingli < cost:
         return None, (f"灵力不足：当前灵力 {lingli}，需要 {cost}"
                       f"（{entry.name}）")

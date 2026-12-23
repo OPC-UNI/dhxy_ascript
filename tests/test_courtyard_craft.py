@@ -23,10 +23,14 @@ class _Win:
         return object()
 
 
-def _patch_courtyard_entry(monkeypatch):
+def _patch_courtyard_entry(monkeypatch, mini_open=False):
     """已在庭院 + 聚灵台对话框已命中的公共桩。"""
     monkeypatch.setattr(cc.game_map, "read_map_position",
                         lambda win: ("高级庭院", 111, 47))
+    monkeypatch.setattr(cc.game_map, "is_mini_map_open",
+                        lambda win: mini_open)
+    monkeypatch.setattr(cc.game_map, "close_world_map",
+                        lambda win, quiet=False: (False, "未打开"))
     monkeypatch.setattr(cc, "_move_to_juling", lambda win, pos: (True, "已在聚灵台旁"))
     monkeypatch.setattr(cc, "_click_juling",
                         lambda win: (True, (["聚灵台的灵气储存量：17615/20000"],
@@ -38,8 +42,10 @@ def _patch_courtyard_entry(monkeypatch):
 
 
 def test_craft_item_already_crafted_and_no_panel(monkeypatch):
-    """craft_item 两条早退：①已打造过提示 → 成功退出、不再确认/等待；
-    ②面板未出现 → 失败返回并关闭残留面板（失败收尾）。"""
+    """craft_item 三条路径：①已打造过提示 → 成功退出、不再确认/等待；
+    ②面板未出现 → 失败返回并关闭残留面板（失败收尾）；
+    ③聚灵台模板搜索前若庭院小地图仍开 → 走 trusted 关闭（无底部筛选行
+    的庭院地图窗口普通关不掉，2026-12-23）。"""
     _patch_courtyard_entry(monkeypatch)
     monkeypatch.setattr(cc, "_wait_panel_or_done",
                         lambda win: ("already", None))
@@ -58,6 +64,16 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
     ok, info = cc.craft_item(_Win(), "灵宝天威印")
     assert not ok and "未出现打造面板" in info
     assert closed == [1]
+
+    _patch_courtyard_entry(monkeypatch, mini_open=True)
+    trusted = []
+    monkeypatch.setattr(cc.game_map, "close_maps",
+                        lambda win, quiet=False, trusted_mini=False:
+                        trusted.append(trusted_mini) or True)
+    monkeypatch.setattr(cc, "_wait_panel_or_done",
+                        lambda win: ("already", None))
+    ok, _info = cc.craft_item(_Win(), "灵宝天威印")
+    assert ok and trusted == [True]
 
 
 def test_wait_progress_done_requires_two_absent_frames(monkeypatch):

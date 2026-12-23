@@ -516,5 +516,28 @@ def test_wait_claim_still_coordinate_review(monkeypatch):
     monkeypatch.setattr(xuanshu.game_map, "read_map_position", moving_pos)
     ok, info = xuanshu._wait_claim_still(_NoisePosWin())
     assert ok is False and "未站定" in info
+    # 已确认站定坐标后背景动画仍让像素逐帧变化：保持站定不振荡（2026-12-23
+    # 双窗口单行残留对话卡死——旧实现确认后 reset 像素基线，下一拍又判移动，
+    # 盲帧宽限计时被反复清零）；坐标变化才作废站定基准回到移动判定。
+    from src.device.dialog_common import WalkGuard
+    clock3 = _GoneClock()
+    monkeypatch.setattr(dialog_common, "time", clock3)
+    monkeypatch.setattr(dialog_common.app_utils, "track_walk_idle_seconds",
+                        lambda: 1e9)
+    monkeypatch.setattr(dialog_common.game_map, "read_map_position",
+                        lambda win, img=None: ("女儿国", 118, 110))
+    wg = WalkGuard()
+    anim = _NoisePosWin()
+    seq = []
+    for _ in range(24):  # 每拍 0.3s → 7.2s
+        seq.append(wg.walking(anim))
+        clock3.sleep(0.3)
+    assert seq[-1] is False and wg._standing_pos == ("女儿国", 118, 110)
+    assert seq[-4:] == [False, False, False, False]  # 连续站定不振荡
+    monkeypatch.setattr(dialog_common.game_map, "read_map_position",
+                        lambda win, img=None: ("女儿国", 119, 110))
+    clock3.sleep(0.6)
+    assert wg.walking(anim) is True
+    assert wg._standing_pos is None
 
 

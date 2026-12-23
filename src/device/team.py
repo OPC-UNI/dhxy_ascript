@@ -1718,7 +1718,16 @@ REJOIN_POLL_INTERVAL = 3.0  # 调用方（非队长保持循环）空闲轮询�
 REJOIN_RETRY_INTERVAL = 30  # 归队尝试后（无论成败）的调用方放慢间隔（秒）：
                             # 防频繁开关队伍面板（面板开合 5~7s，且遮挡画面）
 
+# ---- 条状区自动归队总开关（2026-12-23 用户规则） ----
+# True = 条带识别：非队长视角条状区命中 zudui_strip_guidui 即本人暂离，
+#   直接点模板归队（maybe_rejoin，不再依赖轮回司位置）；阿三历练既有
+#   队长侧条状区归队（zudui_strip_zanli）照常执行。
+# False = 回退旧逻辑：非队长「轮回司位置判定 + 队伍面板回归队伍按钮」，
+#   阿三历练队长侧条状区归队跳过（既有队伍面板召回路径照常）。一行回退。
+STRIP_REJOIN_ENABLED = True
+
 _guidui_missing_logged = False  # 归队模板缺失告警（每进程一次）
+_strip_missing_logged = set()   # 条状区模板缺失告警（每个模板一次）
 
 
 def is_in_lunhuisi(pos):
@@ -1756,8 +1765,40 @@ def _at_lunhuisi(win):
 
 
 def maybe_rejoin(win, prefix="[组队]"):
-    """非队长死亡归队检查（todo1）：落点在轮回司即战斗中死亡被送回
-    （离队状态），打开队伍面板点「归队」按钮传送回队长身边。
+    """非队长自动归队检查（2026-12-23 条带识别）：条状区「归队」按钮
+    命中即点击归队，不再依赖轮回司位置判定、不开队伍面板。
+
+    条带区（580,57 - 938,134）的 zudui_strip_guidui 即本人暂离标记：
+    命中直接点模板中心并轮询按钮消失确认（rejoin_from_strip）；未命中
+    返回 (False, ...) 交调用方按 REJOIN_POLL_INTERVAL 轮询。
+    位置读取仍保留并写入 battle 位置缓存（洛阳城修理弹窗兜底数据源，
+    原 _at_lunhuisi 的副作用），不再作为归队触发条件。
+    STRIP_REJOIN_ENABLED=False 时回退旧「轮回司位置判定 + 队伍面板
+    回归队伍按钮」链路（_maybe_rejoin_lunhuisi）。
+
+    返回 (是否处理, 描述) 与旧实现同语义：True = 已点击归队（成功/
+    按钮仍在待复查），调用方按 REJOIN_RETRY_INTERVAL 放慢重查。
+    """
+    if not STRIP_REJOIN_ENABLED:
+        return _maybe_rejoin_lunhuisi(win, prefix)
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False, "截图失败"
+    pos = game_map.read_map_position(win, img=img)
+    try:
+        from . import battle  # 函数内导入：battle 顶层依赖本模块（防循环）
+        battle.note_map_position(pos)
+    except Exception:
+        pass
+    if not scan_strip_guidui(img):
+        return False, "条状区无归队按钮"
+    return rejoin_from_strip(win, prefix=prefix, img=img)
+
+
+def _maybe_rejoin_lunhuisi(win, prefix="[组队]"):
+    """旧版非队长归队（STRIP_REJOIN_ENABLED=False 回退路径）：落点在
+    轮回司即战斗中死亡被送回（离队状态），打开队伍面板点「归队」按钮
+    传送回队长身边。
 
     前置：调用方保证非战斗状态（battle 模块反向依赖 team，战斗判定
     由调用方完成）。轮回司判定复用战斗结束的坐标方案（地名精确匹配，
@@ -1897,8 +1938,14 @@ STRIP_GUIDUI_CONFIRM_TIMEOUT = 30.0  # 等归队标记消失上限（秒；覆�
 
 def _strip_hits(img, icon):
     """条状区模板全部命中 [(score, x, y), ...]（按分数降序，原生 int 坐标
-    供点击——match_frame_all 返回 np.int64）。"""
+    供点击——match_frame_all 返回 np.int64）。模板缺失告警每模板一次。"""
     if img is None:
+        return []
+    if not _tpl_path(icon).exists():
+        if icon not in _strip_missing_logged:
+            _strip_missing_logged.add(icon)
+            log(f"[组队] 条状区模板未提供（待补充 res/img/{icon}），"
+                f"条状区暂离/归队识别降级跳过", "WARN")
         return []
     return [(float(s), int(x), int(y)) for s, x, y in game_map.match_frame_all(
         game_map.bgr_frame(img), icon,
@@ -1912,6 +1959,15 @@ def scan_strip_zanli(img):
     win.capture(force_activate=False) 的 PIL 帧。无命中返回 []。
     """
     return _strip_hits(img, ZUDUI_STRIP_ZANLI_ICON)
+
+
+def scan_strip_guidui(img):
+    """非队长视角条状区「归队」按钮命中列表 [(score, x, y), ...]。
+
+    非队长自身暂离时条状区该头像显示「归队」按钮（队长视角同位置
+    是「暂离」标记）。无命中返回 []。
+    """
+    return _strip_hits(img, ZUDUI_STRIP_GUIDUI_ICON)
 
 
 def rejoin_from_strip(win, prefix="[组队]", img=None):

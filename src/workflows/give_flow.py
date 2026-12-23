@@ -409,6 +409,33 @@ def _line_matches(text, keyword):
     return keyword in text
 
 
+def read_tooltip_all(win, pt, keyword, band=None,
+                     min_right=TOOLTIP_LINE_MIN_RIGHT, max_dy=None):
+    """悬停候选格 → OCR 提示框 → (名称行, 全部文本行, 属性值, 等级)。
+
+    一次悬停一次 OCR；read_tooltip_full / 按整框行复核卷号的给与路径共用
+    （2026-12-23：天书残卷标题行 OCR 偶发丢卷号，需用描述行「残卷第X卷」
+    复核，见 task_info.volume_any）。语义同 read_tooltip_full。
+    """
+    if not _hover(win, pt[0], pt[1]):
+        return None, [], None, None
+    time.sleep(TOOLTIP_WAIT)
+    img = win.capture(force_activate=False)
+    if img is None:
+        return None, [], None, None
+    if band is None:
+        band = tooltip_band(pt, img.size)
+    items, _ = game_map.ocr_region(img, band)
+    items = _tooltip_lines(items, min_right=min_right)
+    cands = [(t, r) for t, r, s in items if _line_matches(t, keyword)]
+    if max_dy is not None:
+        cands = [(t, r) for t, r in cands
+                 if r and abs((r[1] + r[3]) / 2 - pt[1]) <= max_dy]
+    name = min((t for t, _r in cands), key=len) if cands else None
+    lines = [t for t, _r, _s in items]
+    return name, lines, _tooltip_attr(items), _tooltip_level(items)
+
+
 def read_tooltip_full(win, pt, keyword, band=None,
                       min_right=TOOLTIP_LINE_MIN_RIGHT, max_dy=None):
     """悬停候选格 → OCR 提示框 → (名称行, 属性值或 None, 等级或 None)。
@@ -425,22 +452,9 @@ def read_tooltip_full(win, pt, keyword, band=None,
     追踪面板文字（提示框标题实测在悬停点上方 ~140px，追踪文字与物品格
     相距 ≥260px），None 不限制（给与面板仍按右缘过滤）。
     """
-    if not _hover(win, pt[0], pt[1]):
-        return None, None, None
-    time.sleep(TOOLTIP_WAIT)
-    img = win.capture(force_activate=False)
-    if img is None:
-        return None, None, None
-    if band is None:
-        band = tooltip_band(pt, img.size)
-    items, _ = game_map.ocr_region(img, band)
-    items = _tooltip_lines(items, min_right=min_right)
-    cands = [(t, r) for t, r, s in items if _line_matches(t, keyword)]
-    if max_dy is not None:
-        cands = [(t, r) for t, r in cands
-                 if r and abs((r[1] + r[3]) / 2 - pt[1]) <= max_dy]
-    name = min((t for t, _r in cands), key=len) if cands else None
-    return name, _tooltip_attr(items), _tooltip_level(items)
+    name, _lines, attr, level = read_tooltip_all(
+        win, pt, keyword, band, min_right=min_right, max_dy=max_dy)
+    return name, attr, level
 
 
 def read_tooltip(win, pt, keyword, band=None,
@@ -821,7 +835,8 @@ def pick_and_give_any(win, accept, keyword, prefix="", catalog_possible=None):
                    f"读到 {tried or '无'}）")
 
 
-def pick_and_give_status(win, icon, accept, keyword, prefix=""):
+def pick_and_give_status(win, icon, accept, keyword, prefix="",
+                         accept_lines=None):
     """同 pick_and_give，返回 (status, 描述)，供调用方区分缺物与瞬态失败。
 
     status：
@@ -830,6 +845,8 @@ def pick_and_give_status(win, icon, accept, keyword, prefix=""):
       没有该物品（五环缺装备终止用）；
     - "transient"：图标命中但提示名未读到/名称不匹配，或已选中但给与
       按钮未定位——面板仍在，调用方可下一轮重试，不能当缺物处理。
+    accept_lines(lines) → bool：按提示框整框文本行复核（天书残卷标题行
+    OCR 偶发丢卷号时用描述行「残卷第X卷」兜底，见 task_info.volume_any）。
     """
     tried, hit_pts = [], 0
     scanned = 0
@@ -837,12 +854,15 @@ def pick_and_give_status(win, icon, accept, keyword, prefix=""):
         scanned += 1
         for pt in hits.get(icon, []):
             hit_pts += 1
-            name = hover_item_name(win, pt, keyword)
+            name, lines, _attr, _level = read_tooltip_all(win, pt, keyword)
             time.sleep(CANDIDATE_GAP)
             if not name:
                 continue
             tried.append(name)
-            if not accept(name):
+            matched = accept(name)
+            if not matched and accept_lines is not None:
+                matched = accept_lines(lines)
+            if not matched:
                 continue
             ok, info = _click_and_give(win, pt, name, prefix)
             return ("given" if ok else "transient"), info
@@ -858,13 +878,15 @@ def pick_and_give_status(win, icon, accept, keyword, prefix=""):
     return "transient", f"候选物品均不匹配（读到 {tried or '无'}）"
 
 
-def pick_and_give(win, icon, accept, keyword, prefix=""):
+def pick_and_give(win, icon, accept, keyword, prefix="", accept_lines=None):
     """在给与面板里选目标物品并点给与。返回 (ok, 描述)。
 
     accept(name) → bool：名称行（含 keyword）是否命中任务要求；
+    accept_lines(lines) → bool：整框提示框行复核（可选）；
     icon：候选物品图标模板（只用于定位候选格，名称由提示 OCR 决定）。
     """
-    status, info = pick_and_give_status(win, icon, accept, keyword, prefix)
+    status, info = pick_and_give_status(win, icon, accept, keyword, prefix,
+                                        accept_lines=accept_lines)
     return status == "given", info
 
 
@@ -1759,6 +1781,47 @@ def close_choice_panel(win, prefix=""):
         time.sleep(GIVE_CHOICE_CLOSE_POLL)
         img = win.capture(force_activate=False)
         if img is not None and not give_choice_panel_open(img):
+            log(f"{prefix}已关闭给与面板", "SYS")
+            return True
+    return False
+
+
+# 旧给与面板（储物格列 + 给与按钮）关闭按钮：与双选一/队伍面板同款 X
+# （zudui_close.png）。旧面板无可交物品时要先关面板再去打造（用户
+# 2026-11-28 规则，2026-12-23 实机该路径无打造兜底卡在给与面板 7min）。
+# 搜索带放宽到面板右上角区域（面板可拖动但整体位置基本固定）。
+GIVE_PANEL_CLOSE_ICON = "zudui_close.png"
+GIVE_PANEL_CLOSE_BAND = (800, 210, 930, 305)
+GIVE_PANEL_CLOSE_THRESHOLD = 0.9
+GIVE_PANEL_CLOSE_TIMEOUT = 3.0
+GIVE_PANEL_CLOSE_POLL = 0.3
+
+
+def close_give_panel(win, prefix=""):
+    """关闭旧给与面板（储物格列 + 给与按钮）：点面板右上角 X。
+
+    面板不在场视为已关闭；未找到 X 模板返回 False（不盲点未知窗口）。
+    先 park 光标清悬停提示框：提示框会盖住面板左缘 give_title 导致
+    在场判定误判「已关闭」而跳过关闭。
+    """
+    park_cursor(win)
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False
+    if not give_panel_open(np.asarray(img)):
+        return True
+    score, pt = game_map.best_match_np(
+        game_map.bgr_frame(img), GIVE_PANEL_CLOSE_ICON,
+        region=GIVE_PANEL_CLOSE_BAND)
+    if pt is None or score < GIVE_PANEL_CLOSE_THRESHOLD:
+        log(f"{prefix}未找到给与面板关闭按钮（最佳匹配 {score:.2f}）", "WARN")
+        return False
+    human_click(win, pt[0], pt[1])
+    deadline = time.time() + GIVE_PANEL_CLOSE_TIMEOUT
+    while time.time() < deadline:
+        time.sleep(GIVE_PANEL_CLOSE_POLL)
+        img = win.capture(force_activate=False)
+        if img is not None and not give_panel_open(np.asarray(img)):
             log(f"{prefix}已关闭给与面板", "SYS")
             return True
     return False

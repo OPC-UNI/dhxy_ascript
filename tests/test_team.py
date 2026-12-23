@@ -180,6 +180,39 @@ def test_strip_templates_and_rejoin_from_strip(monkeypatch):
     clicks.clear()
     handled2, _info2 = team.rejoin_from_strip(_Win(), img=base)
     assert handled2 is False and clicks == []
+    # maybe_rejoin（非队长自动归队）：条带 guidui 命中即点击、不开队伍面板；
+    # 位置读取仍写 battle 位置缓存（洛阳城修理兜底数据源）；无命中不点击
+    noted = []
+    monkeypatch.setattr(team.game_map, "read_map_position",
+                        lambda w, img=None: ("长安城", 10, 20))
+    from src.device import battle as battle_mod
+    monkeypatch.setattr(battle_mod, "note_map_position",
+                        lambda pos: noted.append(pos))
+    clicks.clear()
+    seq2 = [member, base]
+
+    class _Win2:
+        def capture(self, force_activate=False):
+            return seq2.pop(0) if seq2 else base
+
+    handled, info = team.maybe_rejoin(_Win2(), prefix="[测试]")
+    assert handled is True and info.startswith("已归队")
+    assert clicks == [(659, 123)]
+    assert noted == [("长安城", 10, 20)]
+    clicks.clear()
+    noted.clear()
+    handled2, _info2 = team.maybe_rejoin(_Win2(), prefix="[测试]")
+    assert handled2 is False and clicks == []
+    assert noted == [("长安城", 10, 20)]  # 无归队按钮时位置缓存照常刷新
+    # 模块常量开关关闭：回退旧轮回司面板链路（不读条带）
+    monkeypatch.setattr(team, "STRIP_REJOIN_ENABLED", False)
+    old_calls = []
+    monkeypatch.setattr(
+        team, "_maybe_rejoin_lunhuisi",
+        lambda w, prefix="[组队]": old_calls.append(prefix)
+        or (False, "不在轮回司"))
+    assert team.maybe_rejoin(_Win2(), prefix="[测试]") == (False, "不在轮回司")
+    assert old_calls == ["[测试]"]
 
 
 # ---- todo2：暂离成员检测与请离（召回标记/请离队伍按钮） ----

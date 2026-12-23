@@ -66,12 +66,16 @@ def paste_template(frame, template_bgr, x, y):
     return out
 
 
-def make_minimap_window_pil(checked=False, putong_checked=False):
-    """合成小地图窗口结构帧（PIL）：右上锚点 + 底部筛选行五个勾选框。
+def make_minimap_window_pil(checked=False, putong_checked=False,
+                            anchor_xy=(1090, 219), row_y=667,
+                            row_xs=(295, 363, 431, 499, 567)):
+    """合成小地图窗口结构帧（PIL）：锚点 + 底部筛选行五个勾选框。
 
     模板全取仓库真实资源（与生产 minimap_filter_boxes 同一匹配链路）；
-    布局按 2026-11-16 大唐边境实测：锚点中心 (1090,219)，
-    五个勾选框中心 x=295/363/431/499/567、y=667。
+    默认布局按 2026-11-16 大唐边境实测：锚点中心 (1090,219)，
+    五个勾选框中心 x=295/363/431/499/567、y=667。高级庭院场景地图窗口
+    较矮（2026-12-23 实机）：anchor_xy=(903,283)、row_y=601、
+    row_xs=(483,551,619,687,755)，可传参合成。
     """
     import cv2
     from PIL import Image
@@ -84,13 +88,14 @@ def make_minimap_window_pil(checked=False, putong_checked=False):
     frame = make_bgr_frame(seed=20261116)
     anchor = _tpl(game_map.MINI_MAP_OPEN_ICON)
     ah, aw = anchor.shape[:2]
-    frame = paste_template(frame, anchor, 1090 - aw // 2, 219 - ah // 2)
+    frame = paste_template(frame, anchor,
+                           anchor_xy[0] - aw // 2, anchor_xy[1] - ah // 2)
     on = _tpl(game_map.MINI_MAP_TASK_ON_ICON)
     off = _tpl(game_map.MINI_MAP_TASK_OFF_ICON)
-    for i, cx in enumerate((295, 363, 431, 499, 567)):
+    for i, cx in enumerate(row_xs):
         on_box = (checked and i == game_map.MINI_MAP_FILTER_TASK_INDEX) or (
             putong_checked and i == game_map.MINI_MAP_FILTER_PUTONG_INDEX)
         tpl = on if on_box else off
         th, tw = tpl.shape[:2]
-        frame = paste_template(frame, tpl, cx - tw // 2, 667 - th // 2)
+        frame = paste_template(frame, tpl, cx - tw // 2, row_y - th // 2)
     return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))

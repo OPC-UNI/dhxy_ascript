@@ -88,6 +88,22 @@ def test_story_dismiss_static_polls_then_click(monkeypatch):
         assert gate2.try_dismiss(None, speaker, frame2) is False
     assert clicks2 == []
 
+    # 单行无选项剧情对话（2026-12-23 双窗口「我那锦鲤呢？」实机卡死）：
+    # 框内仅 1 行也是合法正文（旧 <2 门槛拒点 → 退回行走/盲帧路径，
+    # 动画背景地图寻路误判卡死）；行走中也可直接点文字行推进。
+    gate3, clicks3, frame3 = _dismiss_env(monkeypatch)
+    gate3._walking = lambda *a, **k: True      # 行走中（对话框消费点击）
+    line = [("我那锦鲤呢？", [435, 380, 527, 402], 1.0)]
+    pt, txt = dialog_common._dialog_text_click_target(line)
+    assert pt == (481, 391) and txt == "我那锦鲤呢？"
+    assert gate3.try_dismiss(None, line, frame3, img=frame3) is False
+    assert gate3.try_dismiss(None, line, frame3, img=frame3) is True
+    assert clicks3 == [("text", (481, 391))]
+    # 框内单行瞬时飘字（经验提示）仍不点
+    assert dialog_common._dialog_text_click_target(
+        [("恭喜你，你的召唤兽得到了24246点经验",
+          [430, 380, 900, 402], 0.99)])[0] is None
+
 
 
 

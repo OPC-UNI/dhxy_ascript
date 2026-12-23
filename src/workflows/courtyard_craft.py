@@ -50,6 +50,7 @@ from ..device import items as item_catalog
 from ..device import map as game_map
 from ..device import map_nav
 from ..device import silent_click
+from ..device import task_info
 from ..device import task_tracker
 from . import claim_flow
 from . import follow
@@ -691,7 +692,16 @@ def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
     """
     tag = prefix or TAG
     entry = item_catalog.find_craftable(item_name)
-    if entry is None or not entry.icon:
+    if entry is None:
+        return None, f"「{item_name}」未登记可打造图标模板，跳过背包检查"
+    if not entry.icon:
+        # 可打造兜底条目（_CRAFT_EXTRA_ENTRIES，如琼浆玉液）无图标；物品
+        # 目录若已由背包采集登记了同名图标条目（自动 item_bag_*），借用
+        # 其模板做背包预检（2026-12-23 录入琼浆玉液后生效）
+        alt = item_catalog.find_by_name(entry.name)
+        if alt is not None and alt.icon:
+            entry = alt
+    if not entry.icon:
         return None, f"「{item_name}」未登记可打造图标模板，跳过背包检查"
     entries = [e for e in item_catalog.find_all_by_name(entry.name)
                if e.icon] or [entry]
@@ -730,6 +740,89 @@ def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
     if found:
         return True, f"背包已有「{entry.name}」（{desc}）"
     return False, f"背包未找到「{entry.name}」（{desc}）"
+
+
+# ---- 天书残卷按卷号背包预检（2026-12-23）----
+_SHORT_TIANSHU_RE = re.compile(r"^天书残卷")
+
+
+def _tianshu_volume_from_lines(lines):
+    """提示框文本行 → 天书卷号（标题行优先，其次描述行「残卷X卷」）。
+
+    只认两种形态，避免把左侧任务追踪行（「找到天书残卷五、七…」）
+    误当提示框：
+    - 短标题行（≤10 字、以「天书残卷」开头）：「天书残卷五」/
+      「天书残卷 第七卷」；OCR 偶发丢卷号时只剩「天书残卷」→ 返回 None
+      落到描述行；
+    - 描述行：含「残卷」+「可以在」/「交给需要」且带「第X卷」。
+    """
+    for t in lines or ():
+        s = (t or "").strip()
+        if len(s) <= 10 and _SHORT_TIANSHU_RE.match(s):
+            v = task_info.volume_of(s)
+            if v is not None:
+                return v
+    for t in lines or ():
+        s = t or ""
+        if "残卷" in s and ("可以在" in s or "交给需要" in s):
+            v = task_info.volume_any(s)
+            if v is not None:
+                return v
+    return None
+
+
+def _volume_verify(win, pt, volumes, tag):
+    """悬停背包格 → 读提示框卷号 → 是否在任务可交卷号集合内。
+
+    天书残卷标题行 OCR 偶发丢卷号（只读出「天书残卷」），描述行
+    「残卷第一卷，可以在江湖历练任务中交给需要的NPC」仍带卷号
+    （2026-12-23 实机），按整框行取卷号（见 _tianshu_volume_from_lines）。
+    """
+    lines = give_flow.read_tooltip_lines(
+        win, pt, min_right=0, max_dy=BAG_TOOLTIP_MAX_DY)
+    give_flow.park_cursor(win)
+    vol = _tianshu_volume_from_lines(lines)
+    if vol is None:
+        log(f"{tag}背包「天书残卷」悬停未读到提示框卷号，按未拥有处理",
+            "INFO")
+        return False
+    matched = vol in volumes
+    log(f"{tag}背包「天书残卷」提示框卷号 {vol} "
+        f"{'符合' if matched else '不符合'}要求 {sorted(volumes)}", "INFO")
+    return matched
+
+
+def bag_has_volumes(win, volumes, prefix=TAG):
+    """背包是否已有任一要求卷号的天书残卷（灵力打造前置预检）。
+
+    天书各卷图标相同（通用模板定位），卷号由悬停提示框复核（见
+    _volume_verify）。返回 (found, info)：True=已有可交卷；False=扫描
+    全部储物格均无；None=无法判定（卷号空/开包失败）。打开背包后无论
+    结果都关闭，防面板残留挡住后续任务链接点击。
+    """
+    tag = prefix or TAG
+    vols = sorted({int(v) for v in (volumes or ()) if v})
+    if not vols:
+        return None, "天书残卷卷号为空，跳过背包预检"
+    icon = item_catalog.icon("tianshu")
+    ok, info = bag.open_bag(win)
+    if not ok:
+        return None, f"打开背包失败：{info}"
+    try:
+        def _accept(match):
+            pt = (int(getattr(match, "x", 0)),
+                  int(getattr(match, "y", 0)))
+            return _volume_verify(win, pt, set(vols), tag)
+        hit, desc = bag.find_item_with_slots(
+            win, icon, "天书残卷", accept=_accept)
+        found = hit is not None
+    finally:
+        closed, cinfo = bag.close_bag(win)
+        if not closed:
+            log(f"{tag}关闭背包失败：{cinfo}", "WARN")
+    if found:
+        return True, f"背包已有符合卷号 {vols} 的「天书残卷」（{desc}）"
+    return False, f"背包未找到符合卷号 {vols} 的天书残卷（{desc}）"
 
 
 # ---- 类别型属性给与的背包预检（用户 2026-11-30）----
@@ -1157,6 +1250,14 @@ def craft_item(win, item_name="", prefix=TAG):
         ok, info = _move_to_juling(win, pos)
         if not ok:
             return False, f"走到聚灵台失败：{info}"
+        # 找聚灵台模板前确保地图已关闭（2026-12-23 实机残留小地图盖住
+        # 聚灵台，模板匹配 0.95→0.90 甚至找不到）：右上区小地图模板命中
+        # 即确认在场，trusted 关闭（跳过结构校验，兜底庭院窗口布局差异/
+        # 渲染延迟）；小地图未开时清掉残留世界地图。
+        if game_map.is_mini_map_open(win):
+            game_map.close_maps(win, quiet=True, trusted_mini=True)
+        else:
+            game_map.close_world_map(win, quiet=True)
         ok, frame = _click_juling(win)
         if not ok:
             return False, frame

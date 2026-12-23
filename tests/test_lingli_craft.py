@@ -106,3 +106,22 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
     lc._restore_alt4(_Win(), "[测试] ")
     assert len(alt4) == 2
     assert lc._alt4_cleared is False
+
+    # ⑤ 天书残卷标题 OCR 丢卷号：按描述行「残卷第一卷」复核名称
+    lines = ["天书残卷", "使用灵力(阴阳解卦)凝结的天书",
+             "残卷第一卷，可以在江湖历练任务中交给需要的NPC"]
+    assert lc._lines_match_entry(lines, "天书残卷一")
+    assert not lc._lines_match_entry(lines, "天书残卷五")
+    # 灵力打造任务道具的道具悬停名「天书残卷三」与普通「天书残卷 第三卷」
+    assert lc._lines_match_entry(["天书残卷三"], "天书残卷三")
+    assert lc._lines_match_entry(["天书残卷 第三卷"], "天书残卷三")
+
+    # ⑥ 灵力值 1x 读不到 → 3x 放大重识别兜底并保留 OCR 原文
+    from PIL import Image
+    frame = Image.new("RGB", (1000, 800), "white")
+    monkeypatch.setattr(
+        lc, "_ocr_text",
+        lambda img, box, min_score=0.5:
+        "5,000" if box[0] == 0 else "灵力")
+    val, raw = lc._read_lingli(frame, (689, 616))
+    assert val == 5000 and raw == "5,000"

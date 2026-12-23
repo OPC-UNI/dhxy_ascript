@@ -874,6 +874,44 @@ def read_detail_lines(win):
     return items, "ok"
 
 
+def read_detail_lines_zoom(win, zoom=2.0):
+    """任务详情栏 2x 放大 OCR，返回同 read_detail_lines（小字数字复核用）。
+
+    2026-12-23 实机：300环「目前环数」小字 1x 区域 OCR 把 11/300 读成
+    1/300，进度长期停在 1/300。放大的快引擎读数用于与 1x 读数交叉复核
+    （只读一次详情栏，成本 ~0.2s；环数刷新 5 分钟才跑一次）。
+    """
+    img, bgr = _capture_bgr(win)
+    if img is None:
+        return None, "窗口截图失败"
+    panel = locate_panel(bgr)
+    if panel is None:
+        return None, "未定位到任务栏面板"
+    l, t, r, b = panel["detail_region"]
+    w, h = img.size
+    l, t = max(0, l), max(0, t)
+    r, b = min(w, r), min(h, b)
+    if r - l < 20 or b - t < 12:
+        return None, "任务详情区域无效"
+    z = zoom or 2.0
+    crop = img.crop((l, t, r, b))
+    big = crop.resize((int(round((r - l) * z)), int(round((b - t) * z))))
+    try:
+        zitems, _ = game_map.ocr_zoom(big)
+    except Exception:  # noqa: BLE001 —— 放大识别失败按不可用处理
+        return None, "放大识别失败"
+    out = []
+    for txt, rect, score in zitems or ():
+        out.append((txt,
+                    [l + int(round(rect[0] / z)),
+                     t + int(round(rect[1] / z)),
+                     l + int(round(rect[2] / z)),
+                     t + int(round(rect[3] / z))],
+                    score))
+    out.sort(key=lambda x: x[1][1])
+    return out, "ok"
+
+
 def objective_lines(items):
     """从任务详情 OCR 行中提取「任务目的」段落文本行。
 

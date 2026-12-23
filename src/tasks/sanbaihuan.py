@@ -98,7 +98,6 @@ from ..device.dialog_common import (_click_green_option_once,
                                     click_green_option_safe,
                                     DIALOG_FRAME_THRESHOLD,
                                     dialog_frame_score,
-                                    MoveWatch,
                                     PositionStillness,
                                     WalkGuard)
 from ..minigames import huafu as huafu_mini
@@ -289,7 +288,7 @@ def weekly_limit_reason(win, state):
 # （安抚灵兽环）也能读到；运行中分组行详情只有当前环目标（赤焰妖正在
 # 长安城中喷火），必须选中「历练征程」子行。任务栏打开期间自动寻路
 # 不会中断（实机面板开 3s 位置仍在变化），但行走期可能撞暗雷战斗，
-# 刷新前加站定门（见 RING_STILL_SECONDS）。
+# 刷新前加站定门（WalkGuard：像素差分 + 坐标 OCR 复核，见 _RING_WALK）。
 RING_CHILD_KEYWORD = "历练征程"
 TOTAL_RINGS = 300
 _RING_PROGRESS_RE = re.compile(r"目前环数\s*[：:]\s*(\d+)\s*/\s*(\d+)")
@@ -298,14 +297,18 @@ RING_DETAIL_POLL = 0.4
 # 运行中刷新环数间隔（秒）：任务栏开关一次约 3~6s，仅用于进度展示，
 # 5 分钟一次足够；开始/领取后必定校准，环数最多滞后一个周期。
 RING_REFRESH_INTERVAL = 300.0
-# 刷新前要求人物真正站定（位置文字区像素比对 + 寻路信号，零 OCR）：
+# 刷新前要求人物真正站定：
 # 行走中开任务栏会让刷新与暗雷战斗撞车——实机 19:07 面板读到一半进
 # 战斗，close 的 X 模板失配/Alt+Q 被战斗锁，任务栏残留在战斗画面中央
 # （2026-11-28）。寻路中一律不刷新（不再有「超过两个刷新周期允许行走
 # 期刷新」的兜底——那是同一次事故的路径），刷新延到真正停下的间隙；
 # 刚点过追踪链接的 STORY_MOVE_TRACK_GRACE 秒内按移动处理（位置文字
 # 刷新滞后，起步瞬间像素看似静止）。
-RING_STILL_SECONDS = 1.5
+# 站定判定用 WalkGuard 而非纯像素 PositionStillness/MoveWatch：位置
+# 标签条半透明，背后世界动画会让像素差分持续超阈值（2026-12-23 实机
+# 长安/洛阳等图 2.5h 只触发 2 次环数刷新，看板一直 1/300）；WalkGuard
+# 像素判移动时用地图坐标 OCR 两次一致复核站定。环数刷新 5 分钟
+# 最多一次，坐标复核成本可忽略。
 # 刷新链路等待轮次的战斗放弃信号（2026-11-28 用户要求）：读到一半进
 # 战斗时立刻停——战斗刚起 UI 未锁，X/Alt+Q 关闭成功率最高；读到面板
 # 消失才关就只剩战斗中的失败回退。
@@ -319,8 +322,7 @@ _RING_STATE = {"no": None, "total": TOTAL_RINGS, "read_at": 0.0,
                # 成就统计基线：已计入轮次的环数（见 _ring_stats_note）
                # role：基线持久化归属的角色（run_300huan 启动时写入）
                "stat_ring": None, "role": None}
-_RING_STILL = PositionStillness()
-_RING_WALK = MoveWatch()  # 寻路信号：追踪点击宽限期 + 像素移动/站定/退避
+_RING_WALK = WalkGuard()  # 站定判定：像素差分 + 坐标 OCR 复核（动画背景免疫）
 
 
 def parse_ring_progress(detail_text):
@@ -384,6 +386,15 @@ def _read_ring_from_child(win, prefix=TAG, abort_check=None):
                 continue
             ring = parse_ring_progress(_panel_detail_text(items))
             if ring is not None:
+                # 小字数字 1x OCR 偶发掉位（2026-12-23 实机 11/300 读成
+                # 1/300，看板一直 1/300）：2x 放大复核一次，两份读数取
+                # 较大环数（掉位只会偏小；放大读数不可用则沿用 1x）
+                zitems, _zinfo = task_panel.read_detail_lines_zoom(win)
+                zring = (parse_ring_progress(_panel_detail_text(zitems))
+                         if zitems else None)
+                if zring is not None and zring[1] == ring[1] \
+                        and zring[0] > ring[0]:
+                    ring = zring
                 return ring, "已读到目前环数"
             last = "任务详情无「目前环数」"
             time.sleep(RING_DETAIL_POLL)
@@ -556,8 +567,18 @@ def probe_chain_state(win, prefix=TAG):
 
 
 def _publish_ring(win, ring, total=None, chains_done=None):
-    """更新当前环数：内存 + 持久化（看板进度）+ 悬浮层进度行。"""
+    """更新当前环数：内存 + 持久化（看板进度）+ 悬浮层进度行。
+
+    返回是否采纳该读数。环数回退（新读数 < 当前显示环数）按 OCR 掉位
+    抖动忽略，不覆盖展示与进度（2026-12-23 实机 1x 小字把 11/300 读成
+    1/300）；新链重开由 run_loop 领取后清空 no 显式放行。
+    """
     if ring is not None:
+        cur = _RING_STATE.get("no")
+        if cur is not None and int(ring) < int(cur):
+            log(f"{TAG}环数读数回退（{cur} → {ring}，疑似 OCR 掉位），忽略",
+                "WARN")
+            return False
         _RING_STATE["no"] = int(ring)
     if total:
         _RING_STATE["total"] = int(total)
@@ -567,6 +588,7 @@ def _publish_ring(win, ring, total=None, chains_done=None):
         _RING_STATE["read_at"] = time.time()
         app_utils.ring_progress_set(win, MODE_NAME, no, tot,
                                     chains_done=chains_done)
+    return True
 
 
 # ---- 成就统计：300环轮次按环数计（用户 2026-12-04） ----
@@ -658,8 +680,10 @@ def _ring_stats_note(ring):
 
 
 def _ring_stats_reset():
-    """新链领取（环数从 1/300 重开）：成就基线随新链重建。"""
+    """新链领取（环数从 1/300 重开）：成就基线随新链重建，清空当前环数
+    （允许新链读数 1/300 小于上一条链的末环数，不被回退守卫拦下）。"""
     _RING_STATE["stat_ring"] = None
+    _RING_STATE["no"] = None
     _ring_stats_clear(_RING_STATE.get("role"))
 
 
@@ -689,9 +713,9 @@ def _ring_refresh_tick(win, items, img):
     """运行中限频从任务栏刷新当前环数（用户 2026-11-28 指定路径）。
 
     只在安全帧执行：非战斗、无标准对话框、无居中对话框文本（300环 NPC
-    对话常无标准边框，靠 OCR 行判断）、人物真正站定（位置文字区静止
-    + 寻路信号，防暗雷战斗撞车）；小游戏/给与面板已在 _wait_handler
-    前序分支处理，不会走到这里。
+    对话常无标准边框，靠 OCR 行判断）、人物真正站定（WalkGuard 像素差分
+    + 坐标 OCR 复核，防暗雷战斗撞车且免疫背景动画误判）；小游戏/给与
+    面板已在 _wait_handler 前序分支处理，不会走到这里。
     返回 True = 本帧执行了刷新（follow 跳过本帧识别）。
     """
     if not _RING_STATE.get("active"):
@@ -711,25 +735,24 @@ def _ring_refresh_tick(win, items, img):
         return False  # 居中对话框/面板文本在场：本帧不抢任务栏
     # 站定门（2026-11-28 实机事故：行走中开任务栏，读到一半进暗雷战斗，
     # close 的 X 模板失配/Alt+Q 被战斗锁，任务栏残留在战斗画面中央）：
-    # 1) 位置文字区连续静止 ≥RING_STILL_SECONDS；
-    # 2) 寻路信号确认站定——刚点过追踪链接的 STORY_MOVE_TRACK_GRACE 秒内
-    #    按移动处理（位置文字刷新滞后，起步瞬间像素看起来静止）。
-    # 旧「超过两个周期允许行走期刷新」的兜底已移除（同一事故路径）：
+    # WalkGuard 判定站定（像素静止，或像素被背景动画干扰时坐标 OCR 两次
+    # 一致复核）；刚点过追踪链接的 STORY_MOVE_TRACK_GRACE 秒内按移动处理。
     # 寻路中一律不刷新，兜底延到真正停下的间隙。
-    if _RING_STILL.seconds(img) < RING_STILL_SECONDS:
-        return False
-    if _RING_WALK.walking(win, img=img) is not False:
+    # quick_verify=True：环数刷新 5 分钟才触发一次，首帧即坐标复核（两次
+    # 读数一致 ≥1.2s 即站定），不必再等 3s 移动计时——300环 站定无对话
+    # 间隙很短，等满会被对话帧挤掉。
+    if _RING_WALK.walking(win, img=img, quick_verify=True) is not False:
         return False
     _RING_STATE["read_at"] = now  # 无论成败都等下一个周期
     ring, info = read_chain_progress(win, prefix=TAG)
     if ring:
-        _publish_ring(win, ring[0], ring[1])
-        _ring_stats_note(ring[0])  # 成就：环数前进计入轮次（效率 = 环/h）
-        log(f"{TAG}环数刷新：{ring[0]}/{ring[1]}", "SYS")
+        # 读数回退（疑似 OCR 掉位）已在 _publish_ring 记 WARN 并忽略
+        if _publish_ring(win, ring[0], ring[1]) is not False:
+            _ring_stats_note(ring[0])  # 成就：环数前进计入轮次（效率 = 环/h）
+            log(f"{TAG}环数刷新：{ring[0]}/{ring[1]}", "SYS")
     else:
         log(f"{TAG}环数刷新失败：{info}", "WARN")
-    # 面板开关后重建站定/寻路基线（close 点击也会造成位置区外的画面变化）
-    _RING_STILL.reset()
+    # 面板开关后重建站定基线（close 点击也会造成位置区外的画面变化）
     _RING_WALK.reset()
     return True
 
@@ -1397,7 +1420,6 @@ def run_loop(win, cycle_interval=3.0):
                        pause_used=None, pause_limit=WEEKLY_PAUSE_LIMIT,
                        pause_week=None, stat_ring=None,
                        role=_role_of(win))
-    _RING_STILL.reset()
     _RING_WALK.reset()
     # 开始先读任务栏：无任务=0；暂停/运行读「目前环数」（用户 2026-11-28）
     init_state, ring, total, info = probe_chain(win)
@@ -2112,11 +2134,17 @@ def _lingli_bag_precheck(win, item, text, entry):
     """灵力打造前置背包预检（有则跳过打造）：返回 (found, info)。
 
     能用登记图标/类别规则复查的走 courtyard_craft 既有检索（只识别
-    不打造）；未登记模板（金丹/灵心要诀/11级装备/天书卷号）返回
-    (None, 说明) 按需要打造继续（不白耗灵力靠后续打造面板核对）。
+    不打造）；未登记模板（金丹/灵心要诀/11级装备）返回 (None, 说明)
+    按需要打造继续。天书残卷按通用图标模板扫背包 + 提示框卷号复核
+    （含描述行「残卷第X卷」，2026-12-23）：背包已有任一可交卷号就
+    跳过打造（此前恒跳过预检→每次都给已有的天书去老君丹房白跑/
+    白耗灵力，且灵力打造失败后给与面板无物可交卡死）。
     """
-    if "天书残卷" in (item or ""):
-        return None, "天书残卷按卷号选物，跳过背包预检"
+    if "天书残卷" in (item or "") or "天书残卷" in (text or ""):
+        vols = parse_required_volumes(text) or parse_required_volumes(item)
+        if vols:
+            return courtyard_craft.bag_has_volumes(win, vols, prefix=TAG)
+        return None, "天书残卷卷号未解析，跳过背包预检"
     if "超级变身卡" in (item or ""):
         return courtyard_craft.bag_has_alias(win, "超级变身卡", prefix=TAG)
     if "不可培养配饰" in (item or "") or "佩饰盒子" in (item or ""):
@@ -3426,11 +3454,14 @@ def _volume_matcher(volumes):
 
     名称行读到碎片（「天」「卷一」）时同样按提示框整行文本找卷号
     （2026-12-09 实机：双选一面板标题被拆框，名称行碎片卷号解析不出）。
+    用 volume_any 兼容描述行「残卷 第X卷」（无「天书」前缀；标题行
+    OCR 偶发丢卷号，2026-12-23 实机）。
     """
     def accept(name, _level, lines=None):
-        if volume_of(name) in volumes:
+        if task_info.volume_any(name) in volumes:
             return True
-        return any(volume_of(t) in volumes for t in (lines or ()) if t)
+        return any(task_info.volume_any(t) in volumes
+                   for t in (lines or ()) if t)
     return accept
 
 
@@ -3617,9 +3648,11 @@ def _choice_craft_key(offers, target):
     return None, "", ""
 
 
-def _choice_craft_fallback(win, offers, target):
-    """双选一面板无可交物品 → 关面板 → 打造（庭院优先，灵力兜底）。
+def _choice_craft_fallback(win, offers, target, close_fn=None):
+    """给与面板无可交物品 → 关面板 → 打造（庭院优先，灵力兜底）。
 
+    默认关双选一面板（close_choice_panel）；旧给与面板传 close_give_panel
+    （2026-12-23 实机：旧面板路径无打造兜底，缺物时卡在给与面板空转）。
     不可打造的候选不触发（返回 False）。返回是否发起了打造流程。
     庭院打造失败且物品在周易灵力清单内时改走老君丹房灵力打造。
     """
@@ -3643,7 +3676,8 @@ def _choice_craft_fallback(win, offers, target):
     st["last_try"] = now
     log(f"{TAG}给与面板没有可交物品，先关面板再去{label}「{craft_name}」",
         "SYS")
-    if not give_flow.close_choice_panel(win, prefix=TAG):
+    close_panel = close_fn or give_flow.close_choice_panel
+    if not close_panel(win, prefix=TAG):
         st["fails"] += 1
         log(f"{TAG}关闭给与面板失败，暂不去{label}", "WARN")
         return True
@@ -3672,6 +3706,26 @@ def _choice_craft_fallback(win, offers, target):
     level = "ERROR" if st["fails"] >= CHOICE_GIVE_ALERT else "WARN"
     log(f"{TAG}{done_label}失败（连续 {st['fails']} 次）：{info}", level)
     return True
+
+
+def _old_give_craft_fallback(win, text, target):
+    """旧给与面板（储物格列 + 给与按钮）无可交物品 → 关面板再去打造。
+
+    与双选一面板同规则（用户 2026-11-28「没有物品提交 就去庭院打造」；
+    2026-12-19「庭院优先，灵力兜底」）：候选从追踪文案解析（天书按卷
+    展开），文案缺雅誉括号用物品名 + 卷号兜底。不可打造返回 False
+    （保持原重试）。
+    """
+    offers = list(task_info.parse_give_offers(text) or ())
+    if not offers:
+        phrase = parse_required_item(text)
+        if not phrase:
+            return False
+        vols = tuple(sorted(parse_required_volumes(text)
+                            or parse_required_volumes(phrase)))
+        offers = [task_info.GiveOffer(name=phrase, volumes=vols)]
+    return _choice_craft_fallback(win, offers, target,
+                                  close_fn=give_flow.close_give_panel)
 
 
 def _choice_give_tick(win, items, img_np):
@@ -3894,7 +3948,9 @@ def _extra_dialog_handler(win, items, img_np):
     # 按「雅誉优先」设置排序逐件尝试（高雅誉优先：千年魂石 40 → 天书 3；
     # 低雅誉优先反过来），失败再试下一件；未登记物品用全格悬停兜底。
     attempts, tianshu_vols = _give_plan(text, phrase, entry)
+    missing = False
     for kind, name, ent in attempts:
+        status = None
         if kind == "registered" and ent.key == "tianshu":
             required = (tianshu_vols or parse_required_volumes(phrase)
                         or parse_required_volumes(text))
@@ -3903,19 +3959,29 @@ def _extra_dialog_handler(win, items, img_np):
                     f"（{phrase!r}），跳过", "WARN")
                 continue
             accept = lambda n, req=required: volume_of(n) in req
+            # 标题行 OCR 偶发丢卷号（「天书残卷 第一卷」只剩「天书残卷」，
+            # 2026-12-23 实机空转 7min）：描述行「残卷第X卷」整框复核
+            accept_lines = lambda lines, req=required: any(
+                task_info.volume_any(t) in req
+                for t in (lines or ()) if t)
             detail = f"天书卷号 {sorted(required)}"
-            ok, info = give_flow.pick_and_give(
-                win, ent.icon, accept=accept, keyword=ent.name, prefix=TAG)
+            status, info = give_flow.pick_and_give_status(
+                win, ent.icon, accept=accept, keyword=ent.name, prefix=TAG,
+                accept_lines=accept_lines)
+            ok = status == "given"
         elif kind == "registered":
             accept = lambda n, kw=name: kw in (n or "")
             detail = f"目录物品「{name}」（{ent.icon}）"
-            ok, info = give_flow.pick_and_give(
+            status, info = give_flow.pick_and_give_status(
                 win, ent.icon, accept=accept, keyword=name, prefix=TAG)
+            ok = status == "given"
         elif kind == "unknown":
             accept = lambda n, kw=name: kw in (n or "") or (n or "") in kw
             detail = f"未登记物品「{name}」（全格悬停兜底）"
             ok, info = give_flow.pick_and_give_any(
                 win, accept=accept, keyword=name, prefix=TAG)
+            if not ok and "全格悬停未找到匹配物品" in (info or ""):
+                missing = True
         else:  # alias：任务文案类名别名（「超级变身卡」），按提示框正则
             pattern = item_catalog.alias_hover_pattern(name)
             accept = lambda n, p=pattern: p.search(n or "") is not None
@@ -3928,10 +3994,17 @@ def _extra_dialog_handler(win, items, img_np):
             ok, info = give_flow.pick_and_give_any(
                 win, accept=accept, keyword=pattern, prefix=TAG,
                 catalog_possible=possible)
+        if status == "absent" or (status == "transient" and (info or "")
+                                  .startswith("候选物品均不匹配")):
+            missing = True
         _give_panel_log(norm_text(target) or "give", ok,
                         f"给与面板：{detail} → {info}")
         if ok:
             return True
+    if missing:
+        # 旧给与面板无可交物品 → 关面板去打造（庭院优先，灵力兜底），
+        # 与双选一面板同规则（用户 2026-11-28 / 2026-12-19）
+        _old_give_craft_fallback(win, text, target)
     return True
 
 

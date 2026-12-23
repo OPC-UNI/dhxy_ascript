@@ -504,6 +504,7 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
                         lambda *a, **k: (False, "无"))
     monkeypatch.setattr(sb.courtyard_craft, "craft_item",
                         lambda *a, **k: (False, "灵气不足"))
+    _real_lingli_precheck = sb._lingli_bag_precheck
     monkeypatch.setattr(sb, "_lingli_bag_precheck",
                         lambda *a, **k: (False, "无"))
     calls = []
@@ -590,3 +591,84 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     assert sb._choice_craft_key(offers, "殷丞相") == (None, "", "")
     _k, name, route = sb._choice_craft_key(offers2, "殷丞相")
     assert route == "courtyard" and name == "灵宝天威印"
+
+    # ⑦ 天书残卷背包预检按卷号走 bag_has_volumes；旧给与面板无可交物品
+    #    → 关面板去打造（庭院优先，灵力兜底），不再空转
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_give_honor_high_first",
+                        lambda: True)
+    vols_calls = []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_volumes",
+        lambda win, vols, prefix="":
+        vols_calls.append(sorted(vols)) or (True, "已有"))
+    found, _binfo = _real_lingli_precheck(
+        None, "天书残卷五、七、八或九",
+        "急人所急[江湖历练任务]快去找到一个天书残卷五、七、八或九"
+        "(3点雅誉)，并将其交给彩翼仙子", None)
+    assert found is True and vols_calls == [[5, 7, 8, 9]]
+
+    closed = []
+    monkeypatch.setattr(sb.give_flow, "close_give_panel",
+                        lambda win, prefix="": closed.append(1) or True)
+    calls.clear()
+    sb._CHOICE_CRAFT_STATE.update(key=None, done=False, fails=0, last_try=0.0)
+    ret = sb._old_give_craft_fallback(
+        None,
+        "急人所急[江湖历练任务]快去找到一个天书残卷五、七、八或九"
+        "(3点雅誉)，并将其交给彩翼仙子", "彩翼仙子")
+    assert ret is True and closed == [1]
+    assert calls == ["天书残卷五"]
+
+    # ⑧ 环数刷新：站定门用 WalkGuard；读数回退按 OCR 掉位忽略；
+    #    1x 小字 1/300 由 2x 放大复核纠正为 11/300
+    monkeypatch.setattr(sb.app_utils, "ring_progress_set",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(sb.debug_overlay, "set_progress",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(sb, "_ring_stats_note", lambda *a, **k: None)
+    sb._RING_STATE.update(no=12, total=300, active=True, read_at=0.0)
+    assert sb._publish_ring(None, 1, 300) is False
+    assert sb._RING_STATE["no"] == 12
+    assert sb._publish_ring(None, 13, 300) is True
+    assert sb._RING_STATE["no"] == 13
+    sb._RING_STATE["read_at"] = 0.0  # 上次刷新间隔已到
+
+    reads = []
+    monkeypatch.setattr(sb, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(sb.battle_lib, "watch_in_battle", lambda: False)
+    monkeypatch.setattr(sb, "dialog_frame_score", lambda img: 0.0)
+    monkeypatch.setattr(sb, "read_chain_progress",
+                        lambda win, prefix="":
+                        reads.append(1) or ((20, 300), "ok"))
+    monkeypatch.setattr(sb._RING_WALK, "walking",
+                        lambda win=None, img=None, quick_verify=False: True)
+    assert sb._ring_refresh_tick(None, [], None) is False and reads == []
+    monkeypatch.setattr(sb._RING_WALK, "walking",
+                        lambda win=None, img=None, quick_verify=False: False)
+    assert sb._ring_refresh_tick(None, [], None) is True
+    assert reads == [1] and sb._RING_STATE["no"] == 20
+
+    monkeypatch.setattr(sb.task_panel, "ensure_group_expanded",
+                        lambda *a, **k: (True, "ok", None))
+    row = _fake_row("历练征程", (450, 540, 520, 560), 550)
+    monkeypatch.setattr(sb.task_panel, "read_list_rows",
+                        lambda w: ([row], "ok"))
+    monkeypatch.setattr(sb.task_panel, "find_group_row",
+                        lambda rows, kw: rows[0])
+    monkeypatch.setattr(sb.task_panel, "first_child_row",
+                        lambda rows, g, kw=None: rows[0])
+    monkeypatch.setattr(sb.task_panel, "select_row",
+                        lambda *a, **k: (True, "ok"))
+    monkeypatch.setattr(
+        sb.task_panel, "read_detail_lines",
+        lambda w: ([("目前环数：1/300", (500, 300, 700, 320), 0.99)], "ok"))
+    monkeypatch.setattr(
+        sb.task_panel, "read_detail_lines_zoom",
+        lambda w, zoom=2.0:
+        ([("目前环数：11/300", (500, 300, 700, 320), 0.99)], "ok"))
+    ring, _info = sb._read_ring_from_child(object())
+    assert ring == (11, 300)

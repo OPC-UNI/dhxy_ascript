@@ -672,8 +672,10 @@ def save_wubei_auto_create_team(on):
 
 
 # ---- 仅战斗自动归队（UI 开关，角色设置持久化，默认开启；仅战斗
-#      模式不判定身份——死亡落轮回司自动点「归队」，队长身份由
-#      maybe_rejoin 自动跳过。实现见 main._battle_only_loop） ----
+#      模式不判定身份——非战斗轮询条状区「归队」按钮模板，命中直接
+#      点击归队（2026-12-23 条带识别，不依赖轮回司位置；队长视角
+#      条状区显示暂离标记而不是归队按钮，不会触发）。实现见
+#      main._battle_only_loop / team.maybe_rejoin） ----
 _BATTLE_ONLY_AUTO_REJOIN_KEY = "battle_only_auto_rejoin"
 
 
@@ -706,8 +708,8 @@ def save_battle_only_hezi(on):
 
 
 # ---- 五倍自动归队（UI 开关，角色设置持久化；默认开启。仅非队长
-#      生效：战斗死亡落轮回司后自动打开队伍面板点「归队」传送回队长，
-#      实现见 team.maybe_rejoin（归队按钮模板待用户提供）） ----
+#      生效：非战斗轮询条状区「归队」按钮模板，命中直接点击归队
+#      （2026-12-23 条带识别），实现见 team.maybe_rejoin） ----
 _WUBEI_AUTO_REJOIN_KEY = "wubei_auto_rejoin"
 
 
@@ -930,8 +932,8 @@ def save_xiuluo_auto_create_team(on):
 
 
 # ---- 修罗自动归队（UI 开关，角色设置持久化；默认开启。仅非队长
-#      生效：战斗死亡落轮回司后自动打开队伍面板点「归队」传送回队长，
-#      实现见 team.maybe_rejoin；与五倍同款） ----
+#      生效：非战斗轮询条状区「归队」按钮模板，命中直接点击归队
+#      （2026-12-23 条带识别），实现见 team.maybe_rejoin；与五倍同款） ----
 _XIULUO_AUTO_REJOIN_KEY = "xiuluo_auto_rejoin"
 
 

@@ -248,6 +248,10 @@ def test_fight_dialog_and_battle_failure_signals(monkeypatch):
                         real_wait_away_cleared)
     ok, _winfo = lilian._wait_strip_away_cleared(_ImgWin(), 0, timeout=5.0)
     assert ok is True
+    # 模块常量开关关闭：阿三历练队长侧条状区归队跳过
+    monkeypatch.setattr(lilian.team, "STRIP_REJOIN_ENABLED", False)
+    detected_s, info_s = lilian._handle_strip_away(_ImgWin())
+    assert detected_s is False and "开关" in info_s
 
 
 def test_claim_map_navigation_and_wuyi_use_donghai_spots(monkeypatch):

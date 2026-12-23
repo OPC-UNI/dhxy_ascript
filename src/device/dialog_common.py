@@ -784,6 +784,28 @@ class WalkGuard:
             self._moving_since = None
             self._verify_pos = None
             return False
+        if self._standing_pos is not None:
+            # 已确认站定坐标（两次坐标读数一致）：位置标签条背景动画让
+            # 像素差分持续判「移动」时保持站定，按 STORY_FAST_WALK_READ_INTERVAL
+            # 单次坐标读数复核——坐标变化/读不到才作废站定基准回到移动
+            # 判定。旧实现确认站定后 reset 像素基线，下一拍像素差分又判
+            # 移动 → 每 ~4.2s 才站定一拍，把盲帧宽限计时反复清零，无选项
+            # 对话在动画背景地图永远推不动（2026-12-23 双窗口实机卡死）。
+            now = time.time()
+            if now - self._verify_at < STORY_FAST_WALK_READ_INTERVAL:
+                return False
+            self._verify_at = now
+            pos = game_map.read_map_position(win, img=img)
+            if pos is not None and pos == self._standing_pos:
+                self._move.reset()
+                self._moving_since = None
+                self._verify_pos = None
+                return False
+            self._standing_pos = None
+            if pos is not None:
+                self._verify_pos = pos
+            self._moving_since = now
+            return True
         return self._verify_position(win, img, quick_verify)
 
     def _verify_position(self, win, img, quick_verify):
@@ -1220,18 +1242,21 @@ def _dialog_text_click_target(region_items):
     文字行**——对话推进/关闭，自动寻路继续（对话框消费了这次点击）；
     同一时刻点**选项对话框的正文**（未被消费）会穿透到世界、寻路停止。
     固定屏幕中间可能落在文字行间或对话框外，2026-11-11 的取消寻路
-    教训即此类穿透点击。最宽行（正文）中心保证点在渲染文字上；只读到
-    单行碎片（无法确认正文位置）时返回 None，不冒险点屏。
+    教训即此类穿透点击。最宽行（正文）中心保证点在渲染文字上。
 
     2026-12-05 收紧（双窗口行走中误点实机）：候选行中心必须落在
     对话框面板文字区（DIALOG_BOX_REGION）——对话区 OCR 会把面板上方
     的世界浮字（玩家/NPC 名字、「获得 xx 经验」飘字）一并读进来，旧
     实现按「最宽行」可能选中框外浮字点击，落点穿透世界、取消自动
-    寻路；瞬时飘字再按内容排除。框内行不足 2 行（无法确认正文）时
-    不点屏。
+    寻路；瞬时飘字再按内容排除。
+    框内至少 1 行即可点：真实剧情对话存在单行正文（2026-12-23 实机
+    「我那锦鲤呢？」「这么大的戈壁，你居然还能找到我？」），旧版框内
+    <2 行拒点把这类合法单行剧情对话当成碎片→退回行走/盲帧分支，
+    在背景动画地图被寻路误判卡死。说话人名（面板上方）/世界浮字仍被
+    DIALOG_BOX_REGION 挡在框外，瞬时飘字仍被内容过滤排除。
     """
     box_items = _dialog_box_items(region_items)
-    if len(box_items) < 2:
+    if not box_items:
         return None, ""
     cands = [it for it in box_items
              if not _is_transient_float_line(it[0])]

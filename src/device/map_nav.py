@@ -4789,9 +4789,14 @@ def navigate_within_map(win, map_name, x, y, log_fn=None):
     # 寻路信号：同 navigate_to_map_coordinate（空闲摄妖香兜底时钟）
     app_utils.mark_track_walk()
     _CANCEL.clear()
+    # 本函数的场景小地图确认标志：open_mini_map 成功即确有地图在场；
+    # 关图点/收尾 cleanup 传 trusted_mini=True 跳过结构校验（有独立
+    # 在场证据；同时兜底布局差异/渲染延迟导致的筛选行识别失败，2026-12-23
+    # 庭院小地图筛选行 y≈601 曾被旧搜索带漏掉 → close_maps 静默不关）。
+    mini_confirmed = False
 
     def _cleanup():
-        game_map.close_maps(win, quiet=True)
+        game_map.close_maps(win, quiet=True, trusted_mini=mini_confirmed)
         _close_xunlu_panel_if_open(win)
 
     try:
@@ -4809,6 +4814,7 @@ def navigate_within_map(win, map_name, x, y, log_fn=None):
         if not ok:
             _cleanup()
             return False, info
+        mini_confirmed = True
         img = win.capture(force_activate=False)
         bar = locate_search_bar(win, img=img)
         if bar is None:
@@ -4864,7 +4870,7 @@ def navigate_within_map(win, map_name, x, y, log_fn=None):
             human_click(win, min(point[0] + CLICK_OFFSET_RETRY, 1377),
                         point[1])
             _wait_movement(win, before)
-        game_map.close_maps(win, quiet=True)
+        game_map.close_maps(win, quiet=True, trusted_mini=mini_confirmed)
         ok, info = _wait_arrival(win, map_name, None, x, y, emit,
                                  allow_restart=False)
         _cleanup()

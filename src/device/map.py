@@ -1333,7 +1333,7 @@ def close_world_map(win, quiet=False, guard_map=None):
                              toggle_key="2", guard_map=guard_map)
 
 
-def close_mini_map(win, quiet=False, guard_map=None):
+def close_mini_map(win, quiet=False, guard_map=None, trusted=False):
     """关闭小地图（若打开）：高性能 Alt+1 切换，非高性能模板位置左键，无画布兜底
     （右键会点到游戏世界取消寻路）。匹配限定右上区（MINI_MAP_REGION）——小地图
     面板可拖动但限于右上，锄遗聚宝小游戏等面板的相似图标误匹配在
@@ -1347,6 +1347,11 @@ def close_mini_map(win, quiet=False, guard_map=None):
     世界画面可误检，高性能下 Alt+1 是切换键，误检时按下去反而把真小
     地图打开（2026-12-21 锄遗聚宝实机：误检连按 15 次、留下小地图卡死
     任务消失确认 70s）。结构校验不过按误检处理，不切换/不点击。
+    trusted：调用方已有独立证据确认小地图在场（如刚开图/刚用图导航），
+    跳过底部筛选行结构校验——作为布局差异/渲染延迟导致筛选行识别
+    失败时的兜底（2026-12-23 庭院小地图筛选行 y≈601 曾因搜索带过低
+    被漏检，close_maps 静默不关、残留遮挡聚灵台模板）。仅在调用方确知
+    小地图在场时传 True，禁止在无独立证据的轮询/兜底路径默认放行。
     guard_map：非高性能点击路径的同帧位置守卫（见 close_map_if_open）。
     """
     return close_map_if_open(win, MINI_MAP_OPEN_ICON, "小地图",
@@ -1354,17 +1359,20 @@ def close_mini_map(win, quiet=False, guard_map=None):
                              match_region=MINI_MAP_REGION,
                              confirm_wait=1.0, quiet=quiet,
                              toggle_key="1", guard_map=guard_map,
-                             verify_open=minimap_open_verified)
+                             verify_open=None if trusted
+                             else minimap_open_verified)
 
 
-def close_maps(win, quiet=False):
+def close_maps(win, quiet=False, trusted_mini=False):
     """关闭打开的地图（小地图在上层，先关）。小地图与世界地图关闭均带
     1s 确认等待（见 close_mini_map / close_world_map），复检仍打开才动作
     （高性能走 Alt+1/Alt+2 切换，非高性能点击模板位置）。
 
+    trusted_mini：调用方已确证小地图在场时传 True，跳过小地图底部筛选行
+    结构校验（庭院场景地图窗口无筛选行，见 close_mini_map）。
     返回是否有地图处于打开/关闭动画中（调用方据此决定是否等关闭动画；
     两个地图本来就没开时返回 False）。"""
-    mini, _ = close_mini_map(win, quiet=quiet)
+    mini, _ = close_mini_map(win, quiet=quiet, trusted=trusted_mini)
     world, _ = close_world_map(win, quiet=quiet)
     return bool(mini or world)
 
@@ -1391,12 +1399,15 @@ MINI_MAP_FILTER_WAIT = 0.4          # 点击「任务」筛选后等待渲染（
 MINI_MAP_TASK_ON_ICON = "map_task_filter_on.png"
 MINI_MAP_TASK_OFF_ICON = "map_task_filter_off.png"
 MINI_MAP_TASK_ICON_THRESHOLD = 0.85
-# 筛选行搜索带（**绝对坐标**，2026-11-16 用户规则：小地图窗口位置固定，
-# 即使被拖走下次打开也会恢复默认位置；关闭按钮所在搜索栏宽度随状态变化，
-# 锚点不是稳定的内容参照——实机 19:04 锚点从 (1030,217) 漂到 (1011,229)，
-# 相对带把勾选框上缘裁掉致状态恒为未知）。带宽为勾选框行（实测 y643-667）
-# 上下各留余量：上缘距模板顶 13px、下缘 33px。
-MINI_MAP_TASK_BAND = (120, 630, 1120, 700)
+# 筛选行搜索带（**绝对坐标**，2026-11-16 用户规则：小地图窗口打开后恢复
+# 默认位置；关闭按钮所在搜索栏宽度随状态变化，锚点不是稳定的内容参照）。
+# 常规小地图窗口筛选行在 y≈657~667（勾选框 x 295~567）；2026-12-23
+# 高级庭院实机：庭院场景地图窗口较矮，筛选行中心 y≈601（x 483~755，
+# 五个未勾选模板 0.88~0.93 命中）——旧带下限 y=630 把整行漏掉，导致
+# minimap_open_verified 对庭院小地图恒判「疑似误检」、close_maps 静默
+# 不关图，残留小地图遮挡聚灵台模板。纵向放宽到 560~720 覆盖两档布局
+# （仍需 5 个 ≥0.85 模板命中且 x 合并为 5 个才判在场，误检风险不变）。
+MINI_MAP_TASK_BAND = (120, 560, 1120, 720)
 
 
 def minimap_task_filter_checked(img, cx, cy):

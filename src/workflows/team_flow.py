@@ -201,15 +201,15 @@ class TeamFlow:
         """非队长：核心流程不执行，保持任务运行（战斗线程自动操作）。
 
         置位 battle.wuyi_fast_idle：队伍共享的巫医对话框由队长触发，
-        本进程不设 wuyi_expected_at，空闲节奏提升到 2s。自动归队：死亡
-        落轮回司后按 REJOIN_POLL_INTERVAL 轮询、REJOIN_RETRY_INTERVAL
-        放慢重试。
+        本进程不设 wuyi_expected_at，空闲节奏提升到 2s。自动归队（条带
+        识别）：按 REJOIN_POLL_INTERVAL 轮询非战斗画面条状区「归队」
+        按钮模板，命中直接点击归队；REJOIN_RETRY_INTERVAL 放慢重试。
         """
         log(f"{self.prefix} {info}，跳过核心流程，仅保持战斗线程运行", "SYS")
         battle.wuyi_fast_idle = True
         auto_rejoin = self._auto_rejoin()
         log(f"{self.prefix} 自动归队: "
-            f"{'开（死亡落轮回司自动点归队回队长）' if auto_rejoin else '关'}",
+            f"{'开（条状区出现归队按钮自动点击归队）' if auto_rejoin else '关'}",
             "SYS")
         next_rejoin_at = 0.0
         while True:

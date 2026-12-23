@@ -902,6 +902,8 @@ def _handle_strip_away(win, img=None, stage=""):
     global _strip_away_non_group_noted
     tag = f"[阿三历练][{stage}]" if stage else "[阿三历练]"
     try:
+        if not team.STRIP_REJOIN_ENABLED:
+            return False, "条状区归队开关关闭"
         if tab_group.pass_active:
             return False, "组号 pass 进行中，跳过暂离检查"
         if img is None:

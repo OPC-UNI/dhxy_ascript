@@ -144,6 +144,19 @@ def test_close_mini_map_high_perf_toggles_hotkey(monkeypatch):
         _FrameWin(Image.fromarray(cv2.cvtColor(world, cv2.COLOR_BGR2RGB))))
     assert ok is False and hotkeys == [] and clicks == []
 
+    # trusted=True（调用方确证小地图在场，如庭院场景地图窗口无筛选行）：
+    # 跳过结构校验直接 Alt+1 切换关闭
+    hotkeys.clear()
+    hits[:] = [(1111, 227), (1111, 227), (1111, 227), None]
+    monkeypatch.setattr(
+        game_map, "match_frame_np",
+        lambda frame, icon, region=None, fallback=True:
+            hits.pop(0) if hits else None)
+    ok, info = game_map.close_mini_map(
+        _FrameWin(Image.fromarray(cv2.cvtColor(world, cv2.COLOR_BGR2RGB))),
+        trusted=True)
+    assert ok is True and "Alt+1" in info and hotkeys == ["1"]
+
 
 def test_close_world_map_guard_map_skips_click_when_position_changed(
         monkeypatch):
@@ -268,5 +281,15 @@ def test_uncheck_minimap_task_filter_clicks_when_checked(monkeypatch):
     assert len(clicks) == 1
     x, y = clicks[0]
     assert 120 <= x <= 1120 and 630 <= y <= 700  # 筛选行内
+
+    # 2026-12-23 高级庭院场景地图窗口较矮：筛选行 y≈601、x 483~755，
+    # 放宽后的搜索带必须能结构校验通过（否则 close_maps 静默不关图）
+    cy = make_minimap_window_pil(
+        checked=False, anchor_xy=(903, 283), row_y=601,
+        row_xs=(483, 551, 619, 687, 755))
+    boxes = game_map.minimap_filter_boxes(cy)
+    assert boxes is not None and len(boxes) == 5
+    assert [b[2] for b in boxes] == [601] * 5
+    assert game_map.minimap_open_verified(cy) is True
 
 

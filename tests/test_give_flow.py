@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """给与面板类别型选物：提示框属性复核 + 逐储物格扫描（同款 +8/+9 不得递错）。"""
+from src.device import task_info
 from src.workflows import give_flow
 
 
@@ -60,6 +61,29 @@ def test_read_tooltip_full_ignores_task_tracker_lines(monkeypatch):
     name, _attr, _level = give_flow.read_tooltip_full(
         _Win(), (558, 480), "天书残卷", band=(0, 0, 900, 600))
     assert name == "天书残卷 第七卷"
+
+    # 标题行 OCR 只读「天书残卷」（丢卷号）时，整框行 accept_lines 用
+    # 描述行「残卷第一卷」复核可交（2026-12-23 实机给与面板空转 7min）
+    monkeypatch.setattr(give_flow, "iter_slot_candidates",
+                        lambda win, icons, prefix="", **k: iter([
+                            ("储物格 1/5", {"icon": [(600, 320)]})]))
+    monkeypatch.setattr(
+        give_flow, "read_tooltip_all",
+        lambda win, pt, kw: (
+            "天书残卷",
+            ["天书残卷", "使用灵力(阴阳解卦)凝结的天书",
+             "残卷第一卷，可以在江湖历练任务中交给需要的NPC"],
+            None, None))
+    monkeypatch.setattr(give_flow, "_click_and_give",
+                        lambda win, pt, name, prefix:
+                        (True, f"已给与「{name}」"))
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    status, _info = give_flow.pick_and_give_status(
+        object(), "icon", accept=lambda n: task_info.volume_of(n) in {1},
+        keyword="天书残卷",
+        accept_lines=lambda lines: any(
+            task_info.volume_any(t) == 1 for t in lines))
+    assert status == "given"
 
 
 # ---- 储物格切换（给与面板一次只显示一个储物格） ----

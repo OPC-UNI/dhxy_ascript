@@ -24,7 +24,10 @@ _CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
            "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 _CN_OF = {v: k for k, v in _CN_NUM.items()}
 _NUM = r"([一二三四五六七八九十])"
-# 单卷号：悬停物品名提示框「天书残卷 第三卷」用（只取首个卷号）
+# 单卷号：悬停物品名提示框用（只取首个卷号）。两种写法都要认：
+# - 普通背包/给与面板：「天书残卷 第三卷」；
+# - 灵力打造出的任务道具：「天书残卷三」（无「第/卷」，用户 2026-12-23
+#   实机确认）——「第」「卷」均可选，不能按单一写法收紧。
 _VOLUME_ONE_RE = re.compile(
     r"天书残卷\s*第?\s*[（(]?\s*" + _NUM + r"\s*[)）]?\s*卷?")
 # 需求文案的卷号串：首个卷号 + 任意个后续卷号。
@@ -37,6 +40,10 @@ _VOLUME_LIST_RE = re.compile(
     r"(?:\s*[、,，或和及]?\s*第?\s*[（(]?\s*[一二三四五六七八九十]"
     r"\s*[)）]?\s*卷?)*")
 _CN_NUM_CHAR_RE = re.compile(r"[一二三四五六七八九十]")
+# 提示框描述行卷号：「残卷第一卷，可以在江湖历练任务中交给需要的NPC」
+# （无「天书」前缀；标题行 OCR 偶发丢卷号时的兜底，见 volume_any）
+_VOLUME_DESC_RE = re.compile(
+    r"残卷\s*第?\s*[（(]?\s*" + _NUM + r"\s*[)）]?\s*卷")
 
 
 def parse_volumes(text):
@@ -49,8 +56,23 @@ def parse_volumes(text):
 
 
 def volume_of(name):
-    """物品名 → 卷号（「天书残卷 第三卷」→ 3；无卷号 None）。"""
+    """物品名 → 卷号（「天书残卷 第三卷」/「天书残卷三」→ 3；无卷号 None）。"""
     m = _VOLUME_ONE_RE.search(name or "")
+    return _CN_NUM[m.group(1)] if m else None
+
+
+def volume_any(text):
+    """文案/提示框行 → 卷号；兼容无「天书」前缀的「残卷 第X卷」描述行。
+
+    2026-12-23 实机：悬停「天书残卷 第一卷」时标题行 OCR 只读出
+    「天书残卷」（卷号被吞），同框描述行「残卷第一卷，可以在江湖历练
+    任务中交给需要的NPC」仍带卷号——给与面板选物/打造名称复核按整框
+    提示框行取卷号用本函数，避免把可交的第一卷当成不匹配空转。
+    """
+    v = volume_of(text)
+    if v is not None:
+        return v
+    m = _VOLUME_DESC_RE.search(text or "")
     return _CN_NUM[m.group(1)] if m else None
 
 
