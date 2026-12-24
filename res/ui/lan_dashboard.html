@@ -24,18 +24,25 @@
                 <div class="brand-sub" id="brand-sub">LAN CONSOLE · 正在发现局域网内的程序实例…</div>
             </div>
         </div>
-        <div class="kpis" id="summary" aria-label="全局概览"></div>
         <div class="top-actions">
             <span class="live-pill" id="live-pill" role="status" aria-live="polite"><span class="live-dot"></span><span id="live-text">连接中</span></span>
-            <label class="search-box" title="搜索设备 / 角色 / 服务器 / ID（按 Esc 清空）">
+            <label class="search-box" title="搜索设备 / 区名 / 角色名 / 角色ID（按 Esc 清空）">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
                 <span class="hidden">搜索窗口</span>
-                <input id="search-input" type="search" placeholder="搜索设备 / 角色 / ID" autocomplete="off" aria-label="搜索设备、角色或 ID">
+                <input id="search-input" type="search" placeholder="搜索设备 / 区名 / 角色 / 角色ID" autocomplete="off" aria-label="搜索设备、区名、角色名或角色ID">
             </label>
-            <button class="btn sm active" id="btn-hover-live" aria-pressed="true" title="鼠标悬停卡片时以实时视频流（约 15fps）刷新该窗口；移开后保留最后一帧静图。关闭后悬停不刷新。">
+            <button class="btn sm active" id="btn-hover-live" aria-pressed="true" title="鼠标悬停卡片时以实时视频流刷新该窗口；移开后保留最后一帧静图。关闭后悬停不刷新。">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg>
                 <span id="hover-live-text">悬停实时：开</span>
             </button>
+            <label class="ctl-label" title="悬停 / 详情实时预览帧率（默认 15fps）">实时 FPS
+                <select id="live-fps" class="sel sm" aria-label="实时预览帧率">
+                    <option value="5">5</option>
+                    <option value="10">10</option>
+                    <option value="15" selected>15</option>
+                    <option value="20">20</option>
+                </select>
+            </label>
             <button class="btn sm" id="btn-refresh" title="立即刷新发现与状态">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
                 刷新
@@ -80,11 +87,12 @@
             </div>
             <div class="spacer"></div>
             <div class="modal-tools">
-                <label class="ctl-label">预览频率
-                    <select id="focus-interval" class="sel" aria-label="详情预览刷新频率">
-                        <option value="1000">1 秒</option>
-                        <option value="2000">2 秒</option>
-                        <option value="5000">5 秒</option>
+                <label class="ctl-label">实时 FPS
+                    <select id="focus-fps" class="sel sm" aria-label="详情实时预览帧率">
+                        <option value="5">5</option>
+                        <option value="10">10</option>
+                        <option value="15" selected>15</option>
+                        <option value="20">20</option>
                     </select>
                 </label>
                 <button class="icon-btn" id="focus-close" title="关闭" aria-label="关闭详情">
@@ -95,10 +103,12 @@
         <div class="modal-body">
             <div class="focus-media">
                 <img id="focus-img" alt="">
+                <canvas id="focus-canvas" class="live-canvas hidden" aria-hidden="true"></canvas>
                 <div class="thumb-overlay hidden" id="focus-overlay"></div>
             </div>
             <div class="focus-chips" id="focus-chips"></div>
             <div class="focus-actions" id="focus-actions"></div>
+            <div class="focus-scheme-slot" id="focus-scheme-slot"></div>
             <div class="focus-progress" id="focus-progress"></div>
         </div>
     </div>

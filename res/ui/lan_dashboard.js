@@ -16,11 +16,12 @@
     var MAX_LOG_LINES = 400;
     var INLINE_W = 360;
     var INLINE_Q = 62;
-    var FOCUS_W = 960;
-    var FOCUS_Q = 75;
+    var FOCUS_W = 880;
+    var FOCUS_Q = 70;
     var LIVE_W = 560;
     var LIVE_Q = 68;
     var LIVE_FPS = 15;
+    var LIVE_FPS_OPTIONS = [5, 10, 15, 20];
 
     var S = {
         instances: new Map(),          // instance_id -> view
@@ -37,6 +38,7 @@
         originOk: true,
         lastDiscoverAt: 0,
         updatedAt: 0,
+        liveFps: LIVE_FPS,
         hoverLive: true,
         hoverKey: '',
         staticQueue: [],
@@ -53,7 +55,6 @@
 
     var elLayout = document.getElementById('layout');
     var elEmpty = document.getElementById('empty');
-    var elSummary = document.getElementById('summary');
     var elAlertBar = document.getElementById('alert-bar');
     var elAlertInner = document.getElementById('alert-inner');
     var elLivePill = document.getElementById('live-pill');
@@ -65,6 +66,7 @@
     var elSearch = document.getElementById('search-input');
     var elHoverLive = document.getElementById('btn-hover-live');
     var elHoverLiveText = document.getElementById('hover-live-text');
+    var elLiveFps = document.getElementById('live-fps');
     var elFilterChips = document.getElementById('filter-chips');
     var elToast = document.getElementById('toast');
 
@@ -76,7 +78,9 @@
     var elFocusChips = document.getElementById('focus-chips');
     var elFocusActions = document.getElementById('focus-actions');
     var elFocusProgress = document.getElementById('focus-progress');
-    var elFocusInterval = document.getElementById('focus-interval');
+    var elFocusCanvas = document.getElementById('focus-canvas');
+    var elFocusFps = document.getElementById('focus-fps');
+    var elFocusScheme = document.getElementById('focus-scheme-slot');
 
     var elLogsModal = document.getElementById('logs-modal');
     var elLogsBox = document.getElementById('logs-box');
@@ -650,19 +654,31 @@
             if (st.team) parts.push('<span class="s-sub">' + esc(st.team) + '</span>');
             if (st.bars) parts.push('<span class="s-sub">' + esc(st.bars) + '</span>');
         }
-        if (!parts.length && row.scheme) {
-            parts.push('<span>方案：' + esc(row.scheme) + '</span>');
-        }
         return parts.join('');
     }
 
     function progressInfo(row) {
         var p = row.progress || null;
-        if (!p || (!p.total && !p.done && !p.percent)) {
-            return { pct: 0, label: '—' };
+        var running = !!(row.running || row.role_running);
+        var st = row.status || null;
+        var caption = '今日进度';
+        var shown = p;
+        if (running && st && st.task && p && p.per_task && p.per_task[st.task]) {
+            var t = p.per_task[st.task];
+            shown = { done: t.done || 0, total: t.count || 0, percent: t.percent || 0 };
+            caption = '当前任务 · ' + st.task;
         }
-        var pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
-        return { pct: pct, label: (p.done || 0) + '/' + (p.total || 0) };
+        if (!shown || (!shown.total && !shown.done && !shown.percent)) {
+            return { pct: 0, label: '—', caption: caption };
+        }
+        var pct = Math.max(0, Math.min(100, Number(shown.percent) || 0));
+        var done = Math.max(0, Number(shown.done) || 0);
+        var total = Math.max(0, Number(shown.total) || 0);
+        var label;
+        if (total > 0) label = Math.min(done, total) + '/' + total + ' · ' + pct + '%';
+        else if (done) label = done + ' 轮';
+        else label = '0 轮';
+        return { pct: pct, label: label, caption: caption };
     }
 
     function idleMatch(row) {
@@ -691,18 +707,102 @@
     var ICON_LOG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>';
     var ICON_FOCUS = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
     var ICON_CHEVRON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+    var ICON_PIN = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.4"/></svg>';
+
+    function cardIdentity(row, roleId) {
+        row = row || {};
+        var server = String(row.server || '').trim();
+        var name = String(row.name || '').trim();
+        var label = String(row.label || '').trim();
+        if (!name) {
+            if (server && label.indexOf(server) === 0) {
+                name = label.slice(server.length).replace(/^[\s·\-|/]+/, '').trim() || label;
+            } else if (label) {
+                name = label;
+            } else {
+                name = String(roleId || '');
+            }
+        }
+        if (!server && name && label && label !== name) {
+            var idx = label.lastIndexOf(name);
+            if (idx > 0) server = label.slice(0, idx).trim();
+        }
+        return { server: server, name: name };
+    }
+
+    function schemeTaskParts(task) {
+        var mode = String((task && task.mode) || '').trim();
+        var n = Number(task && task.count);
+        if (mode === '仅战斗') return { mode: mode, count: '持续', title: '持续运行' };
+        if (!isFinite(n) || n <= 0) return { mode: mode, count: '不限', title: '不限次数' };
+        return { mode: mode, count: '×' + Math.round(n), title: '今日上限 ' + Math.round(n) + ' 次' };
+    }
+
+    function schemeTaskList(tasks) {
+        return Array.isArray(tasks) ? tasks.filter(function (t) {
+            return t && String(t.mode || '').trim();
+        }) : [];
+    }
+
+    function schemeTasksHtml(row, tasks, activeMode) {
+        var list = schemeTaskList(tasks);
+        if (!list.length) return '<span class="scheme-empty">未选择任务</span>';
+        var per = (row && row.progress && row.progress.per_task) || {};
+        return list.map(function (t) {
+            var p = schemeTaskParts(t);
+            var active = !!(activeMode && p.mode === activeMode);
+            var tip = '任务 ' + p.mode + ' · ' + p.title;
+            var pt = per[p.mode];
+            if (pt && typeof pt === 'object') {
+                var done = Number(pt.done) || 0;
+                var count = Number(pt.count) || 0;
+                tip += ' · 今日 ' + done + (count > 0 ? '/' + count : ' 轮');
+            }
+            return '<span class="task-chip' + (active ? ' active' : '') + '" title="' + esc(tip) + '">' +
+                '<span class="tc-mode">' + esc(p.mode) + '</span>' +
+                '<span class="tc-count">' + esc(p.count) + '</span></span>';
+        }).join('');
+    }
+
+    function schemePanelHtml(row) {
+        var name = String((row && row.scheme) || '').trim();
+        var hasTasks = !!(row && Array.isArray(row.scheme_tasks));
+        if (!name && !hasTasks) return '';
+        var st = row.status || null;
+        var running = !!(row.running || row.role_running);
+        var activeMode = (running && st && st.task) ? String(st.task) : '';
+        var count = schemeTaskList(row.scheme_tasks).length;
+        var html = '<div class="scheme-head">' +
+            '<span class="scheme-cap">方案</span>' +
+            (name ? '<span class="scheme-name" title="方案：' + esc(name) + '">' + esc(name) + '</span>' : '') +
+            (hasTasks ? '<span class="scheme-meta">' + (count ? count + ' 项任务' : '') + '</span>' : '') +
+            '</div>';
+        if (hasTasks) {
+            html += '<div class="scheme-tasks">' + schemeTasksHtml(row, row.scheme_tasks, activeMode) + '</div>';
+        }
+        return html;
+    }
+
+    function cardGridPlan(n) {
+        if (n <= 1) return { cls: 'grid-one', w: 720, q: 72, liveW: 720, liveQ: 70 };
+        if (n === 2) return { cls: 'grid-two', w: 560, q: 70, liveW: 640, liveQ: 68 };
+        if (n <= 4) return { cls: 'grid-few', w: 480, q: 68, liveW: 640, liveQ: 68 };
+        if (n <= 8) return { cls: 'grid-mid', w: 400, q: 64, liveW: 560, liveQ: 68 };
+        return { cls: '', w: 360, q: 62, liveW: 560, liveQ: 68 };
+    }
 
     function cardHtml(inst, row) {
         var roleId = String(row.role_id || row.key || '');
         var hwnd = Number(row.hwnd || 0) || 0;
-        var label = row.label || roleId;
+        var ident = cardIdentity(row, roleId);
+        var label = ident.name || roleId;
         var key = winKey(inst.instance_id, roleId, hwnd);
         var dev = inst.device || '未知设备';
         return '<article class="win-card" data-key="' + esc(key) + '" data-inst="' + esc(inst.instance_id) +
             '" data-device="' + esc(dev) + '" data-role="' + esc(roleId) +
             '" data-hwnd="' + esc(hwnd) + '" data-label="' + esc(label) + '">' +
             '<div class="thumb" role="button" tabindex="0" data-action="focus" data-key="' + esc(key) +
-            '" aria-label="查看 ' + esc(label) + ' 详情与实时预览">' +
+            '" aria-label="查看 ' + esc((ident.server ? ident.server + ' · ' : '') + label) + ' 详情与实时预览">' +
                 '<img class="thumb-img" alt="" loading="lazy">' +
                 '<div class="thumb-top"><span class="thumb-badges"><span class="pill status-pill"></span><span class="pill live-thumb hidden">实时</span></span><span class="thumb-time">—</span></div>' +
                 '<div class="thumb-bottom"></div>' +
@@ -710,19 +810,27 @@
             '</div>' +
             '<div class="card-body">' +
                 '<div class="card-title">' +
-                    '<span class="win-name" title="' + esc(label) + '">' + esc(label) + '</span>' +
-                    (roleId ? '<span class="card-id" title="角色 ID">ID ' + esc(roleId) + '</span>' : '') +
+                    '<div class="ident-row">' +
+                        (ident.server ? '<span class="server-badge" title="区名：' + esc(ident.server) + '">' +
+                            ICON_PIN + '<span>' + esc(ident.server) + '</span></span>' : '') +
+                        (roleId ? '<span class="card-id" title="角色ID">角色ID ' + esc(roleId) + '</span>' : '') +
+                    '</div>' +
+                    '<span class="win-name" title="角色名：' + esc(label) + '">' + esc(label) + '</span>' +
                 '</div>' +
                 '<div class="card-flags"></div>' +
                 '<div class="card-status"></div>' +
-                '<div class="card-progress"><div class="bar"><i></i></div><span class="bar-label">—</span></div>' +
+                '<div class="scheme-panel"></div>' +
+                '<div class="card-progress">' +
+                    '<div class="progress-head"><span class="progress-cap">今日进度</span><span class="bar-label">—</span></div>' +
+                    '<div class="bar"><i></i></div>' +
+                '</div>' +
                 '<div class="card-actions">' +
                     '<button class="btn sm" type="button" data-role="primary" data-key="' + esc(key) + '"></button>' +
                     '<span class="grow"></span>' +
                     '<button class="btn sm" type="button" data-action="logs" data-key="' + esc(key) +
-                    '" title="查看日志" aria-label="查看日志">' + ICON_LOG + '</button>' +
+                    '" title="查看日志" aria-label="查看日志">' + ICON_LOG + '<span class="btn-label">日志</span></button>' +
                     '<button class="btn sm" type="button" data-action="focus" data-key="' + esc(key) +
-                    '" title="窗口详情" aria-label="窗口详情">' + ICON_FOCUS + '</button>' +
+                    '" title="窗口详情" aria-label="窗口详情">' + ICON_FOCUS + '<span class="btn-label">详情</span></button>' +
                 '</div>' +
             '</div>' +
         '</article>';
@@ -774,7 +882,8 @@
         var hasGrid = inst.authState === 'paired' && hadState && rows.length > 0;
         var body;
         if (hasGrid) {
-            body = '<div class="card-grid">' + rows.map(function (row) {
+            var plan = cardGridPlan(rows.length);
+            body = '<div class="card-grid' + (plan.cls ? ' ' + plan.cls : '') + '">' + rows.map(function (row) {
                 return cardHtml(inst, row);
             }).join('') + '</div>';
         } else if (inst.authState !== 'paired') {
@@ -834,7 +943,8 @@
                 label: card.dataset.label || card.dataset.role || '',
                 url: '', updatedAt: 0, error: '', errorFatal: false,
                 loading: false, controller: null,
-                live: null, liveGen: 0, staticRequested: false, intersecting: false
+                live: null, liveGen: 0, staticRequested: false, intersecting: false,
+                frameW: 0, frameQ: 0
             };
             S.frames.set(key, fr);
         } else {
@@ -864,6 +974,8 @@
                 bottom: card.querySelector('.thumb-bottom'),
                 flags: card.querySelector('.card-flags'),
                 status: card.querySelector('.card-status'),
+                scheme: card.querySelector('.scheme-panel'),
+                progressCap: card.querySelector('.progress-cap'),
                 bar: card.querySelector('.bar > i'),
                 barLabel: card.querySelector('.bar-label'),
                 primary: card.querySelector('[data-role="primary"]')
@@ -1055,10 +1167,12 @@
             els.bottom.style.display = 'none';
             els.flags.innerHTML = '';
             els.status.innerHTML = '<span class="muted">窗口已关闭或状态尚未同步</span>';
+            if (els.scheme) { els.scheme.innerHTML = ''; els.scheme.classList.add('hidden'); }
+            if (els.progressCap) els.progressCap.textContent = '今日进度';
             els.bar.style.width = '0%';
             els.barLabel.textContent = '—';
             els.primary.disabled = true;
-            els.primary.textContent = '启动';
+            els.primary.textContent = '启动任务';
             els.primary.className = 'btn sm start';
             els.primary.dataset.action = 'start_window';
             updateFrameDom(card.key);
@@ -1075,12 +1189,14 @@
         var canStop = !offline && !busy && !!row.can_stop;
         var statusHtml = statusParts(row);
         var prog = progressInfo(row);
+        var schemeHtml = schemePanelHtml(row);
         var bottomHtml = '';
         var st = row.status || null;
         if (st && st.phase) bottomHtml = '<span class="pill phase">' + esc(st.phase) + '</span>';
         var sig = JSON.stringify([
             offline, problem, running, selected, busy, primary, flags, statusHtml,
-            prog, bottomHtml, canStart, canStop, row.scheme || ''
+            prog, schemeHtml, bottomHtml, canStart, canStop, row.scheme || '',
+            row.scheme_tasks || null, (st && st.task) || ''
         ]);
         if (card.chromeSig === sig) {
             updateFrameDom(card.key);
@@ -1099,16 +1215,21 @@
             return '<span class="flag ' + f[1] + '">' + esc(f[0]) + '</span>';
         }).join('');
         els.status.innerHTML = statusHtml;
+        if (els.scheme) {
+            els.scheme.innerHTML = schemeHtml;
+            els.scheme.classList.toggle('hidden', !schemeHtml);
+        }
+        if (els.progressCap) els.progressCap.textContent = prog.caption || '今日进度';
         els.bar.style.width = prog.pct + '%';
         els.barLabel.textContent = prog.label;
         if (running) {
-            els.primary.textContent = '停止';
+            els.primary.textContent = '停止任务';
             els.primary.className = 'btn sm stop';
             els.primary.dataset.action = 'stop_window';
             els.primary.disabled = !canStop;
             els.primary.title = canStop ? '停止该窗口任务' : (busy ? '操作进行中' : '无可停止的运行任务');
         } else {
-            els.primary.textContent = '启动';
+            els.primary.textContent = '启动任务';
             els.primary.className = 'btn sm start';
             els.primary.dataset.action = 'start_window';
             els.primary.disabled = !canStart;
@@ -1235,14 +1356,6 @@
 
     function updateSummary() {
         var st = computeStats();
-        elSummary.innerHTML =
-            '<div class="kpi"><span class="kpi-val">' + st.devices + '</span><span class="kpi-label">设备</span></div>' +
-            '<div class="kpi"><span class="kpi-val">' + st.online + '/' + st.totalInst + '</span><span class="kpi-label">实例在线</span></div>' +
-            '<div class="kpi"><span class="kpi-val">' + st.windows + '</span><span class="kpi-label">窗口</span></div>' +
-            '<div class="kpi run"><span class="kpi-val">' + st.running + '</span><span class="kpi-label">运行中</span></div>' +
-            '<div class="kpi ' + (st.problems ? 'err' : '') + '"><span class="kpi-val">' + st.problems + '</span><span class="kpi-label">异常</span></div>' +
-            '<div class="kpi ' + (st.offlineWin ? 'warn' : '') + '"><span class="kpi-val">' + st.offlineWin + '</span><span class="kpi-label">离线窗口</span></div>';
-
         var counts = {
             all: st.windows, problem: st.problems, running: st.running,
             idle: st.idle, offline: st.offlineWin
@@ -1283,8 +1396,8 @@
         }
         elLivePill.className = liveCls;
         elLiveText.textContent = liveText;
-        elBrandSub.textContent = 'LAN CONSOLE · 设备 ' + st.devices + ' · 窗口 ' + st.windows +
-            ' · 运行 ' + st.running + ' · ' + liveText;
+        elBrandSub.textContent = 'LAN CONSOLE · 设备 ' + st.devices +
+            ' · 实例在线 ' + st.online + '/' + st.totalInst;
         elLastEvent.textContent = '状态更新 ' + (S.updatedAt ? fmtClockMs(S.updatedAt) : '—');
 
         // 告警条：最近 ERROR + 离线实例
@@ -1430,7 +1543,7 @@
         var frHover = S.hoverKey ? S.frames.get(S.hoverKey) : null;
         var streaming = !!(frHover && frHover.live);
         var tail = !S.hoverLive ? '悬停实时 已关'
-            : (streaming ? '悬停实时中 15fps' : '悬停实时 15fps');
+            : (streaming ? '悬停实时中 ' + S.liveFps + 'fps' : '悬停实时 ' + S.liveFps + 'fps');
         elPreviewState.textContent = '静图 ' + loaded + '/' + total + ' · ' + tail;
     }
 
@@ -1461,11 +1574,21 @@
 
     /* ---- 静图懒加载（IntersectionObserver -> 限并发队列） ---- */
 
+    function framePlanFor(fr) {
+        var target = findWindow(fr.instId, fr.roleId, fr.hwnd);
+        var rows = (target && target.inst && target.inst.state &&
+            Array.isArray(target.inst.state.rows)) ? target.inst.state.rows : [];
+        return cardGridPlan(rows.length || 1);
+    }
+
     function requestStaticFrame(key, force) {
         var fr = S.frames.get(key);
         if (!fr || fr.live) return;
-        if (!force && (fr.url || fr.staticRequested)) return;
         if (!isFrameFetchable(fr)) return;
+        var spec = framePlanFor(fr);
+        var sameSpec = (fr.frameW === spec.w && fr.frameQ === spec.q);
+        if (!force && sameSpec && (fr.url || fr.staticRequested)) return;
+        if (fr.controller) { try { fr.controller.abort(); } catch (e) {} fr.controller = null; fr.loading = false; }
         fr.staticRequested = true;
         if (S.staticQueue.indexOf(fr) < 0) S.staticQueue.push(fr);
         pumpStaticQueue();
@@ -1512,9 +1635,10 @@
             timedOut = true;
             try { ctrl.abort(); } catch (e) {}
         }, FRAME_TIMEOUT_MS);
+        var spec = framePlanFor(fr);
         var url = instBase(inst) + '/api/frame?role=' + encodeURIComponent(fr.roleId) +
             (fr.hwnd ? '&hwnd=' + encodeURIComponent(fr.hwnd) : '') +
-            '&w=' + INLINE_W + '&q=' + INLINE_Q + '&_=' + Date.now();
+            '&w=' + spec.w + '&q=' + spec.q + '&_=' + Date.now();
         return fetch(url, {
             headers: authHeaders(token), cache: 'no-store', signal: ctrl.signal
         }).then(function (resp) {
@@ -1528,6 +1652,8 @@
                     fr.error = '';
                     fr.errorFatal = false;
                     fr.staticRequested = true;
+                    fr.frameW = spec.w;
+                    fr.frameQ = spec.q;
                     swapFrameUrl(fr, newUrl);
                 });
             }
@@ -1636,12 +1762,15 @@
         if (fr.controller) { try { fr.controller.abort(); } catch (e) {} }
         var gen = (fr.liveGen = (fr.liveGen || 0) + 1);
         var ctrl = new AbortController();
+        var plan = framePlanFor(fr);
+        var liveW = Math.min(960, plan.liveW || LIVE_W);
+        var liveQ = plan.liveQ || LIVE_Q;
         var canvas = null;
         var cardLive = S.cards.get(key);
         if (cardLive && typeof createImageBitmap === 'function') {
             canvas = document.createElement('canvas');
-            canvas.width = LIVE_W;
-            canvas.height = Math.max(1, Math.round(LIVE_W * 831 / 1378));
+            canvas.width = liveW;
+            canvas.height = Math.max(1, Math.round(liveW * 831 / 1378));
             canvas.className = 'live-canvas hidden';
             canvas.setAttribute('aria-hidden', 'true');
             if (cardLive.els.thumb) cardLive.els.thumb.appendChild(canvas);
@@ -1657,7 +1786,7 @@
         updateFrameDom(key);
         var url = instBase(inst) + '/api/live?role=' + encodeURIComponent(fr.roleId) +
             (fr.hwnd ? '&hwnd=' + encodeURIComponent(fr.hwnd) : '') +
-            '&w=' + LIVE_W + '&q=' + LIVE_Q + '&fps=' + LIVE_FPS + '&_=' + Date.now();
+            '&w=' + liveW + '&q=' + liveQ + '&fps=' + S.liveFps + '&_=' + Date.now();
         fetch(url, {
             headers: authHeaders(token), cache: 'no-store', signal: ctrl.signal
         }).then(function (resp) {
@@ -1814,12 +1943,51 @@
         });
     }
 
-    /* ================= 详情弹窗（聚焦预览） ================= */
+    /* ================= 详情弹窗（聚焦实时预览） ================= */
 
-    function loadFocusInterval() {
-        var raw = parseInt(localStorage.getItem('lan_focus_ms') || '', 10);
-        if ([1000, 2000, 5000].indexOf(raw) >= 0) return raw;
-        return 1000;
+    function normalizeLiveFps(v) {
+        var n = parseInt(v, 10);
+        return LIVE_FPS_OPTIONS.indexOf(n) >= 0 ? n : LIVE_FPS;
+    }
+
+    function loadLiveFps() {
+        try {
+            return normalizeLiveFps(localStorage.getItem('lan_live_fps') || '');
+        } catch (e) { return LIVE_FPS; }
+    }
+
+    function applyLiveFpsToSelects() {
+        if (elLiveFps) elLiveFps.value = String(S.liveFps);
+        if (elFocusFps) elFocusFps.value = String(S.liveFps);
+    }
+
+    function setLiveFps(value) {
+        var next = normalizeLiveFps(value);
+        var changed = next !== S.liveFps;
+        S.liveFps = next;
+        try { localStorage.setItem('lan_live_fps', String(next)); } catch (e) {}
+        applyLiveFpsToSelects();
+        updatePreviewStatus();
+        if (!changed) return;
+        // 已打开的悬停实时流按新帧率重连（保留当前画面直到新帧到达）
+        if (S.hoverKey && S.hoverLive) {
+            var fr = S.frames.get(S.hoverKey);
+            if (fr && fr.live) {
+                stopLive(fr, false);
+                startLive(S.hoverKey);
+            }
+        }
+        if (S.focus) restartFocusStream();
+    }
+
+    function showFocusOverlay(text, soft) {
+        if (!text) {
+            elFocusOverlay.textContent = '';
+            elFocusOverlay.className = 'thumb-overlay hidden';
+            return;
+        }
+        elFocusOverlay.textContent = text;
+        elFocusOverlay.className = 'thumb-overlay' + (soft ? ' soft' : '');
     }
 
     function openFocus(key) {
@@ -1827,31 +1995,137 @@
         if (!fr) return;
         setHoverKey('');
         closeFocus();
-        var interval = loadFocusInterval();
         S.focus = {
             key: key, instId: fr.instId, roleId: fr.roleId, hwnd: fr.hwnd,
-            label: fr.label, intervalMs: interval, timer: null, controller: null,
-            imgUrl: '', hasFrame: false, updatedAt: 0, error: '', loading: false, gen: 0
+            label: fr.label, gen: 0, live: null, retryTimer: null,
+            hasFrame: false, imgUrl: '', error: '',
+            titleHtml: '', subText: '', chipsSig: '', actionsSig: '', progressSig: '',
+            schemePending: '', schemeOptionsSig: '', schemeTasksSig: '',
+            schemeForceValue: false
         };
-        elFocusInterval.value = String(interval);
-        elFocusImg.removeAttribute('src');
-        elFocusImg.classList.add('dim');
-        elFocusOverlay.textContent = '加载中…';
-        elFocusOverlay.className = 'thumb-overlay';
+        initFocusSchemeDom();
+        applyLiveFpsToSelects();
+        if (elFocusImg) {
+            elFocusImg.removeAttribute('src');
+            elFocusImg.classList.remove('hidden');
+            elFocusImg.classList.add('dim');
+        }
+        if (elFocusCanvas) {
+            elFocusCanvas.width = FOCUS_W;
+            elFocusCanvas.height = Math.max(1, Math.round(FOCUS_W * 831 / 1378));
+            elFocusCanvas.classList.add('hidden');
+        }
+        showFocusOverlay('正在连接实时预览…', false);
         elFocusModal.classList.remove('hidden');
         updateFocusChrome();
-        focusCycle();
+        startFocusStream();
     }
 
     function closeFocus() {
         if (!S.focus) return;
+        stopFocusStream();
         var f = S.focus;
-        f.gen++;
-        if (f.timer) clearTimeout(f.timer);
-        if (f.controller) { try { f.controller.abort(); } catch (e) {} }
         if (f.imgUrl) { try { URL.revokeObjectURL(f.imgUrl); } catch (e) {} }
         S.focus = null;
         elFocusModal.classList.add('hidden');
+        if (elFocusCanvas) elFocusCanvas.classList.add('hidden');
+        if (elFocusScheme) elFocusScheme.innerHTML = '';
+        showFocusOverlay('', false);
+    }
+
+    function initFocusSchemeDom() {
+        if (!elFocusScheme) return;
+        elFocusScheme.innerHTML =
+            '<div class="focus-scheme-box hidden">' +
+                '<span class="scheme-cap">方案</span>' +
+                '<select class="sel" id="focus-scheme" aria-label="切换配置方案"></select>' +
+                '<span class="scheme-name focus-scheme-static hidden"></span>' +
+                '<span class="muted focus-scheme-hint hidden">设为当前窗口后可切换</span>' +
+                '<div class="scheme-tasks hidden" data-role="tasks"></div>' +
+            '</div>';
+    }
+
+    function focusSchemePlanText(inst, name, row) {
+        var plans = (inst.schemes && inst.schemes.tasks && typeof inst.schemes.tasks === 'object')
+            ? inst.schemes.tasks : {};
+        var plan = Array.isArray(plans[name]) ? plans[name]
+            : (name === row.scheme ? row.scheme_tasks : null);
+        return schemeTaskList(plan).map(function (t) {
+            var parts = schemeTaskParts(t);
+            return parts.mode + (parts.count === '持续' ? '（持续）' : parts.count);
+        }).join(' / ');
+    }
+
+    function updateFocusSchemeBox(inst, row, running, offline, busy, st) {
+        var f = S.focus;
+        if (!f || !elFocusScheme) return;
+        var box = elFocusScheme.querySelector('.focus-scheme-box');
+        if (!box) return;
+        if (!inst || !row) {
+            box.classList.add('hidden');
+            return;
+        }
+        box.classList.remove('hidden');
+        var select = elFocusScheme.querySelector('#focus-scheme');
+        var staticName = elFocusScheme.querySelector('.focus-scheme-static');
+        var hint = elFocusScheme.querySelector('.focus-scheme-hint');
+        var tasksEl = elFocusScheme.querySelector('[data-role="tasks"]');
+        var schemes = (inst.schemes && Array.isArray(inst.schemes.names))
+            ? inst.schemes.names.slice() : [];
+        var canSwitch = !!(row.selected && schemes.length);
+        var active = (inst.schemes && inst.schemes.active) || row.scheme || '';
+        var locked = running || offline || busy || !inst.reachable;
+        var optDefs = schemes.map(function (n) {
+            return { name: n, plan: focusSchemePlanText(inst, n, row) };
+        });
+        var optSig = JSON.stringify([canSwitch, optDefs]);
+        var selectFocused = document.activeElement === select;
+        if (f.schemeOptionsSig !== optSig && !selectFocused) {
+            // 下拉聚焦/展开期间不重建 option，避免打断用户选择
+            f.schemeOptionsSig = optSig;
+            select.innerHTML = optDefs.map(function (o) {
+                return '<option value="' + esc(o.name) + '"' +
+                    (o.plan ? ' title="' + esc(o.plan) + '"' : '') + '>' +
+                    esc(o.name) + (o.plan ? ' · ' + esc(o.plan) : '') + '</option>';
+            }).join('');
+        }
+        select.classList.toggle('hidden', !canSwitch);
+        if (canSwitch) {
+            var want = f.schemePending || active;
+            if ((!selectFocused && select.value !== want) || f.schemeForceValue) {
+                var has = Array.prototype.some.call(select.options, function (o) {
+                    return o.value === want;
+                });
+                if (has) select.value = want;
+                f.schemeForceValue = false;
+            }
+            select.disabled = locked || !!f.schemePending;
+            select.title = f.schemePending ? ('正在切换方案：' + f.schemePending)
+                : (locked ? '任务运行中或当前不可切换方案' : '切换该窗口的配置方案');
+        } else {
+            f.schemeForceValue = false;
+            select.disabled = true;
+            select.title = '仅当前选中的窗口可切换方案';
+        }
+        staticName.classList.toggle('hidden', canSwitch);
+        hint.classList.toggle('hidden', canSwitch || !!row.selected);
+        if (!canSwitch) staticName.textContent = row.scheme || '默认';
+        var activeTaskMode = (running && st && st.task) ? String(st.task) : '';
+        var chipTasks = row.scheme_tasks;
+        if (f.schemePending) {
+            var plans = (inst.schemes && inst.schemes.tasks) || {};
+            if (Array.isArray(plans[f.schemePending])) chipTasks = plans[f.schemePending];
+        }
+        var hasTasks = Array.isArray(chipTasks);
+        var chipSig = JSON.stringify([
+            f.schemePending || row.scheme || '', hasTasks, chipTasks || null,
+            activeTaskMode, (row.progress && row.progress.per_task) || null
+        ]);
+        if (f.schemeTasksSig !== chipSig) {
+            f.schemeTasksSig = chipSig;
+            tasksEl.innerHTML = hasTasks ? schemeTasksHtml(row, chipTasks, activeTaskMode) : '';
+            tasksEl.classList.toggle('hidden', !hasTasks);
+        }
     }
 
     function updateFocusChrome() {
@@ -1861,20 +2135,74 @@
         var inst = target && target.inst;
         var row = target && target.row;
         if (!inst) {
-            elFocusTitle.textContent = '实例已不存在';
-            elFocusSub.textContent = '';
-            elFocusChips.innerHTML = '';
-            elFocusActions.innerHTML = '';
-            elFocusProgress.innerHTML = '';
+            stopFocusStream();
+            var gone = cardIdentity(null, f.roleId);
+            var goneName = gone.name || f.label || f.roleId;
+            if (elFocusTitle.textContent !== goneName) elFocusTitle.textContent = goneName;
+            elFocusTitle.title = goneName;
+            if (elFocusSub.textContent) elFocusSub.textContent = '';
+            if (elFocusChips.innerHTML) elFocusChips.innerHTML = '';
+            if (elFocusActions.innerHTML) elFocusActions.innerHTML = '';
+            if (elFocusProgress.innerHTML) elFocusProgress.innerHTML = '';
+            f.titleHtml = ''; f.subText = ''; f.chipsSig = '';
+            f.actionsSig = ''; f.progressSig = '';
+            updateFocusSchemeBox(null, null, false, false, false, null);
+            showFocusOverlay('实例已不存在', f.hasFrame);
             return;
         }
-        elFocusTitle.textContent = (row && (row.label || row.role_id)) || f.label || f.roleId;
-        elFocusSub.textContent = (inst.display_name || '') + ' · ' + (inst.device || '') +
-            ' · ID ' + f.roleId + (inst.self ? ' · 本机入口' : ' · ' + (inst.host || '') + ':' + (inst.http_port || ''));
+        var ident = row ? cardIdentity(row, f.roleId) : cardIdentity(null, f.roleId);
+        var roleName = ident.name || f.label || f.roleId;
+        var titleHtml = (ident.server ?
+            '<span class="focus-ident-top"><span class="server-badge">' +
+            ICON_PIN + '<span>' + esc(ident.server) + '</span></span></span>' : '') +
+            '<span class="focus-role-name">' + esc(roleName) + '</span>';
+        if (f.titleHtml !== titleHtml) {
+            f.titleHtml = titleHtml;
+            elFocusTitle.innerHTML = titleHtml;
+        }
+        elFocusTitle.title = (ident.server ? ident.server + ' · ' : '') + roleName;
+        var subParts = [];
+        if (inst.display_name) subParts.push(inst.display_name);
+        if (inst.device) subParts.push(inst.device);
+        subParts.push('角色ID ' + f.roleId);
+        subParts.push(inst.self ? '本机入口' : ((inst.host || '') + ':' + (inst.http_port || '')));
+        var subText = subParts.join(' · ');
+        if (f.subText !== subText) {
+            f.subText = subText;
+            elFocusSub.textContent = subText;
+        }
+
         if (!row) {
-            elFocusChips.innerHTML = '<span class="chip-chip">窗口已关闭或状态尚未同步</span>';
-            elFocusActions.innerHTML = '';
-            elFocusProgress.innerHTML = '';
+            stopFocusStream();
+            showFocusOverlay('窗口已关闭或状态尚未同步', f.hasFrame);
+        } else if (!inst.online) {
+            stopFocusStream();
+            showFocusOverlay('实例离线，等待恢复…', f.hasFrame);
+        } else if (inst.authState !== 'paired' || !getToken(f.instId)) {
+            stopFocusStream();
+            showFocusOverlay('尚未授权该实例', f.hasFrame);
+        } else if (!inst.reachable) {
+            stopFocusStream();
+            showFocusOverlay('实例暂不可达…', f.hasFrame);
+        } else if (!f.live && !f.retryTimer && document.visibilityState !== 'hidden') {
+            startFocusStream();
+        }
+
+        if (!row) {
+            updateFocusSchemeBox(inst, null, false, !inst.online, false, null);
+            var closedChips = '<span class="chip-chip">窗口已关闭或状态尚未同步</span>';
+            if (f.chipsSig !== closedChips) {
+                f.chipsSig = closedChips;
+                elFocusChips.innerHTML = closedChips;
+            }
+            if (f.actionsSig !== '') {
+                f.actionsSig = '';
+                elFocusActions.innerHTML = '';
+            }
+            if (f.progressSig !== '') {
+                f.progressSig = '';
+                elFocusProgress.innerHTML = '';
+            }
             return;
         }
         var primary = primaryStatus(inst, row);
@@ -1895,7 +2223,11 @@
             if (st.team) chips.push('<span class="chip-chip">队伍 <b>' + esc(st.team) + '</b></span>');
             if (st.name) chips.push('<span class="chip-chip">角色 <b>' + esc(st.name) + '</b></span>');
         }
-        elFocusChips.innerHTML = chips.join('');
+        var chipsHtml = chips.join('');
+        if (f.chipsSig !== chipsHtml) {
+            f.chipsSig = chipsHtml;
+            elFocusChips.innerHTML = chipsHtml;
+        }
 
         var offline = !inst.online;
         var busy = !!inst.busy;
@@ -1911,34 +2243,26 @@
         }
         actions += '<button class="btn sm" type="button" data-focus-act="select_window"' + dis + '>' +
             (row.selected ? '已是当前窗口' : '设为当前窗口') + '</button>';
-        var schemes = (inst.schemes && Array.isArray(inst.schemes.names)) ? inst.schemes.names : [];
-        if (row.selected && schemes.length) {
-            var active = (inst.schemes && inst.schemes.active) || row.scheme || '';
-            var locked = running || offline || busy || !inst.reachable;
-            var opts = schemes.map(function (n) {
-                return '<option value="' + esc(n) + '"' + (n === active ? ' selected' : '') + '>' + esc(n) + '</option>';
-            }).join('');
-            actions += '<label class="ctl-label">方案 <select class="sel" id="focus-scheme"' +
-                (locked ? ' disabled' : '') + '>' + opts + '</select></label>';
-        } else {
-            actions += '<span class="muted">方案：' + esc(row.scheme || '默认') +
-                (row.selected ? '' : '（设为当前窗口后可切换）') + '</span>';
-        }
         actions += '<button class="btn sm" type="button" data-focus-act="logs">查看日志</button>';
-        elFocusActions.innerHTML = actions;
+        if (f.actionsSig !== actions) {
+            f.actionsSig = actions;
+            elFocusActions.innerHTML = actions;
+        }
+        updateFocusSchemeBox(inst, row, running, offline, busy, st);
 
         var p = row.progress || null;
+        var progressHtml;
         if (!p) {
-            elFocusProgress.innerHTML = '<div class="muted">暂无今日进度数据。</div>';
+            progressHtml = '<div class="muted">暂无今日进度数据。</div>';
         } else {
             var pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
-            var html = '<div class="muted">今日进度 ' + esc(p.done || 0) + '/' + esc(p.total || 0) +
+            progressHtml = '<div class="muted">今日进度 ' + esc(p.done || 0) + '/' + esc(p.total || 0) +
                 '（' + esc(p.percent || 0) + '%）</div>' +
                 '<div class="bar" style="margin-top:4px"><i style="width:' + pct + '%"></i></div>';
             var per = p.per_task || {};
             var keys = Object.keys(per);
             if (keys.length) {
-                html += '<div class="progress-list">' + keys.map(function (k) {
+                progressHtml += '<div class="progress-list">' + keys.map(function (k) {
                     var t = per[k] || {};
                     var tp = Math.max(0, Math.min(100, t.percent || 0));
                     return '<div class="progress-item"><span class="p-name">' + esc(k) + '</span>' +
@@ -1946,100 +2270,183 @@
                         '<span class="p-val">' + esc(t.done || 0) + '/' + esc(t.count || 0) + '</span></div>';
                 }).join('') + '</div>';
             }
-            elFocusProgress.innerHTML = html;
+        }
+        if (f.progressSig !== progressHtml) {
+            f.progressSig = progressHtml;
+            elFocusProgress.innerHTML = progressHtml;
         }
     }
 
-    function scheduleFocus(delay) {
-        if (!S.focus) return;
-        if (S.focus.timer) clearTimeout(S.focus.timer);
-        S.focus.timer = setTimeout(focusCycle, Math.max(30, delay));
-    }
-
-    function focusCycle() {
-        if (!S.focus) return;
+    function stopFocusStream() {
         var f = S.focus;
-        if (document.visibilityState === 'hidden') { scheduleFocus(600); return; }
-        if (f.loading) return;
-        if (f.controller) { try { f.controller.abort(); } catch (e) {} }
+        if (!f) return;
+        f.gen++;
+        if (f.retryTimer) { clearTimeout(f.retryTimer); f.retryTimer = null; }
+        var live = f.live;
+        f.live = null;
+        if (live) {
+            live.active = false;
+            live.pending = null;
+            if (live.ctrl) { try { live.ctrl.abort(); } catch (e) {} }
+        }
+    }
+
+    function restartFocusStream() {
+        if (!S.focus) return;
+        stopFocusStream();
+        startFocusStream();
+    }
+
+    function scheduleFocusRetry(delay) {
+        var f = S.focus;
+        if (!f || document.visibilityState === 'hidden') return;
+        if (f.retryTimer) clearTimeout(f.retryTimer);
+        f.retryTimer = setTimeout(function () {
+            if (!S.focus) return;
+            S.focus.retryTimer = null;
+            startFocusStream();
+        }, delay);
+    }
+
+    function startFocusStream() {
+        var f = S.focus;
+        if (!f || f.live) return;
+        if (document.visibilityState === 'hidden') return;
+        if (f.retryTimer) { clearTimeout(f.retryTimer); f.retryTimer = null; }
         var inst = S.instances.get(f.instId);
+        if (!inst) { showFocusOverlay('实例已不存在', f.hasFrame); return; }
         var token = getToken(f.instId);
-        if (!inst || !token) {
-            elFocusOverlay.textContent = '尚未授权或实例已不存在';
-            elFocusOverlay.className = 'thumb-overlay';
+        if (inst.authState !== 'paired' || !token) {
+            showFocusOverlay('尚未授权该实例', f.hasFrame);
             return;
         }
-        if (inst.authState !== 'paired') {
-            elFocusOverlay.textContent = '尚未授权该实例';
-            elFocusOverlay.className = 'thumb-overlay';
-            return;
-        }
-        if (!inst.online) {
-            elFocusOverlay.textContent = '实例离线';
-            elFocusOverlay.className = 'thumb-overlay';
-            scheduleFocus(f.intervalMs);
-            return;
-        }
+        if (!inst.online) { showFocusOverlay('实例离线，等待恢复…', f.hasFrame); return; }
+        if (!inst.reachable) { showFocusOverlay('实例暂不可达…', f.hasFrame); return; }
+        var gen = ++f.gen;
         var ctrl = new AbortController();
-        f.controller = ctrl;
-        f.loading = true;
-        var gen = f.gen;
-        var timedOut = false;
-        var timeout = setTimeout(function () { timedOut = true; try { ctrl.abort(); } catch (e) {} }, FRAME_TIMEOUT_MS);
-        var url = instBase(inst) + '/api/frame?role=' + encodeURIComponent(f.roleId) +
+        var live = {
+            gen: gen, ctrl: ctrl, active: true, pending: null, drawing: false,
+            lastFrameAt: 0, lastError: ''
+        };
+        f.live = live;
+        if (!f.hasFrame) showFocusOverlay('正在连接实时预览…', false);
+        var url = instBase(inst) + '/api/live?role=' + encodeURIComponent(f.roleId) +
             (f.hwnd ? '&hwnd=' + encodeURIComponent(f.hwnd) : '') +
-            '&w=' + FOCUS_W + '&q=' + FOCUS_Q + '&_=' + Date.now();
-        var start = Date.now();
-        fetch(url, { headers: authHeaders(token), cache: 'no-store', signal: ctrl.signal }).then(function (resp) {
-            if (!S.focus || S.focus.gen !== gen) return null;
-            if (resp.status === 401) { handleAuthLost(inst); return null; }
+            '&w=' + FOCUS_W + '&q=' + FOCUS_Q + '&fps=' + S.liveFps + '&_=' + Date.now();
+        fetch(url, {
+            headers: authHeaders(token), cache: 'no-store', signal: ctrl.signal
+        }).then(function (resp) {
+            if (!S.focus || S.focus !== f || f.gen !== gen) return null;
+            if (resp.status === 401) { handleAuthLost(inst); throw new Error('授权已失效'); }
             var ctype = resp.headers.get('Content-Type') || '';
-            if (resp.ok && ctype.indexOf('image/') === 0) {
-                return resp.blob().then(function (blob) {
-                    if (!S.focus || S.focus.gen !== gen) return;
-                    var newUrl = URL.createObjectURL(blob);
-                    if (f.imgUrl) { try { URL.revokeObjectURL(f.imgUrl); } catch (e) {} }
-                    f.imgUrl = newUrl;
-                    f.hasFrame = true;
-                    f.updatedAt = Date.now();
-                    f.error = '';
-                    elFocusImg.src = newUrl;
-                    elFocusImg.classList.remove('dim');
-                    elFocusOverlay.className = 'thumb-overlay hidden';
-                    elFocusOverlay.textContent = '';
+            if (!resp.ok || !resp.body || ctype.indexOf('application/x-zju-frames') !== 0) {
+                return resp.json().then(function (data) {
+                    throw new Error(frameErrorText(data));
+                }, function () {
+                    throw new Error('实时流失败（HTTP ' + resp.status + '）');
                 });
             }
-            return resp.json().then(function (data) {
-                if (!S.focus || S.focus.gen !== gen) return;
-                f.error = frameErrorText(data);
-                elFocusOverlay.textContent = f.error;
-                elFocusOverlay.className = f.hasFrame ? 'thumb-overlay soft' : 'thumb-overlay';
-                if (!f.hasFrame) elFocusImg.classList.add('dim');
-            }, function () {
-                if (!S.focus || S.focus.gen !== gen) return;
-                f.error = '预览失败（HTTP ' + resp.status + '）';
-                elFocusOverlay.textContent = f.error;
-                elFocusOverlay.className = f.hasFrame ? 'thumb-overlay soft' : 'thumb-overlay';
-            });
+            var reader = resp.body.getReader();
+            var acc = new Uint8Array(0);
+            function pump() {
+                return reader.read().then(function (res) {
+                    if (!S.focus || S.focus !== f || f.gen !== gen) return null;
+                    if (res.done) {
+                        var endErr = new Error('实时流已结束');
+                        endErr.streamEnded = true;
+                        throw endErr;
+                    }
+                    acc = concatBytes(acc, res.value);
+                    while (acc.length >= 5) {
+                        var kind = acc[0];
+                        var len = ((acc[1] << 24) | (acc[2] << 16) | (acc[3] << 8) | acc[4]) >>> 0;
+                        if (len > 4 * 1024 * 1024) throw new Error('帧数据异常');
+                        if (acc.length < 5 + len) break;
+                        var payload = acc.subarray(5, 5 + len);
+                        acc = acc.slice(5 + len);
+                        handleFocusFrame(f, live, gen, kind, payload);
+                        if (!S.focus || S.focus !== f || f.gen !== gen) return null;
+                    }
+                    return pump();
+                });
+            }
+            return pump();
         }).catch(function (err) {
-            if (!S.focus || S.focus.gen !== gen) return;
-            if (timedOut) {
-                f.error = '预览超时';
-            } else if (err && err.name === 'AbortError') {
+            if (!S.focus || S.focus !== f || f.gen !== gen) return;
+            f.live = null;
+            if (err && err.name === 'AbortError') return;
+            if (err && err.streamEnded) {
+                // 单流时长上限到达后静默重连
+                scheduleFocusRetry(200);
                 return;
-            } else {
-                f.error = '无法连接：' + ((err && err.message) || '网络错误');
             }
-            elFocusOverlay.textContent = f.error;
-            elFocusOverlay.className = f.hasFrame ? 'thumb-overlay soft' : 'thumb-overlay';
-        }).then(function () {
-            clearTimeout(timeout);
-            f.loading = false;
-            if (f.controller === ctrl) f.controller = null;
-            if (S.focus && S.focus.gen === gen) {
-                scheduleFocus(Math.max(50, f.intervalMs - (Date.now() - start)));
-            }
+            showFocusOverlay('实时预览中断：' + ((err && err.message) || '连接断开'), f.hasFrame);
+            scheduleFocusRetry(1200);
         });
+    }
+
+    function handleFocusFrame(f, live, gen, kind, payload) {
+        if (!S.focus || S.focus !== f || f.gen !== gen) return;
+        if (kind === 1) {
+            // 只保留最新帧，解码/绘制落后时丢中间帧保持实时
+            live.pending = payload;
+            if (!live.drawing) drawFocusNext(f, live);
+        } else if (kind === 2) {
+            try {
+                var data = JSON.parse(new TextDecoder('utf-8').decode(payload));
+                live.lastError = frameErrorText(data);
+                showFocusOverlay(live.lastError, f.hasFrame);
+            } catch (e) {}
+        }
+    }
+
+    function drawFocusNext(f, live) {
+        if (!S.focus || S.focus !== f || f.gen !== live.gen || !live.pending) return;
+        var payload = live.pending;
+        live.pending = null;
+        live.drawing = true;
+        var finish = function () {
+            live.drawing = false;
+            if (S.focus === f && f.gen === live.gen && live.pending) drawFocusNext(f, live);
+        };
+        if (typeof createImageBitmap === 'function' && elFocusCanvas) {
+            var blob = new Blob([payload], { type: 'image/jpeg' });
+            createImageBitmap(blob).then(function (bitmap) {
+                try {
+                    if (!S.focus || S.focus !== f || f.gen !== live.gen) return;
+                    var ctx = elFocusCanvas.getContext('2d');
+                    if (!ctx) return;
+                    ctx.drawImage(bitmap, 0, 0, elFocusCanvas.width, elFocusCanvas.height);
+                    live.lastFrameAt = Date.now();
+                    f.hasFrame = true;
+                    f.error = '';
+                    elFocusCanvas.classList.remove('hidden');
+                    elFocusImg.classList.add('hidden');
+                    showFocusOverlay('', false);
+                } finally {
+                    if (bitmap && bitmap.close) bitmap.close();
+                }
+            }).catch(function () {}).then(finish);
+        } else {
+            var url = URL.createObjectURL(new Blob([payload], { type: 'image/jpeg' }));
+            if (!S.focus || S.focus !== f || f.gen !== live.gen) {
+                try { URL.revokeObjectURL(url); } catch (e) {}
+                finish();
+                return;
+            }
+            var oldUrl = f.imgUrl;
+            f.imgUrl = url;
+            elFocusImg.src = url;
+            elFocusImg.classList.remove('hidden', 'dim');
+            live.lastFrameAt = Date.now();
+            f.hasFrame = true;
+            f.error = '';
+            showFocusOverlay('', false);
+            if (oldUrl) {
+                setTimeout(function () { try { URL.revokeObjectURL(oldUrl); } catch (e) {} }, 1200);
+            }
+            finish();
+        }
     }
 
     /* ================= 日志弹窗 ================= */
@@ -2054,9 +2461,13 @@
             label: label || roleId || '', tab: 'role', lines: [], since: 0,
             loading: false, timer: null, generation: 0, loadedOnce: false
         };
-        elLogsTitle.textContent = '日志 · ' + (label || roleId);
-        elLogsSub.textContent = (inst.display_name || '') + ' · ' + (inst.device || '') +
-            ' · ID ' + roleId + (inst.self ? ' · 本机入口' : ' · ' + (inst.host || '') + ':' + (inst.http_port || ''));
+        var ltarget = findWindow(instId, roleId, hwnd);
+        var lident = cardIdentity(ltarget && ltarget.row ? ltarget.row : null, roleId);
+        var lname = lident.name || label || roleId;
+        elLogsTitle.textContent = '日志 · ' + lname;
+        elLogsSub.textContent = (lident.server ? lident.server + ' · ' : '') +
+            (inst.display_name || '') + ' · ' + (inst.device || '') +
+            ' · 角色ID ' + roleId + (inst.self ? ' · 本机入口' : ' · ' + (inst.host || '') + ':' + (inst.http_port || ''));
         document.querySelectorAll('#logs-tabs .tab').forEach(function (b) {
             b.classList.toggle('active', b.getAttribute('data-logtab') === 'role');
         });
@@ -2303,20 +2714,33 @@
         if (!S.focus) return;
         if (ev.target && ev.target.id === 'focus-scheme') {
             var target = findWindow(S.focus.instId, S.focus.roleId, S.focus.hwnd);
-            if (target && target.inst) {
-                postAction(target.inst, { action: 'switch_scheme', name: ev.target.value });
-            }
+            if (!target || !target.inst) return;
+            var f = S.focus;
+            var name = ev.target.value;
+            if (!name || f.schemePending) return;
+            f.schemePending = name;
+            f.schemeForceValue = false;
+            updateFocusChrome();
+            postAction(target.inst, { action: 'switch_scheme', name: name }).then(function () {
+                if (S.focus !== f) return;
+                f.schemePending = '';
+                f.schemeForceValue = true;
+                updateFocusChrome();
+            });
         }
     });
+    if (elFocusScheme) {
+        elFocusScheme.addEventListener('focusout', function () {
+            if (S.focus) updateFocusChrome();
+        });
+    }
     document.getElementById('focus-close').addEventListener('click', closeFocus);
-    elFocusInterval.addEventListener('change', function () {
-        if (!S.focus) return;
-        var v = parseInt(elFocusInterval.value, 10);
-        S.focus.intervalMs = [1000, 2000, 5000].indexOf(v) >= 0 ? v : 1000;
-        try { localStorage.setItem('lan_focus_ms', String(S.focus.intervalMs)); } catch (e) {}
-        if (S.focus.timer) clearTimeout(S.focus.timer);
-        if (!S.focus.loading) focusCycle();
-    });
+    if (elLiveFps) {
+        elLiveFps.addEventListener('change', function () { setLiveFps(elLiveFps.value); });
+    }
+    if (elFocusFps) {
+        elFocusFps.addEventListener('change', function () { setLiveFps(elFocusFps.value); });
+    }
 
     // 日志弹窗事件
     document.getElementById('logs-close').addEventListener('click', closeLogs);
@@ -2339,9 +2763,9 @@
         if (document.visibilityState === 'hidden') {
             setHoverKey('');
             abortAllFrameFetches();
-            if (S.focus && S.focus.timer) clearTimeout(S.focus.timer);
+            if (S.focus) stopFocusStream();
         } else {
-            if (S.focus) focusCycle();
+            if (S.focus) updateFocusChrome();
             if (S.logs && !S.logs.loading) logsCycle();
             discoverTick().then(scheduleRender);
         }
@@ -2360,6 +2784,8 @@
         try {
             S.hoverLive = localStorage.getItem('lan_hover_live') !== '0';
         } catch (e) {}
+        S.liveFps = loadLiveFps();
+        applyLiveFpsToSelects();
         elHoverLive.setAttribute('aria-pressed', S.hoverLive ? 'true' : 'false');
         elHoverLive.classList.toggle('active', S.hoverLive);
         elHoverLiveText.textContent = S.hoverLive ? '悬停实时：开' : '悬停实时：关';

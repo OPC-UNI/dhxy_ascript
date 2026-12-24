@@ -382,7 +382,9 @@ def task_start(role_id=None, hwnd=None, title=None):
 def _task_start_body():
     """task_start 逻辑体（收拢为函数以便顶层统一兜底，见 task_start）。"""
     app_utils.clear_graceful_stop()  # 新任务进程默认无自动关机优雅停止请求
+    from src import __version__ as _task_version  # 版本号唯一来源（src/__init__.py）
     log("业务进程已建立，开始执行自动化任务...", "SYS")
+    log(f"[版本] 当前版本 v{_task_version}", "SYS")
     log(f"[日志] 本地日志文件: {log_file_path()}", "SYS")
     modes = load_selected_modes()  # 选中任务列表（按面板勾选，固定顺序执行）
     use_sheyaoxiang = load_use_sheyaoxiang()
@@ -485,9 +487,10 @@ def _task_start_body():
             log("[检查] 未登录，跳过清屏/摄妖香/玄枢轶闻/血蓝条检查", "WARN")
 
         # 2.5 清屏（通用设置开关，默认开启）：
-        #     Alt+6 屏蔽非队伍玩家 + Alt+5 屏蔽摊位，供后续任务干净执行。
-        #     窗口句柄与角色均未变化时跳过（屏蔽状态在游戏侧持续，
-        #     重复按键无收益且有误触风险；换窗口/换角色自动重新清屏）
+        #     打开小地图勾选下方三个选项后关闭小地图 + Alt+6 屏蔽非队伍
+        #     玩家 + Alt+5 屏蔽摊位，供后续任务干净执行。
+        #     窗口句柄与角色均未变化时跳过（屏蔽/选项状态在游戏侧持续，
+        #     重复操作无收益且有误触风险；换窗口/换角色自动重新清屏）
         if logged_in and load_clear_screen():
             if app_utils.clear_screen_skip(main_win):
                 log("[清屏] 窗口与角色未变化，跳过启动清屏", "INFO")

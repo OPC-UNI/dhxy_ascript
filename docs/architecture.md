@@ -1272,7 +1272,7 @@ flowchart LR
 | `src/device/silent_click.py` | Win32 消息点击/按键/文本/Tab 条切换 | `send_silent_click`、`send_silent_hotkey`、`send_silent_text`、`send_silent_tab_click` |
 | `src/device/bag.py` | 背包开合、物品检索、摄妖香 | `open_bag`、`find_item_with_slots`、`use_sheyaoxiang_if_due` |
 | `src/device/zuoqi.py` | 飞行驭器面板、飞行/降落状态 | `open_feixingyuqi_panel`、`ensure_landed`、`ensure_flying` |
-| `src/device/clear_screen.py` | 启动清屏 Alt+6 / Alt+5 / 收起侧栏 | `run_clear_screen` |
+| `src/device/clear_screen.py` | 启动清屏 小地图下方三个选项勾选 / Alt+6 / Alt+5 / 收起侧栏 | `run_clear_screen` |
 | `src/device/repair.py` | 自动修理：场次判断、寻路、NPC 对话 | `is_due`、`record_battle`、`auto_repair` |
 | `src/device/binding.py` | 窗口绑定短文案（服务器+角色名） | `bound_short_label`、`bound_label_from_binding` |
 | `src/device/progress.py` | 任务进度汇总（当天次数/上限/百分比） | `task_progress_summary` |

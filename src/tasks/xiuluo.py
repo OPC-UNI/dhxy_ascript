@@ -2830,11 +2830,14 @@ def _nudge_aside_via_map(win, dest, cur, attempt):
             f"回退屏幕步点", "INFO")
         return None, None, ""
     # 轻推后地图保持打开（start_navigation 只点图不等到达）：走完必须关闭，
-    # 残留地图会盖住后续标记/名字识别；异常（含用户中断）同样收尾
+    # 残留地图会盖住后续标记/名字识别；异常（含用户中断）同样收尾。
+    # trusted_mini=True：start_navigation 成功即确认地图窗口在场（搜索条
+    # 定位成功）——凤巢/龙窟层内小地图筛选行识别不出，不传会被结构校验
+    # 误判「疑似误检」而静默不关（2026-12-24 12:20 实机教训）
     try:
         state, pos = _wait_step_movement(win, cur)
     finally:
-        game_map.close_maps(win, quiet=True)
+        game_map.close_maps(win, quiet=True, trusted_mini=True)
     return state, pos, f"地图点 ({nx},{ny})"
 
 

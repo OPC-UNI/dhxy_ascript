@@ -325,7 +325,9 @@ class FleetApiMixin(ControlHost):
             status = (debug_overlay.read_runtime_status(rid)
                       if rid and (not role_running or running) else None)
             prog = progress.task_progress_summary(rid) if rid else None
-            scheme = schemes.active_name(rid) if rid else ""
+            sch_info = (schemes.active_info(rid) if rid
+                        else {"name": "", "tasks": []})
+            scheme = sch_info.get("name") or ""
             window_busy = bool(hwnd and hwnd in hwnd_busy and not running)
             can_start = bool(row.get("enabled") and row.get("live")
                              and row.get("logged_in") and rid
@@ -340,6 +342,7 @@ class FleetApiMixin(ControlHost):
                              "can_stop": running,
                              "window_busy": window_busy,
                              "scheme": scheme,
+                             "scheme_tasks": sch_info.get("tasks") or [],
                              "status": status,
                              "progress": prog})
         rows = enriched

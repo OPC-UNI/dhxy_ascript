@@ -1,7 +1,14 @@
 """启动清屏：Alt+6 屏蔽非队伍玩家 + Alt+5 屏蔽摊位 + 收起游戏活动侧栏
-（通用设置开关，默认开启）。
++ 打开小地图勾选下方三个选项后关闭小地图（通用设置开关，默认开启）。
 
 每个任务启动时执行一次（main.task_start 在登录检查后调用）。
+
+小地图下方三个选项（2026-12-25 用户规则）：「开启孔明灯、飞行旗快捷
+传送」「点任务追踪不弹小地图」「切场景自动关闭小地图」是任务寻路/开图
+链路依赖的游戏内设置（README 原为手动准备项）。清屏时打开小地图 → 确保
+三项全部勾选 → 无论勾选成败都关闭小地图（残留小地图会遮挡任务画面）。
+与 Alt+6/5 同一节奏：随启动清屏每窗口/角色首次启动执行一次（清屏幂等
+标记跳过）；无小地图场景（室内等）按场景不适用跳过、不算失败。
 
 活动侧栏（2026-11-04）：左边缘固定图标两态——展开态 game_activity_open
 （16px 带边框盒）点击一次切换为收起态 game_activity_close（14px 窄条，
@@ -222,10 +229,53 @@ def ensure_activity_closed(win):
     return False, "点击后未确认活动侧栏收起（2s 内未见收起态）"
 
 
-def run_clear_screen(win):
-    """启动清屏：Alt+6 屏蔽非队伍玩家 + Alt+5 屏蔽摊位 + 收起游戏活动
-    侧栏。返回 (成功, 描述)。
+def ensure_minimap_options(win):
+    """清屏·小地图下方三个选项：打开小地图 → 确保三项勾选 → 关闭小地图。
 
+    与 Alt+6/5 同一节奏：只在启动清屏里执行——main 按「窗口句柄+角色」
+    幂等跳过（clear_screen_skip / clear_screen_mark），每个窗口首次启动
+    清屏时执行一次，窗口/角色未变不再重复（用户 2026-12-25 规则）。
+    小地图窗口打开后恢复默认位置（2026-11-16 用户规则）；三个选项
+    （开启孔明灯、飞行旗快捷传送 / 点任务追踪不弹小地图 / 切场景自动
+    关闭小地图）在任务寻路/开图链路中被依赖。无论勾选成败都在 finally
+    关闭小地图（残留小地图遮挡任务识别与点击）。
+    小地图打不开（室内场景等无小地图场景）或选项区识别不到（布局不符）
+    按「场景不适用」跳过返回成功（同活动侧栏图标不可见跳过），不阻断
+    清屏幂等标记；已识别到勾选框但点击后仍未勾选才算失败（同 Alt+6
+    按键后未确认生效，不写幂等标记、下次启动清屏重试）。
+    close_mini_map 的 trusted 门：勾选成功说明选项区结构已识别（确有
+    小地图在场），跳过结构校验直接关闭；未成功则走结构校验，避免把
+    世界画面误检当成打开的小地图而误按 Alt+1 切换。返回 (成功, 描述)。
+    """
+    ok_open, info_open = game_map.open_mini_map(win)
+    if not ok_open:
+        return True, f"小地图未打开（{info_open}），跳过小地图选项检查"
+    ok, info = False, "小地图选项检查未完成"
+    detected = True
+    try:
+        ok, info = game_map.ensure_minimap_options(win)
+        if not ok:
+            # 复检必须在关闭小地图之前：关图后选项区自然识别不到
+            frame = win.capture(force_activate=False)
+            detected = (frame is not None
+                        and game_map.minimap_option_boxes(frame) is not None)
+    finally:
+        close_ok, close_info = game_map.close_mini_map(win, trusted=bool(ok))
+    if not ok and not detected:
+        # 选项区识别不到 = 布局不符/渲染中（场景不适用），按跳过处理；
+        # 识别到勾选框但点击未生效才是真失败（不写幂等标记，下次重试）
+        return True, f"{info}，跳过小地图选项检查"
+    if not close_ok:
+        return False, f"{info}；{close_info}"
+    return ok, info
+
+
+def run_clear_screen(win):
+    """启动清屏：小地图下方三个选项勾选（开图→勾选→关图）+ Alt+6 屏蔽
+    非队伍玩家 + Alt+5 屏蔽摊位 + 收起游戏活动侧栏。返回 (成功, 描述)。
+
+    小地图选项先做：Alt+5/6 的中央飘字会落在小地图窗口区域，先勾选
+    并关图再做飘字判定，互不干扰。
     物理路径：执行前激活游戏窗口并校验前台——热键经前台窗口送达，
     游戏未置前时按键无效甚至触发其他窗口的快捷键，此时直接跳过。
     静默操作：按键走消息投递（无需前台），飘字 OCR 判定照常；
@@ -240,9 +290,11 @@ def run_clear_screen(win):
                 return False, "游戏窗口未在前台（激活失败），跳过清屏"
         except Exception as e:
             log(f"[清屏] 前台检查异常: {e}", "WARN")
+    ok_opt, info_opt = ensure_minimap_options(win)
     ok6, info6 = _ensure_hotkey_on(win, "6", "player_ok", "player_cancel",
                                    "屏蔽玩家")
     ok5, info5 = _ensure_hotkey_on(win, "5", "stall_ok", "stall_cancel",
                                    "屏蔽摊位")
     ok_act, info_act = ensure_activity_closed(win)
-    return ok6 and ok5 and ok_act, f"{info6}；{info5}；{info_act}"
+    return (ok_opt and ok6 and ok5 and ok_act,
+            f"{info_opt}；{info6}；{info5}；{info_act}")

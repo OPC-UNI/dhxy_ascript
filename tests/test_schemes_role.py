@@ -33,5 +33,16 @@ def test_apply_writes_role_settings(scheme_env):
     assert role_settings.get("use_sheyaoxiang") is False
     # 未提供的键补默认值
     assert role_settings.get("task_count_修罗") == 90
+    # 方案任务摘要（局域网看板逐行展示方案内任务）：按活动方案快照解析
+    schemes.bootstrap_current_role()
+    info = schemes.active_info()
+    assert info == {"name": "默认",
+                    "tasks": [{"mode": "修罗", "count": 90}]}
+    assert schemes.task_plans()["默认"] == [{"mode": "修罗", "count": 90}]
+    # 缺失方案文件时回默认方案（五环 ×2），不主动创建文件
+    assert _path(scheme_env, "9999").exists() is False
+    assert schemes.active_info("9999") == {
+        "name": "默认", "tasks": [{"mode": "五环", "count": 2}]}
+    assert _path(scheme_env, "9999").exists() is False
 
 

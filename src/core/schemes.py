@@ -478,6 +478,60 @@ def active_name(role=None):
     return _get_data().get("active")
 
 
+def _task_plan_of(snapshot):
+    """方案快照 → 任务计划摘要 [{"mode": mode, "count": count}, ...]。
+
+    只依赖快照里的 task_modes / task_count_<mode>；缺失/脏值按默认值与
+    上限规整（与 settings.load_task_counts 同口径），供局域网看板逐行
+    展示「方案里配了哪些任务」而不必再读角色 settings。
+    """
+    cw = _settings()
+    if not isinstance(snapshot, dict):
+        snapshot = {}
+    raw_modes = snapshot.get(cw._MODES_KEY)
+    if not isinstance(raw_modes, list):
+        raw_modes = list(cw._DEFAULT_MODES)
+    modes = cw._sanitize_modes(raw_modes)
+    plan = []
+    for mode in modes:
+        key = cw._COUNT_KEYS.get(mode)
+        default = cw.TASK_COUNT_DEFAULTS.get(mode, 0)
+        raw = snapshot.get(key, default) if key else default
+        try:
+            count = max(0, int(raw))
+        except (TypeError, ValueError):
+            count = default
+        try:
+            count = cw._clamp_count(mode, count)
+        except Exception:
+            count = max(0, count)
+        plan.append({"mode": mode, "count": count})
+    return plan
+
+
+def active_info(role=None):
+    """活动方案名 + 该方案配置的任务摘要（一次读盘，看板逐行用）。
+
+    文件缺失时按默认方案（「默认」+ 五环）返回，不主动落盘。
+    """
+    data = _load(role)
+    if data is None:
+        data = _default_data()
+    active = data.get("active") or DEFAULT_SCHEME_NAME
+    return {"name": active, "tasks": _task_plan_of(data.get(active))}
+
+
+def task_plans():
+    """当前角色全部方案的任务摘要：{方案名: [{"mode", "count"}, ...]}。"""
+    data = _get_data()
+    out = {}
+    for name, snapshot in data.items():
+        if name == "active" or not isinstance(snapshot, dict):
+            continue
+        out[name] = _task_plan_of(snapshot)
+    return out
+
+
 def switch_scheme(name):
     """切换到目标方案。
 

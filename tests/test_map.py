@@ -233,6 +233,29 @@ def _minimap_filter_frame(checked, putong_checked=False):
     return cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
 
 
+def _minimap_options_pil(checked=(True, True, True), wrapped=False,
+                         row_y=667):
+    """合成小地图帧 + 筛选行下方三个选项勾选框（2026-12-25 实机几何）。
+
+    宽窗一行三框：x=463/646/793、y=row_y+23；窄窗换行两行：第一行
+    x=554/701（y+23）、第二行 x=610（y+42）。勾选态画框内近白像素。
+    """
+    from PIL import ImageDraw
+    im = make_minimap_window_pil(row_y=row_y).copy()
+    draw = ImageDraw.Draw(im)
+    draw.rectangle([320, row_y + 13, 1000, row_y + 55],
+                   fill=(95, 110, 105))
+    if wrapped:
+        centers = [(554, row_y + 23), (701, row_y + 23), (610, row_y + 42)]
+    else:
+        centers = [(463, row_y + 23), (646, row_y + 23), (793, row_y + 23)]
+    for (cx, cy), on in zip(centers, checked):
+        draw.rectangle([cx - 8, cy - 8, cx + 8, cy + 8], fill=(40, 40, 40))
+        if on:
+            draw.rectangle([cx - 3, cy - 3, cx, cy], fill=(235, 235, 235))
+    return im
+
+
 def test_near_and_still_requires_same_position(monkeypatch):
     """附近且两次读数相同才算站定；移动中/不在附近/读不到都不成立。"""
     seq = [("长安", 130, 128), ("长安", 130, 128)]
@@ -256,7 +279,7 @@ def test_near_and_still_requires_same_position(monkeypatch):
 
 
 def test_uncheck_minimap_task_filter_clicks_when_checked(monkeypatch):
-    """已勾选 → 点「任务」勾选框 → 复检未勾选；点击点在第 4 个框。"""
+    """小地图底部行：任务筛选取消勾选、公开版筛选、下方三个选项与清屏步骤。"""
     frames = [_minimap_filter_frame(checked=True),
               _minimap_filter_frame(checked=False)]
     imgs = [Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))
@@ -321,5 +344,104 @@ def test_uncheck_minimap_task_filter_clicks_when_checked(monkeypatch):
     monkeypatch.setattr(map_nav, "_task_filter_box", lambda img: None)
     ok, info = map_nav.set_minimap_task_filter(_Win2(), False)
     assert not ok and clicks2 == []
+
+    # ---- 小地图下方三个选项（清屏自动勾选，2026-12-25）----
+    # 宽窗一行三框 / 窄窗换行 2+1 框；勾选态由框内近白像素判定
+    boxes = game_map.minimap_option_boxes(_minimap_options_pil())
+    assert boxes == [(True, 463, 690), (True, 646, 690), (True, 793, 690)]
+    wrapped = _minimap_options_pil(checked=(True, False, True), wrapped=True)
+    assert game_map.minimap_option_boxes(wrapped) == [
+        (True, 554, 690), (False, 701, 690), (True, 610, 709)]
+
+    # ensure_minimap_options：只点未勾选的框（点击后翻转状态即视为生效）
+    monkeypatch.setattr(game_map, "time", _Clock())
+    monkeypatch.setattr(game_map, "log", lambda *a, **k: None)
+
+    class _OptWin:
+        def __init__(self, checked=(True, False, True), click_works=True):
+            self.state = list(checked)
+            self.click_works = click_works
+
+        def capture(self, force_activate=False):
+            return _minimap_options_pil(checked=tuple(self.state))
+
+    opt_clicks = []
+
+    def fake_opt_click(w, x, y, **k):
+        opt_clicks.append((x, y))
+        if w.click_works:
+            for i, center in enumerate(((463, 690), (646, 690), (793, 690))):
+                if (x, y) == center:
+                    w.state[i] = not w.state[i]
+
+    monkeypatch.setattr(game_map, "human_click", fake_opt_click)
+    ok, info = game_map.ensure_minimap_options(_OptWin())
+    assert ok is True and "已全部勾选" in info
+    assert opt_clicks == [(646, 690)]
+
+    # 点击不生效：同框重试有限次后失败（不会把已勾选的再点取消）
+    opt_clicks.clear()
+    ok, _info = game_map.ensure_minimap_options(_OptWin(click_works=False))
+    assert ok is False and len(opt_clicks) == game_map.MINIMAP_OPTION_MAX_CLICKS
+
+    # 未打开小地图（无筛选行）→ 不识别，确保函数不盲点
+    blank = Image.new("RGB", (1378, 831))
+    assert game_map.minimap_option_boxes(blank) is None
+    blank_win = type("_BlankWin", (), {
+        "capture": lambda self, force_activate=False: blank})()
+    opt_clicks.clear()
+    ok_blank, info_blank = game_map.ensure_minimap_options(blank_win)
+    assert ok_blank is False and "未识别" in info_blank and opt_clicks == []
+
+    # ---- 清屏步骤编排：开图 → 勾选 → 关图（同 Alt+6 幂等节奏；无图跳过）----
+    from src.device import clear_screen
+    calls3 = []
+    win_stub = type("_WinStub", (), {
+        "capture": lambda self, force_activate=False:
+            calls3.append("capture") or object()})()
+
+    def fake_open(win):
+        calls3.append("open")
+        return True, "小地图已打开"
+
+    def fake_ensure_ok(win, img=None):
+        calls3.append("ensure")
+        return True, "小地图下方三个选项已勾选"
+
+    def fake_close(win, quiet=False, guard_map=None, trusted=False):
+        calls3.append(("close", trusted))
+        return True, "小地图已关闭"
+
+    monkeypatch.setattr(clear_screen.game_map, "open_mini_map", fake_open)
+    monkeypatch.setattr(clear_screen.game_map, "ensure_minimap_options",
+                        fake_ensure_ok)
+    monkeypatch.setattr(clear_screen.game_map, "close_mini_map", fake_close)
+    ok, info = clear_screen.ensure_minimap_options(win_stub)
+    assert ok is True and calls3 == ["open", "ensure", ("close", True)]
+    # 选项区识别不到（布局不符/场景不适用）：按跳过返回成功，不阻断清屏
+    # 幂等标记；仍关闭小地图（trusted=False 走结构校验防误检切换）
+    calls3.clear()
+    monkeypatch.setattr(
+        clear_screen.game_map, "ensure_minimap_options",
+        lambda win, img=None: calls3.append("ensure") or (False, "选项区未识别"))
+    monkeypatch.setattr(clear_screen.game_map, "minimap_option_boxes",
+                        lambda frame: None)
+    ok, info = clear_screen.ensure_minimap_options(win_stub)
+    assert ok is True and "跳过" in info
+    assert calls3 == ["open", "ensure", "capture", ("close", False)]
+    # 识别到勾选框但点击未生效（真失败）：不写幂等标记，下次启动清屏重试
+    calls3.clear()
+    monkeypatch.setattr(clear_screen.game_map, "minimap_option_boxes",
+                        lambda frame: [(False, 463, 690), (True, 646, 690),
+                                       (True, 793, 690)])
+    ok, _info = clear_screen.ensure_minimap_options(win_stub)
+    assert ok is False
+    assert calls3 == ["open", "ensure", "capture", ("close", False)]
+    # 开图失败（室内等无小地图场景）：跳过且不算失败，不勾选也不关图
+    calls3.clear()
+    monkeypatch.setattr(clear_screen.game_map, "open_mini_map",
+                        lambda win: (False, "点击后小地图未打开"))
+    ok, info = clear_screen.ensure_minimap_options(win_stub)
+    assert ok is True and "跳过" in info and calls3 == []
 
 

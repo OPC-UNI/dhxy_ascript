@@ -143,7 +143,15 @@ class _ControlLanHost:
         return self._cw.get_fleet_state()
 
     def schemes(self):
-        return self._cw.get_schemes()
+        base = self._cw.get_schemes() or {}
+        try:
+            from ..core import schemes as core_schemes
+            plans = core_schemes.task_plans()
+        except Exception:
+            plans = {}
+        out = dict(base)
+        out["tasks"] = plans
+        return out
 
     # ---- 动作（全部走面板既有入口与护栏） ----
 

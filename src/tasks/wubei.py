@@ -576,6 +576,8 @@ _rejoin_deferred = False        # 队员归队推迟：战斗失败恢复后队�
                                 # 领取点（已在宝象国）后清除
 _manual_reclaim_pending = False  # 手动寻路无法推进（暗雷/锁妖网或回合失败）：
                                 # 下一轮强制走领取/替换分支，防每轮手动回合空转
+_manual_reclaim_normal = False  # 本次手动重领请求来自任务识别（暗雷/锁妖网类
+                                # 任务，属正常重领流程，日志按 SYS 不按 WARN）
 _battle_recovery_pending = False  # 战斗失败恢复未完成（回宝象国失败）：下一轮
                                 # 先重试恢复，不得回到任务跟踪（旧任务仍在
                                 # 追踪，继续跟踪会反复打同一任务）
@@ -2293,8 +2295,8 @@ _STEP_ASIDE_BATTLE = "走开重扫途中进入战斗"  # 哨兵：调用方等�
 _phase_tag = "[五倍][手动]"  # 阶段日志标签（统一显形镜引擎自动寻路调用时临时切 "[五倍]"）
 
 
-def _manual_phase(msg):
-    log(f"{_phase_tag} {msg}", "SYS")
+def _manual_phase(msg, level="SYS"):
+    log(f"{_phase_tag} {msg}", level)
 
 
 def _manual_close_task_panel(win):
@@ -2639,11 +2641,13 @@ def _manual_nudge_aside_via_map(win, dest, cur, attempt):
         _manual_phase(f"按 ({nx},{ny}) 点地图轻推失败（{info}），回退屏幕步点")
         return None, None, ""
     # 轻推后地图保持打开（start_navigation 只点图不等到达）：走完必须
-    # 关闭，残留地图会盖住后续模板/名字识别；异常同样收尾
+    # 关闭，残留地图会盖住后续模板/名字识别；异常同样收尾。
+    # trusted_mini=True：导航成功即确认地图窗口在场，凤巢/龙窟层内小地图
+    # 筛选行识别不出（同修罗 _nudge_aside_via_map）
     try:
         state, pos = _manual_wait_step_movement(win, cur)
     finally:
-        game_map.close_maps(win, quiet=True)
+        game_map.close_maps(win, quiet=True, trusted_mini=True)
     return state, pos, f"地图点 ({nx},{ny})"
 
 
@@ -3325,7 +3329,8 @@ def _manual_nav_round(win, pre_result=None):
     返回 (ok, info)；ok=True 表示任务已完成且 _fight_via_kanda 已置位，
     主循环继续走返程；ok=False 由主循环做失败恢复/重新领取。
     """
-    global _fight_via_kanda, _manual_reclaim_pending, _manual_xj_spot_confirmed
+    global _fight_via_kanda, _manual_reclaim_pending, \
+        _manual_reclaim_normal, _manual_xj_spot_confirmed
     _fight_via_kanda = False
     xj_leg = 0
     result = pre_result
@@ -3353,6 +3358,7 @@ def _manual_nav_round(win, pre_result=None):
             # 暗雷/锁妖网无法手动推进：置位下一轮强制重新领取替换，
             # 防强制手动寻路时任务一直在追踪、每轮手动回合空转
             _manual_reclaim_pending = True
+            _manual_reclaim_normal = True
             return False, f"任务需重新领取替换: {rec.get('reclaim_reason')}"
         if not _kuimulang_on and _manual_is_kuimulang(rec):
             # 领取奎木狼开关关闭（用户设置）：与跟随期 ReplaceTaskError
@@ -4466,6 +4472,7 @@ def run_loop(win, cycle_interval=1.0):
     global _fight_via_kanda, _battle_failed_reason, _battle_failed_reclaim, \
         _rejoin_deferred, _battle_recovery_pending, _team_checked, \
         _task_gone_last_round, _xj_need_replace, _manual_reclaim_pending, \
+        _manual_reclaim_normal, \
         _replace_fail_streak, _hpg_task_seen, _shout_text, _returned_last_round, \
         _kuimulang_on, _last_replace_at
     max_rounds = load_task_counts().get(TASK_MODE, 0)
@@ -4676,7 +4683,9 @@ def run_loop(win, cycle_interval=1.0):
             # 实机——回城后领取被「队伍人数不足」打断，标记被消费后下一轮
             # 按「已有任务」续跑打过期的失败任务，人补齐也不重领）
             manual_reclaim = _manual_reclaim_pending
+            manual_reclaim_normal = _manual_reclaim_normal
             _manual_reclaim_pending = False  # 消费手动寻路重领请求
+            _manual_reclaim_normal = False
             kuimulang_replace = kuimulang and not _kuimulang_on
             need_replace = (task_exists and (suoyaowang or kuimulang_replace
                                              or xj_replace or battle_replace)) \
@@ -4714,8 +4723,13 @@ def run_loop(win, cycle_interval=1.0):
                     elif battle_replace:
                         log("[五倍] 战斗失败，重新领取替换任务", "WARN")
                     elif manual_reclaim:
-                        log("[五倍][手动] 手动寻路无法推进（暗雷/锁妖网"
-                            "或回合失败），重新领取替换任务", "WARN")
+                        if manual_reclaim_normal:
+                            # 暗雷/锁妖网类任务识别后重领：正常流程非告警
+                            log("[五倍][手动] 任务为暗雷/锁妖网类，"
+                                "重新领取替换任务", "SYS")
+                        else:
+                            log("[五倍][手动] 手动寻路无法推进（暗雷/锁妖网"
+                                "或回合失败），重新领取替换任务", "WARN")
                     else:
                         log("[五倍] 显形镜任务按钮点击失败，重新领取替换任务", "WARN")
                 if _task_gone_last_round:
@@ -4945,10 +4959,11 @@ def run_loop(win, cycle_interval=1.0):
                         task_panel.close_task_panel(win)
                         if mrec.get("kind") == demon_task.KIND_RECLAIM:
                             _manual_reclaim_pending = True
+                            _manual_reclaim_normal = True
                             log(f"[五倍][手动] 任务需重新领取替换"
                                 f"（{mrec.get('reclaim_reason')}），"
                                 f"本轮不做巫医/修理，下一轮重领",
-                                "WARN")
+                                "SYS")
                             time.sleep(cycle_interval)
                             continue
                         if not _kuimulang_on and _manual_is_kuimulang(mrec):
@@ -5044,9 +5059,13 @@ def run_loop(win, cycle_interval=1.0):
                     # 手动回合失败（寻路/模板未出现等）：下一轮强制走
                     # 领取/替换分支重新领取，防对着同一任务无限重试手动
                     # 链路（五倍不取消任务，重领即替换；与无追踪模式
-                    # 「失败下一轮重新领取」同语义）
+                    # 「失败下一轮重新领取」同语义）。回合内已按任务
+                    # 识别（暗雷/锁妖网）置过重领请求时保留其正常标记
+                    if not _manual_reclaim_pending:
+                        _manual_reclaim_normal = False
                     _manual_reclaim_pending = True
-                log(f"[五倍] {info}", "WARN")
+                log(f"[五倍] {info}",
+                    "SYS" if _manual_reclaim_normal else "WARN")
                 time.sleep(cycle_interval)
                 continue
             # 5. 返程：战斗结束且任务追踪中确实没有任务才返程（用户确认：

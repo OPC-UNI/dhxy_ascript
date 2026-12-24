@@ -1472,6 +1472,183 @@ def minimap_filter_boxes(img):
     return [(state, int(x), int(y)) for state, _score, x, y in merged]
 
 
+# ---- 小地图下方三个选项（启动清屏自动勾选，2026-12-25 实机标定）----
+# 小地图底部筛选行（全部/传送/普通/任务/商业）下方另有三个选项勾选框：
+# 「开启孔明灯、飞行旗快捷传送」「点任务追踪不弹小地图」「切场景自动关闭
+# 小地图」（README 原作为游戏内手动准备项）。勾选框是 17x17 深色圆角方框，
+# 框内白色对勾=已勾选（框内近白像素实测 14~15 个，未勾选 0 个）。
+# 窗口宽度不同时选项自动换行（2026-12-25 跨场景帧回归：长安/洛阳/狮驼岭/
+# 高级庭院/龙窟层内图为一行三框 y=筛选行+23、x=463/646/793；窄窗蟠桃园为
+# 两行 2+1 框：第一行 y+23 x=554/701、第二行 y+42 x=610）。因此识别不绑
+# 死 x/行数，只按「筛选行下方 1~2 行的 3 个同规格深色方框」定位——清屏只
+# 需三项全部勾选，不要求选项名与位置对应。
+# 深色连通域灰度上限（60 帧跨场景扫描：60~65 恒检出恰好 3 框，宽窗/窄窗/
+# 庭院/层内小图一致；逐级兜底阈值防个别场景亮度偏差）。
+MINIMAP_OPTION_DARK_THRESHOLDS = (62, 65, 60)
+MINIMAP_OPTION_BOX_SIZE = (15, 20)   # 勾选框宽高范围（实测恒 17x17）
+MINIMAP_OPTION_BOX_MIN_AREA = 150    # 深色连通域最小面积（实测 221~284）
+MINIMAP_OPTION_WHITE_LEVEL = 180     # 对勾近白灰度阈值
+MINIMAP_OPTION_WHITE_MIN = 4         # 框内近白像素 ≥4 = 已勾选（实测 14 vs 0）
+MINIMAP_OPTION_INSET = 2             # 框内取样内缩（避开边框与相邻文字）
+MINIMAP_OPTION_BAND_X = (300, 1005)  # 选项区横向搜索带（绝对坐标）
+MINIMAP_OPTION_ROW1_DY = (12, 34)    # 选项首行纵向带（相对筛选行中心）
+MINIMAP_OPTION_ROW2_DY = (34, 52)    # 换行第二行纵向带
+MINIMAP_OPTION_CLICK_WAIT = 0.4      # 点击勾选框后等待渲染（秒）
+MINIMAP_OPTION_POLL = 0.3            # 轮询间隔（秒）
+MINIMAP_OPTION_VERIFY_TIMEOUT = 1.5  # 单次点击后等待勾选态轮询上限（秒）
+MINIMAP_OPTION_MAX_CLICKS = 2        # 单个勾选框最多点击次数（未生效重试）
+
+
+def _minimap_option_row_boxes(rgb, thr, row_y, dy0, dy1):
+    """在筛选行下方一条横带内识别选项勾选框，返回 [(是否勾选, cx, cy), ...]。
+
+    深色方框（灰度 < thr）连通域按尺寸/面积筛选，框内（内缩 2px）近白
+    像素数判勾选态；结果按 x 排序。
+    """
+    x0 = max(0, MINIMAP_OPTION_BAND_X[0])
+    x1 = min(rgb.shape[1], MINIMAP_OPTION_BAND_X[1])
+    y0 = max(0, int(row_y) + dy0)
+    y1 = min(rgb.shape[0], int(row_y) + dy1)
+    if x1 <= x0 or y1 <= y0:
+        return []
+    g = rgb[y0:y1, x0:x1].astype(np.float32).mean(axis=2)
+    mask = (g < thr).astype(np.uint8)
+    n, _labels, stats, _cents = cv2.connectedComponentsWithStats(mask, 8)
+    wmin, wmax = MINIMAP_OPTION_BOX_SIZE
+    inset = MINIMAP_OPTION_INSET
+    out = []
+    for i in range(1, n):
+        bx, by, bw, bh, area = stats[i]
+        if not (wmin <= bw <= wmax and wmin <= bh <= wmax):
+            continue
+        if area < MINIMAP_OPTION_BOX_MIN_AREA:
+            continue
+        inner = g[by + inset:by + bh - inset, bx + inset:bx + bw - inset]
+        white = int((inner >= MINIMAP_OPTION_WHITE_LEVEL).sum())
+        cx = int(x0 + int(bx) + int(bw) // 2)
+        cy = int(y0 + int(by) + int(bh) // 2)
+        out.append((white >= MINIMAP_OPTION_WHITE_MIN, cx, cy))
+    out.sort(key=lambda b: b[1])
+    return out
+
+
+def minimap_option_boxes(img):
+    """定位小地图底部筛选行下方的三个选项勾选框。
+
+    img 为 PIL（RGB）帧或 RGB ndarray。返回 [(是否勾选, cx, cy), ...]
+    （按 (y, x) 排序，三项齐全才是合法结果）；小地图未打开或选项区
+    未识别返回 None。识别只依赖筛选行锚点 + 深色方框外观（见顶部注释）。
+    """
+    if img is None:
+        return None
+    try:
+        filters = minimap_filter_boxes(img)
+        if not filters:
+            return None
+        row_y = int(filters[0][2])
+        rgb = np.asarray(img)[:, :, :3]
+        for thr in MINIMAP_OPTION_DARK_THRESHOLDS:
+            row1 = _minimap_option_row_boxes(
+                rgb, thr, row_y, *MINIMAP_OPTION_ROW1_DY)
+            if len(row1) == 3:
+                return sorted(row1, key=lambda b: (b[2], b[1]))
+            if len(row1) == 2:
+                # 换行布局：首行 2 框 + 第二行 1 框（首行已齐全时不扫
+                # 第二行，避免宽窗下方世界画面的深色块误入）
+                row2 = _minimap_option_row_boxes(
+                    rgb, thr, row_y, *MINIMAP_OPTION_ROW2_DY)
+                if len(row2) == 1:
+                    return sorted(row1 + row2, key=lambda b: (b[2], b[1]))
+        return None
+    except Exception:  # noqa: BLE001 —— 识别辅助异常按未识别处理
+        return None
+
+
+def _wait_minimap_option_checked(win, idx):
+    """点击后轮询等待第 idx 个选项勾选态出现（直接信号；超时 False）。"""
+    deadline = time.time() + MINIMAP_OPTION_VERIFY_TIMEOUT
+    while True:
+        img = win.capture(force_activate=False)
+        if img is not None:
+            boxes = minimap_option_boxes(img)
+            if boxes is not None and len(boxes) == 3 and boxes[idx][0]:
+                return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(MINIMAP_OPTION_POLL)
+
+
+def ensure_minimap_options(win, img=None):
+    """确保小地图下方三个选项全部勾选（清屏流程用；小地图须已打开）。
+
+    逐项检查未勾选的勾选框：每次点击前用新帧复核「仍识别出 3 个框且
+    目标框仍未勾选」，点击后轮询勾选态出现；未生效才重点（同一框最多
+    MINIMAP_OPTION_MAX_CLICKS 次，避免把已勾选的又点成取消）。最后整帧
+    复检三项均已勾选。识别不到选项区不盲点，直接返回失败。
+    返回 (是否全部勾选, 描述)；异常不向上抛（不中断清屏流程）。
+    """
+    try:
+        return _ensure_minimap_options(win, img)
+    except Exception as e:  # noqa: BLE001 —— 清屏辅助不得打断任务启动
+        return False, f"小地图选项检查异常: {e}"
+
+
+def _ensure_minimap_options(win, img=None):
+    if img is None:
+        img = win.capture(force_activate=False)
+    if img is None:
+        return False, "小地图选项检查失败：截图失败"
+    boxes = minimap_option_boxes(img)
+    if boxes is None:
+        # 刚打开小地图时选项区可能尚未渲染（筛选行渲染延迟 ~0.9s），短轮询
+        for _ in range(3):
+            time.sleep(MINIMAP_OPTION_POLL)
+            img = win.capture(force_activate=False)
+            if img is not None:
+                boxes = minimap_option_boxes(img)
+                if boxes is not None:
+                    break
+    if boxes is None:
+        return False, "小地图选项区未识别（小地图未打开或布局不符）"
+    clicks = 0
+    for idx in range(3):
+        if boxes[idx][0]:
+            continue
+        done = False
+        for _ in range(MINIMAP_OPTION_MAX_CLICKS):
+            img = win.capture(force_activate=False)
+            if img is None:
+                break
+            cur = minimap_option_boxes(img)
+            if cur is None:
+                break
+            if cur[idx][0]:
+                done = True
+                break
+            _checked, cx, cy = cur[idx]
+            human_click(win, cx, cy)
+            clicks += 1
+            log(f"[地图] 小地图下方选项 {idx + 1} 未勾选，"
+                f"点击勾选框 @({cx},{cy})", "SYS")
+            time.sleep(MINIMAP_OPTION_CLICK_WAIT)
+            if _wait_minimap_option_checked(win, idx):
+                done = True
+                break
+        if not done:
+            return False, f"小地图下方选项勾选未生效（第 {idx + 1} 个勾选框）"
+    img = win.capture(force_activate=False)
+    final = minimap_option_boxes(img) if img is not None else None
+    if final is None:
+        return False, "小地图选项复检失败：选项区未识别"
+    unchecked = [i + 1 for i, b in enumerate(final) if not b[0]]
+    if unchecked:
+        return False, ("小地图下方选项未全部勾选（第 "
+                       f"{'/'.join(str(i) for i in unchecked)} 个勾选框）")
+    if clicks == 0:
+        return True, "小地图下方三个选项已勾选"
+    return True, f"小地图下方三个选项已全部勾选（点击 {clicks} 次）"
+
+
 # 刚开图快速路径（confirm_wait=0）等筛选行渲染的轮询上限（秒）：
 # minimap_filter_boxes 注释实测「地图刚打开时筛选行可能尚未渲染」，
 # uncheck_minimap_task_filter 短轮询 ~0.9s；close_mini_map 常规路径

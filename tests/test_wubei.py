@@ -425,7 +425,7 @@ def _step_aside_env(monkeypatch, pos, after_pos, tpl_pts=(), named=(),
 
     monkeypatch.setattr(wubei.map_nav, "start_navigation", _nav)
     monkeypatch.setattr(wubei.game_map, "close_maps",
-                        lambda w, quiet=False: None)
+                        lambda w, quiet=False, trusted_mini=False: None)
     monkeypatch.setattr(wubei, "_manual_wait_step_movement",
                         lambda w, start: ("settled", after_pos))
     monkeypatch.setattr(wubei.game_map, "match_frame_all",

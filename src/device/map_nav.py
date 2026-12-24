@@ -2137,7 +2137,9 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
 
     timing：可选 dict，写入分阶段耗时（当前只有 layer_entry=点层块后
     等待进入目标层的秒数——点层块可能触发逐层步行，实测 19-30s，
-    这部分属于「走路」不计入开图）。
+    这部分属于「走路」不计入开图）；以及 mini_confirmed=本次确实经
+    open_mini_map/open_mini_map_by_name 确认打开了场景地图窗口（小地图
+    关闭校验用，见 _start_impl / _navigate_impl 的 trusted_mini）。
     """
     closed = game_map.close_maps(win, quiet=True)
     _check_cancel()
@@ -2148,6 +2150,8 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
             ok, info = game_map.open_mini_map(win)
             if not ok:
                 return False, f"打开小地图失败：{info}"
+            if timing is not None:
+                timing["mini_confirmed"] = True
             return True, "层内地图已打开"
         if base == "大雁塔":
             return _open_xunlu_destination(win, layer, emit)
@@ -2183,6 +2187,8 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
         ok, info = game_map.open_mini_map(win)
         if not ok:
             return False, f"进入「{layer}」后打开小地图失败：{info}"
+        if timing is not None:
+            timing["mini_confirmed"] = True
         return True, "层内地图已打开"
     if not (pos is not None and names_match(pos[0], base)):
         ok, info = game_map.open_mini_map_by_name(win, base)
@@ -2195,6 +2201,8 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
         ok, info = game_map.open_mini_map(win)
         if not ok:
             return False, f"打开小地图失败：{info}"
+    if timing is not None:
+        timing["mini_confirmed"] = True
     return True, "地图已打开"
 
 
@@ -5029,9 +5037,18 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
     目的地地图窗口遮住，需等点击起点、位移启动后先关地图再补关面板）。
     """
     t_start = time.time()
+    # 场景小地图窗口已确认打开（open_mini_map/open_mini_map_by_name 成功，
+    # is_mini_map_open 模板已确认）：收尾 close_maps 传 trusted_mini 跳过
+    # 小地图底部筛选行结构校验——凤巢/龙窟层内小地图（层内小图，搜索条
+    # y≈277，非 y≈217 的普通场景小地图）的筛选行识别不出（实测「任务
+    # 筛选: 筛选行未识别」），minimap_open_verified 恒判「疑似误检」→
+    # close_maps 静默不关、残留的小地图遮挡任务标记（2026-12-24 12:20
+    # 修罗凤巢六层实机：到达后标记 0 个，用户手动关掉凤巢六层小地图后
+    # 任务模板才出现；同 2026-12-23 庭院小地图教训）。
+    mini_confirmed = False
 
     def _cleanup():
-        game_map.close_maps(win, quiet=True)
+        game_map.close_maps(win, quiet=True, trusted_mini=mini_confirmed)
         _close_xunlu_panel_if_open(win)
 
     base, layer = parse_navigate_target(target)
@@ -5060,6 +5077,7 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
         _cleanup()
         emit(f"耗时: 打开目标地图失败（总计 {time.time() - t_start:.1f}s）")
         return False, info, None
+    mini_confirmed = bool(phases.get("mini_confirmed"))
     _check_cancel()  # 开图期间收到中断：不再继续标定/点击
     # 任务筛选统一取消勾选（用户 2026-11-21）：仅名望快捷领取需要勾选
     # 任务筛选点黄色任务名；修罗/五倍/五环/修理等点位都是普通地形点，
@@ -5210,7 +5228,7 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
         "t_start": t_start, "t_map": t_map, "t_bar": t_bar,
         "t_click": t_click, "open_dt": open_dt, "click_phase": click_phase,
         "prewalk_dt": prewalk_dt, "layer_entry": layer_entry,
-        "xunlu_entry": xunlu_entry,
+        "xunlu_entry": xunlu_entry, "mini_confirmed": mini_confirmed,
     }
 
 
@@ -5223,14 +5241,17 @@ def _navigate_impl(win, target, x, y, emit, verbose=False, allow_restart=False,
     pos_hint：调用方已知的当前位置（只认地名，见 _start_impl）。
     世界地图开图后统一取消「普通」筛选（见 _start_impl；用户 2026-11-24）。
     """
+    mini_confirmed = False  # 场景地图窗口已确认打开（见 _start_impl）
+
     def _cleanup():
         """统一收尾：先关地图（寻路面板可能被地图窗口遮住），再关面板。"""
-        game_map.close_maps(win, quiet=True)
+        game_map.close_maps(win, quiet=True, trusted_mini=mini_confirmed)
         _close_xunlu_panel_if_open(win)
 
     ok, info, ctx = _start_impl(win, target, x, y, emit, pos_hint=pos_hint)
     if not ok:
         return False, info
+    mini_confirmed = bool(ctx.get("mini_confirmed"))
     base = ctx["base"]
     layer = ctx["layer"]
     point = ctx["point"]
@@ -5263,7 +5284,7 @@ def _navigate_impl(win, target, x, y, emit, verbose=False, allow_restart=False,
     # close_maps，含 1s 关闭确认实测 ~1.5s，每轮白等）。大雁塔入口的
     # 「寻路」面板被目的地地图窗口遮住，须先关地图让面板露出再补关
     # （2026-11-21 实机：面板一直留到行走/战斗中）。
-    game_map.close_maps(win, quiet=True)
+    game_map.close_maps(win, quiet=True, trusted_mini=mini_confirmed)
     if xunlu_entry and _close_xunlu_panel_if_open(win):
         emit("已关闭残留「寻路」面板")
     if on_walk_start is not None:
