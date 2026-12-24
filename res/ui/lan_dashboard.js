@@ -639,7 +639,6 @@
         if (!row.logged_in) flags.push(['未登录', 'err']);
         if (rowHasRecentError(inst, row)) flags.push(['有告警', 'err']);
         if (!row.enabled) flags.push(['未加入多开', 'idle']);
-        if (row.selected) flags.push(['当前窗口', 'sel']);
         return flags.filter(function (f) { return f[0] !== primaryLabel; });
     }
 
@@ -804,7 +803,7 @@
             '<div class="thumb" role="button" tabindex="0" data-action="focus" data-key="' + esc(key) +
             '" aria-label="查看 ' + esc((ident.server ? ident.server + ' · ' : '') + label) + ' 详情与实时预览">' +
                 '<img class="thumb-img" alt="" loading="lazy">' +
-                '<div class="thumb-top"><span class="thumb-badges"><span class="pill status-pill"></span><span class="pill live-thumb hidden">实时</span></span><span class="thumb-time">—</span></div>' +
+                '<div class="thumb-top"><span class="thumb-badges"><span class="pill sel sel-pill hidden">当前窗口</span><span class="pill status-pill"></span><span class="pill live-thumb hidden">实时</span></span><span class="thumb-time">—</span></div>' +
                 '<div class="thumb-bottom"></div>' +
                 '<div class="thumb-overlay">等待预览…</div>' +
             '</div>' +
@@ -969,6 +968,7 @@
                 overlay: card.querySelector('.thumb-overlay'),
                 time: card.querySelector('.thumb-time'),
                 statusPill: card.querySelector('.status-pill'),
+                selPill: card.querySelector('.sel-pill'),
                 liveThumb: card.querySelector('.live-thumb'),
                 bottom: card.querySelector('.thumb-bottom'),
                 flags: card.querySelector('.card-flags'),
@@ -1162,6 +1162,7 @@
             els.card.classList.add('offline');
             els.statusPill.textContent = '已关闭';
             els.statusPill.className = 'pill status-pill';
+            if (els.selPill) els.selPill.classList.add('hidden');
             els.bottom.innerHTML = '';
             els.bottom.style.display = 'none';
             els.flags.innerHTML = '';
@@ -1208,6 +1209,7 @@
         els.card.classList.toggle('selected', selected);
         els.statusPill.textContent = primary[0];
         els.statusPill.className = 'pill status-pill ' + primary[1];
+        if (els.selPill) els.selPill.classList.toggle('hidden', !selected);
         els.bottom.innerHTML = bottomHtml;
         els.bottom.style.display = bottomHtml ? '' : 'none';
         els.flags.innerHTML = flags.map(function (f) {
