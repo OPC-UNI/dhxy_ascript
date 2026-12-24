@@ -30,7 +30,6 @@
 import argparse
 import json
 import math
-import re
 import sys
 import time
 from pathlib import Path
@@ -65,9 +64,8 @@ from src.device import map_nav  # noqa: E402
 
 
 def _role_name(win):
-    """窗口标题「角色名」（ID：...）→ 完整角色名（OCR 模糊匹配用）。"""
-    m = re.search(r"「([^」]+)」（ID：", getattr(win, "title", "") or "")
-    return m.group(1) if m else None
+    """窗口标题「… - 角色名（ID：...）」→ 完整角色名（OCR 模糊匹配用）。"""
+    return game.role_name_from_title(getattr(win, "title", ""))
 
 
 # 重标定用的预测框：锚点在名字框中心/上沿附近，追踪漂移与标签框差异

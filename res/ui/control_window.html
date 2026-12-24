@@ -1787,6 +1787,16 @@
         }
         .msg-toast.show { opacity: 1; transform: translate(-50%, 0); }
         .msg-toast.bad { border-left-color: var(--danger); }
+        /* ---- 局域网统一管理（系统页卡片 + 配对弹窗） ---- */
+        .lan-client-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px dashed var(--border); font-size: 12px; }
+        .lan-client-row:first-child { border-top: none; }
+        .lan-client-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+        .lan-client-main b { color: var(--text); font-weight: 600; }
+        .lan-addr { user-select: all; word-break: break-all; }
+        #lan-hint.err { color: var(--danger-text); }
+        .lan-addr { max-width: 100%; }
+        #lan-info-modal .group-ctrl { flex-wrap: wrap; justify-content: flex-end; }
+        #lan-info-modal .lan-addr { max-width: 100%; }
     </style>
 </head>
 <body class="light">
@@ -2223,6 +2233,60 @@
                 <div class="manage-tip">点击行勾选/取消参与多开；切换当前窗口请点顶栏题签或展开窗口名录；进度按窗口分别显示。</div>
                 <div class="af-dialog-foot">
                     <button type="button" class="btn" onclick="closeManageModal()">关 闭</button>
+                </div>
+            </div>
+        </div>
+        <div class="af-modal" id="lan-info-modal" hidden onclick="if(event.target===this)closeLanModal()">
+            <div class="af-dialog manage-dialog" id="lan-info-dialog" role="dialog" aria-modal="true"
+                 aria-labelledby="lan-info-title" tabindex="-1">
+                <div class="af-dialog-head">
+                    <div class="af-dialog-heading">
+                        <span class="af-dialog-title" id="lan-info-title">局域网统一页</span>
+                        <span class="af-dialog-sub">地址 · 二维码 · 已授权浏览器</span>
+                    </div>
+                    <button type="button" class="title-icon-btn" onclick="closeLanModal()" title="关闭" aria-label="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                             stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                    </button>
+                </div>
+                <div style="padding: 4px 2px 8px">
+                    <div class="group-row">
+                        <span class="group-label">地址</span>
+                        <div class="group-ctrl">
+                            <span class="group-sub lan-addr" id="lan-modal-url">-</span>
+                            <button class="btn-sm" onclick="copyLanUrl()">复制</button>
+                            <button class="btn-sm" onclick="openLanDashboard()">打开</button>
+                        </div>
+                    </div>
+                    <div style="text-align:center; padding:10px 0 4px">
+                        <img id="lan-qr-img" style="width:176px;height:176px;image-rendering:pixelated;border:1px solid var(--border);border-radius:6px;background:#fff" alt="局域网统一页二维码">
+                        <div class="group-hint">手机/平板扫码打开局域网统一页（需与设备处于同一局域网）</div>
+                    </div>
+                    <div class="group-row">
+                        <span class="group-label">已授权浏览器</span>
+                        <span class="group-sub" id="lan-client-count">-</span>
+                    </div>
+                    <div id="lan-clients"></div>
+                    <div class="group-hint" id="lan-hint">首次访问某个实例需申请授权：该实例本机面板弹出提示，点「允许」后即可免配置访问；可随时在下方撤销。</div>
+                </div>
+                <div class="af-dialog-foot">
+                    <button type="button" class="btn-sm" onclick="closeLanModal()">关 闭</button>
+                </div>
+            </div>
+        </div>
+        <div class="af-modal" id="lan-pair-modal" hidden>
+            <div class="af-dialog manage-dialog" id="lan-pair-dialog" role="dialog" aria-modal="true"
+                 aria-labelledby="lan-pair-title" tabindex="-1">
+                <div class="af-dialog-head">
+                    <div class="af-dialog-heading">
+                        <span class="af-dialog-title" id="lan-pair-title">局域网配对请求</span>
+                        <span class="af-dialog-sub">有浏览器请求查看与管理本实例的窗口</span>
+                    </div>
+                </div>
+                <div id="lan-pair-body" style="padding: 4px 2px 8px"></div>
+                <div class="af-dialog-foot">
+                    <button type="button" class="btn-sm" onclick="lanPairDeny()">拒 绝</button>
+                    <button type="button" class="btn-sm btn-primary" onclick="lanPairApprove()">允 许</button>
                 </div>
             </div>
         </div>
@@ -3285,6 +3349,15 @@
                         </svg>
                     </button>
                 </div>
+                <div class="group-row">
+                    <span class="group-label">局域网统一页</span>
+                    <div class="group-ctrl">
+                        <span class="group-sub lan-addr" id="lan-url">已关闭</span>
+                        <button class="btn-sm" id="btn-lan-open" onclick="openLanDashboard()" title="用默认浏览器打开局域网统一页" disabled>打开</button>
+                        <button class="btn-sm" id="btn-lan-qr" onclick="openLanModal()" title="二维码与已授权浏览器" disabled>二维码 / 授权</button>
+                        <button class="btn-sm btn-primary" id="btn-lan-toggle" onclick="toggleLanService()" title="开启局域网服务（HTTP/发现/SSE）；默认关闭">开启</button>
+                    </div>
+                </div>
             </div>
             <div class="group-box">
                 <div class="group-title">授权信息</div>
@@ -3307,17 +3380,6 @@
                     <button class="btn" id="btn-unbind" onclick="unbindLicense()">解绑激活码</button>
                 </div>
                 <div class="group-hint" id="license-msg"></div>
-            </div>
-            <!-- 显示与调试：发行版默认隐藏（诊断入口随之不展示），
-                 在「关于」连点版本号 6 次解锁显示；开关为全局设置 -->
-            <div class="group-box" id="debug-card" style="display:none">
-                <div class="group-title">显示与调试</div>
-                <label class="switch-row">
-                    <input type="checkbox" id="debug-overlay">
-                    <span class="switch-track"></span>
-                    <span>调试信息（游戏窗口悬浮任务信息 + 显示「诊断」页）</span>
-                </label>
-                <div class="group-hint">开启后左侧导航出现「诊断」页，供验证各链路识别是否正常；任务运行中切换数秒生效。本开关为全局设置（config.json），不随配置方案切换。</div>
             </div>
             <div class="group-box">
                 <div class="group-title">关于</div>
@@ -3354,6 +3416,17 @@
                     <span class="group-sub">工程目录 logs\（按日期双写，排查问题直接读文件）</span>
                 </div>
                 <div class="group-hint">窗口关闭（X）后程序驻留托盘继续运行任务；托盘菜单可再次打开面板或彻底退出。老板键 F11 任意前台窗口一键启动/停止任务。</div>
+            </div>
+            <!-- 显示与调试：发行版默认隐藏（诊断入口随之不展示），
+                 在「关于」连点版本号 6 次解锁显示；开关为全局设置 -->
+            <div class="group-box" id="debug-card" style="display:none">
+                <div class="group-title">显示与调试</div>
+                <label class="switch-row">
+                    <input type="checkbox" id="debug-overlay">
+                    <span class="switch-track"></span>
+                    <span>调试信息（游戏窗口悬浮任务信息 + 显示「诊断」页）</span>
+                </label>
+                <div class="group-hint">开启后左侧导航出现「诊断」页，供验证各链路识别是否正常；任务运行中切换数秒生效。本开关为全局设置（config.json），不随配置方案切换。</div>
             </div>
         </div>
         <!-- ============ 诊断页（调试信息开启时导航可见；分类分组 + 搜索筛选 + 可折叠说明） ============ -->
@@ -3842,7 +3915,7 @@
                             <span class="verify-result" id="site-nav-kezhan_biwu-result"></span>
                             </div>
                             <div class="verify-row">
-                            <button id="site-nav-kezhan_inn-btn" class="btn" onclick="siteNavRun('kezhan_inn')">客栈入口(快送POI) · 洛阳城 (381,26)</button>
+                            <button id="site-nav-kezhan_inn-btn" class="btn" onclick="siteNavRun('kezhan_inn')">客栈入口(飞行旗/掌柜/门口) · 洛阳城 (381,18)</button>
                             <span class="verify-result" id="site-nav-kezhan_inn-result"></span>
                             </div>
                             <div class="verify-row">
@@ -3863,7 +3936,7 @@
                                     <span>说明</span>
                                 </summary>
                                 <div class="diag-help-body">
-                                    <p class="group-hint">逐个验证任务点位改用地图坐标导航（与「地图导航」同一机制，共用中断按钮）：真实点击/移动人物，本窗口任务运行中不可用（多开时其他窗口运行不影响）。领取/快送 POI 点位用现固定像素的标定反算坐标（点击像素与现流程一致）；其余为任务常量里的目标坐标。黄字/POI 点位（修罗/五倍领取、客栈入口）请对照：人物是否走到位、是否触发自动任务对话框/快送对话框；纯地形点位（巫医/修理/五环/沙都/玄枢）到达即可。落点或行为不符合请反馈对应点位名。从灵兽村测「修理」会顺带验证预走路坐标化。「客栈入口」按钮走真实客栈链路：点击命中玩家路标/飞行旗时自动点「快送我去」，并按客栈内 24,7 附近确认到达。</p>
+                                    <p class="group-hint">逐个验证任务点位改用地图坐标导航（与「地图导航」同一机制，共用中断按钮）：真实点击/移动人物，本窗口任务运行中不可用（多开时其他窗口运行不影响）。领取/快送 POI 点位用现固定像素的标定反算坐标（点击像素与现流程一致）；其余为任务常量里的目标坐标。黄字/POI 点位（修罗/五倍领取、客栈入口）请对照：人物是否走到位、是否触发自动任务对话框/快送对话框；纯地形点位（巫医/修理/五环/沙都/玄枢）到达即可。落点或行为不符合请反馈对应点位名。从灵兽村测「修理」会顺带验证预走路坐标化。「客栈入口」按钮走真实客栈链路：洛阳城小地图识别「客栈」飞行旗（有则点击飞入）→ 无旗则勾「任务」筛选点掌柜 → 仍失败走门口 (381,18) 降落点入口，按洛阳客栈地名确认到达。</p>
                                 </div>
                             </details>
                         </div>
@@ -4752,7 +4825,7 @@
             winTabs.classList.toggle('is-global',
                 !!(scopePage && scopePage.dataset.scope === 'global'));
         }
-        if (name === 'system') refreshEnv();
+        if (name === 'system') { refreshEnv(); pollLanTick(true); }
         if (name === 'dash') {
             refreshProgress(); refreshRuntimeStatus(); pollFleetTick();
             pollAutoFinishTick();
@@ -10076,6 +10149,7 @@
     window.addEventListener('onPythonReady', async () => {
         try { await syncInitData(); } catch (e) {}
         try { await pollFleetTick(); } catch (e) {}
+        try { await pollLanTick(true); } catch (e) {}
     });
 
     // 任务状态联动：同步页面显示（Python 侧 sync_status 调用）
@@ -12314,6 +12388,269 @@
             resEl.innerText = (ok ? '✔ ' : '✘ ') + info;
         }
     };
+
+    /* ================= 局域网统一管理（使用环境紧凑入口 + 二维码/授权弹窗 + 配对弹窗） ================= */
+    let lanState = null;
+    let lanInfoOpen = false;
+    let lanPairQueue = [];
+    let lanPairCurrent = null;
+
+    function lanHint(msg, ok) {
+        const el = document.getElementById('lan-hint');
+        if (!el) return;
+        if (msg) el.textContent = msg;
+        el.classList.toggle('err', ok === false);
+    }
+
+    function lanFmtTime(ts) {
+        if (!ts) return '未知';
+        try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return String(ts); }
+    }
+
+    function renderLanCard(s) {
+        const urlEl = document.getElementById('lan-url');
+        const openBtn = document.getElementById('btn-lan-open');
+        const qrBtn = document.getElementById('btn-lan-qr');
+        const toggleBtn = document.getElementById('btn-lan-toggle');
+        const modalUrl = document.getElementById('lan-modal-url');
+        const countEl = document.getElementById('lan-client-count');
+        const listEl = document.getElementById('lan-clients');
+        if (!urlEl) return;
+        const enabled = !!(s && s.enabled);
+        const running = !!(s && s.running);
+        const url = (enabled && running) ? ((s && s.url) || '') : '';
+        const urls = (enabled && running && s && Array.isArray(s.urls)) ? s.urls : [];
+        if (toggleBtn) {
+            toggleBtn.textContent = enabled ? '关闭' : '开启';
+            toggleBtn.classList.toggle('btn-primary', !enabled);
+            toggleBtn.title = enabled
+                ? '关闭局域网服务（停止 HTTP / 发现 / SSE 推送）'
+                : '开启局域网服务（HTTP / 发现 / SSE 推送）；默认关闭';
+        }
+        if (url) {
+            urlEl.textContent = url;
+            urlEl.title = urls.length ? ('全部地址：\n' + urls.join('\n')) : '';
+            openBtn.disabled = false;
+            if (qrBtn) qrBtn.disabled = false;
+        } else {
+            urlEl.textContent = !enabled ? '已关闭'
+                : ((s && s.error) ? '启动失败' : '启动中…');
+            urlEl.title = !enabled ? '局域网服务已关闭'
+                : ((s && s.error) ? ('启动失败：' + s.error) : '');
+            openBtn.disabled = true;
+            if (qrBtn) qrBtn.disabled = true;
+        }
+        if (modalUrl) {
+            modalUrl.textContent = url || (!enabled ? '已关闭'
+                : ((s && s.error) ? ('启动失败：' + s.error) : '启动中…'));
+            modalUrl.title = urlEl.title;
+        }
+        const clients = (s && Array.isArray(s.clients)) ? s.clients : [];
+        if (countEl) countEl.textContent = clients.length ? (clients.length + ' 个') : '暂无';
+        if (listEl) {
+            if (!clients.length) {
+                listEl.innerHTML = '<div class="group-hint" style="padding:2px 0 4px">暂无已授权浏览器</div>';
+            } else {
+                listEl.innerHTML = clients.map(function (c) {
+                    return '<div class="lan-client-row">' +
+                        '<div class="lan-client-main" title="' + esc((c.label || '') + ' · ' + (c.ip || '')) + '">' +
+                        '<b>' + esc(c.label || '未知浏览器') + '</b> · ' + esc(c.ip || '未知来源') +
+                        ' · ' + esc(lanFmtTime(c.created_at)) + '</div>' +
+                        '<button class="btn-sm" data-lan-revoke="' + esc(c.id) + '">撤销</button></div>';
+                }).join('');
+            }
+        }
+    }
+
+    async function pollLanTick(force) {
+        if (document.visibilityState === 'hidden') return;
+        if (!force && lanState && !lanState.enabled) return;
+        if (!force && !pageIsActive('page-system')) return;
+        try {
+            const s = await callPython('get_lan_state');
+            if (!s) return;
+            lanState = s;
+            renderLanCard(s);
+            if (Array.isArray(s.pending) && s.pending.length) {
+                s.pending.forEach(function (q) { lanEnqueuePair(q); });
+            }
+        } catch (e) { /* 桥接未就绪时忽略 */ }
+    }
+    setInterval(function () { pollLanTick(false); }, 3000);
+
+    async function toggleLanService() {
+        const want = !(lanState && lanState.enabled);
+        const btn = document.getElementById('btn-lan-toggle');
+        if (btn) btn.disabled = true;
+        try {
+            const s = await callPython('set_lan_service_enabled', want);
+            if (s) { lanState = s; renderLanCard(s); }
+            if (s && !s.enabled) {
+                lanPairQueue = [];
+                lanPairCurrent = null;
+                const pm = document.getElementById('lan-pair-modal');
+                if (pm) pm.hidden = true;
+            }
+            if (want && s && !s.running) {
+                lanHint(s.error ? ('局域网服务启动失败：' + s.error) : '局域网服务启动失败', false);
+            }
+        } catch (e) {
+            lanHint('切换局域网服务失败', false);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function openLanModal() {
+        const modal = document.getElementById('lan-info-modal');
+        if (!modal) return;
+        if (!(lanState && lanState.enabled && lanState.url)) return;
+        modal.hidden = false;
+        lanInfoOpen = true;
+        try {
+            const s = await callPython('get_lan_state');
+            if (s) { lanState = s; renderLanCard(s); }
+        } catch (e) {}
+        try {
+            const r = await callPython('get_lan_qr');
+            const img = document.getElementById('lan-qr-img');
+            if (r && r.status === 'success' && r.data_url && img) {
+                img.src = r.data_url;
+                img.alt = '局域网统一页二维码 ' + (r.url || '');
+            } else if (img) {
+                img.removeAttribute('src');
+                lanHint((r && r.msg) || '二维码生成失败', false);
+            }
+        } catch (e) {}
+        try { document.getElementById('lan-info-dialog').focus(); } catch (e) {}
+    }
+
+    function closeLanModal() {
+        const modal = document.getElementById('lan-info-modal');
+        if (modal) modal.hidden = true;
+        lanInfoOpen = false;
+    }
+
+    async function openLanDashboard() {
+        const r = await callPython('open_lan_dashboard');
+        if (!r || r.status !== 'success') {
+            lanHint((r && r.msg) || '打开统一页失败', false);
+        }
+    }
+
+    async function copyLanUrl() {
+        const url = (lanState && lanState.url) || '';
+        if (!url) return;
+        function legacyCopy() {
+            const ta = document.createElement('textarea');
+            ta.value = url;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return ok;
+        }
+        try {
+            let ok = false;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                try { await navigator.clipboard.writeText(url); ok = true; } catch (e) { ok = false; }
+            }
+            if (!ok) ok = legacyCopy();
+            lanHint(ok ? ('已复制地址：' + url) : ('复制失败，请手动选择地址复制：' + url), ok);
+        } catch (e) {
+            lanHint('复制失败，请手动选择地址复制：' + url, false);
+        }
+    }
+
+    function lanEnqueuePair(req) {
+        if (!req || !req.request_id) return;
+        if (lanPairCurrent && lanPairCurrent.request_id === req.request_id) return;
+        if (lanPairQueue.some(function (x) { return x.request_id === req.request_id; })) return;
+        lanPairQueue.push(req);
+        if (!lanPairCurrent) lanShowNextPair();
+    }
+
+    function lanShowNextPair() {
+        lanPairCurrent = lanPairQueue.shift() || null;
+        const modal = document.getElementById('lan-pair-modal');
+        const body = document.getElementById('lan-pair-body');
+        if (!modal || !body) return;
+        if (!lanPairCurrent) { modal.hidden = true; return; }
+        const req = lanPairCurrent;
+        body.innerHTML = '<div style="font-size:13px;line-height:1.8">' +
+            '<div>请求方：<b>' + esc(req.client_label || '未知浏览器') + '</b></div>' +
+            '<div>来源 IP：<b>' + esc(req.ip || '未知来源') + '</b></div>' +
+            '<div>申请时间：' + esc(lanFmtTime(req.created_at)) + '</div>' +
+            '<div class="group-hint" style="margin-top:8px">允许后，该浏览器可查看并操作本实例下的全部窗口（启动/停止/日志/截图）。可随时在系统页「局域网统一页 → 二维码 / 授权」中撤销授权。</div>' +
+            '</div>';
+        modal.hidden = false;
+        try { document.getElementById('lan-pair-dialog').focus(); } catch (e) {}
+    }
+
+    function lanClearCurrentPair(requestId) {
+        if (!requestId) return;
+        lanPairQueue = lanPairQueue.filter(function (x) { return x.request_id !== requestId; });
+        if (lanPairCurrent && lanPairCurrent.request_id === requestId) {
+            lanPairCurrent = null;
+            lanShowNextPair();
+        }
+    }
+
+    async function lanPairApprove() {
+        if (!lanPairCurrent) return;
+        const id = lanPairCurrent.request_id;
+        const label = lanPairCurrent.client_label || '未知浏览器';
+        const r = await callPython('approve_lan_pair', id);
+        if (!r || r.status !== 'success') {
+            lanHint((r && r.msg) || '允许配对失败', false);
+            return;
+        }
+        lanClearCurrentPair(id);
+        lanHint('已允许配对：' + label, true);
+        pollLanTick(true);
+    }
+
+    async function lanPairDeny() {
+        if (!lanPairCurrent) return;
+        const id = lanPairCurrent.request_id;
+        const r = await callPython('deny_lan_pair', id);
+        if (!r || r.status !== 'success') {
+            lanHint((r && r.msg) || '拒绝配对失败', false);
+            return;
+        }
+        lanClearCurrentPair(id);
+        pollLanTick(true);
+    }
+
+    window.onLanPairRequest = function (req) { lanEnqueuePair(req); };
+    window.onLanPairResolved = function (requestId) { lanClearCurrentPair(requestId); };
+
+    (function initLanClients() {
+        const listEl = document.getElementById('lan-clients');
+        if (!listEl) return;
+        listEl.addEventListener('click', async function (ev) {
+            const btn = ev.target.closest('[data-lan-revoke]');
+            if (!btn) return;
+            const cid = btn.getAttribute('data-lan-revoke');
+            if (!cid) return;
+            if (!window.confirm('撤销该浏览器的访问授权？撤销后需重新配对。')) return;
+            const r = await callPython('revoke_lan_client', cid);
+            if (!r || r.status !== 'success') {
+                lanHint((r && r.msg) || '撤销失败', false);
+            } else {
+                lanHint('已撤销该浏览器的授权', true);
+            }
+            pollLanTick(true);
+        });
+    })();
+
+    document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && lanInfoOpen) {
+            closeLanModal();
+        }
+    });
 
     /* ================= 初始化 ================= */
     // 顶部栏与看板初始按钮态（syncInitData 完成后由 update() 校正）

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>啄木鸟 · 局域网控制台</title>
+<link rel="stylesheet" href="/lan_dashboard.css">
+</head>
+<body>
+<header class="topbar">
+    <div class="topbar-row">
+        <div class="brand">
+            <div class="brand-mark" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 32 32" fill="none">
+                    <path d="M8.5 5v22" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".42"/>
+                    <path d="M11 16.8L8.8 15.6 11.2 14.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+                    <path d="M17.8 8.2c-2.6 0-4.7 1.9-5.1 4.4l-2.2 1.5 2.4 1.1c.7 2 2.7 3.4 5 3.4 3 0 5.4-2.4 5.4-5.3 0-2.9-2.4-5.1-5.5-5.1z" fill="currentColor"/>
+                    <path d="M22.2 16.8l3.2 4.2-5.3-1.4z" fill="currentColor" opacity=".7"/>
+                    <circle cx="18.7" cy="11.6" r="1" fill="#06140F"/>
+                </svg>
+            </div>
+            <div>
+                <div class="brand-name">啄木鸟 <small>局域网控制台</small></div>
+                <div class="brand-sub" id="brand-sub">LAN CONSOLE · 正在发现局域网内的程序实例…</div>
+            </div>
+        </div>
+        <div class="kpis" id="summary" aria-label="全局概览"></div>
+        <div class="top-actions">
+            <span class="live-pill" id="live-pill" role="status" aria-live="polite"><span class="live-dot"></span><span id="live-text">连接中</span></span>
+            <label class="search-box" title="搜索设备 / 角色 / 服务器 / ID（按 Esc 清空）">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
+                <span class="hidden">搜索窗口</span>
+                <input id="search-input" type="search" placeholder="搜索设备 / 角色 / ID" autocomplete="off" aria-label="搜索设备、角色或 ID">
+            </label>
+            <button class="btn sm active" id="btn-hover-live" aria-pressed="true" title="鼠标悬停卡片时以实时视频流（约 15fps）刷新该窗口；移开后保留最后一帧静图。关闭后悬停不刷新。">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg>
+                <span id="hover-live-text">悬停实时：开</span>
+            </button>
+            <button class="btn sm" id="btn-refresh" title="立即刷新发现与状态">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+                刷新
+            </button>
+            <button class="btn sm icon-only" id="btn-theme" title="切换深浅色" aria-label="切换深浅色">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+            </button>
+        </div>
+    </div>
+    <div class="topbar-row">
+        <div class="filterbar">
+            <div class="chip-group" id="filter-chips" role="group" aria-label="按状态筛选窗口">
+                <button class="chip" data-filter="all" aria-pressed="true">全部 <span class="cnt" data-cnt="all">0</span></button>
+                <button class="chip chip-err" data-filter="problem" aria-pressed="false">异常 <span class="cnt" data-cnt="problem">0</span></button>
+                <button class="chip" data-filter="running" aria-pressed="false">运行中 <span class="cnt" data-cnt="running">0</span></button>
+                <button class="chip" data-filter="idle" aria-pressed="false">未运行 <span class="cnt" data-cnt="idle">0</span></button>
+                <button class="chip" data-filter="offline" aria-pressed="false">离线 <span class="cnt" data-cnt="offline">0</span></button>
+            </div>
+            <div class="filter-meta">
+                <span id="visible-count">显示 0 / 0</span>
+                <span class="preview-state" id="preview-state">静图 0/0 · 悬停实时 15fps</span>
+                <span id="last-event">最近更新 —</span>
+            </div>
+        </div>
+    </div>
+</header>
+
+<div class="alert-bar hidden" id="alert-bar"><div class="alert-inner" id="alert-inner"></div></div>
+
+<main>
+    <div class="empty" id="empty">正在发现局域网内的程序实例…</div>
+    <div id="layout"></div>
+</main>
+
+<!-- ============ 窗口详情 / 聚焦预览 ============ -->
+<div class="modal-backdrop hidden" id="focus-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="focus-title">
+        <div class="modal-head">
+            <div style="min-width:0">
+                <div class="modal-title" id="focus-title">窗口详情</div>
+                <div class="modal-sub" id="focus-sub"></div>
+            </div>
+            <div class="spacer"></div>
+            <div class="modal-tools">
+                <label class="ctl-label">预览频率
+                    <select id="focus-interval" class="sel" aria-label="详情预览刷新频率">
+                        <option value="1000">1 秒</option>
+                        <option value="2000">2 秒</option>
+                        <option value="5000">5 秒</option>
+                    </select>
+                </label>
+                <button class="icon-btn" id="focus-close" title="关闭" aria-label="关闭详情">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+            </div>
+        </div>
+        <div class="modal-body">
+            <div class="focus-media">
+                <img id="focus-img" alt="">
+                <div class="thumb-overlay hidden" id="focus-overlay"></div>
+            </div>
+            <div class="focus-chips" id="focus-chips"></div>
+            <div class="focus-actions" id="focus-actions"></div>
+            <div class="focus-progress" id="focus-progress"></div>
+        </div>
+    </div>
+</div>
+
+<!-- ============ 日志弹窗 ============ -->
+<div class="modal-backdrop top hidden" id="logs-modal">
+    <div class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="logs-title">
+        <div class="modal-head">
+            <div style="min-width:0">
+                <div class="modal-title" id="logs-title">窗口日志</div>
+                <div class="modal-sub" id="logs-sub"></div>
+            </div>
+            <div class="spacer"></div>
+            <div class="modal-tools">
+                <div class="log-tabs" id="logs-tabs">
+                    <button class="tab active" data-logtab="role">本窗口</button>
+                    <button class="tab" data-logtab="all">本实例全部</button>
+                </div>
+                <span class="muted" id="logs-count"></span>
+                <button class="icon-btn" id="logs-close" title="关闭" aria-label="关闭日志">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+            </div>
+        </div>
+        <div class="modal-body">
+            <div class="logs" id="logs-box"><div class="log-empty">加载中…</div></div>
+        </div>
+    </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/lan_dashboard.js"></script>
+</body>
+</html>

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         # ControlWindow.__init__ 赋值的实例属性
         _tm: Any                    # TaskManager
         _message_service: Any       # MessageService
+        _lan_service: Any           # LanService（局域网统一管理）
         _capture_lock: Any
         _game_op_lock: Any
         _verifying: bool

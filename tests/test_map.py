@@ -292,4 +292,34 @@ def test_uncheck_minimap_task_filter_clicks_when_checked(monkeypatch):
     assert [b[2] for b in boxes] == [601] * 5
     assert game_map.minimap_open_verified(cy) is True
 
+    # map_nav 公开版「任务」筛选（客栈方式2）：未勾选→点击→复检已勾选；
+    # 筛选行识别不到时绝不盲点
+    from src.device import map_nav
+    frames2 = [_minimap_filter_frame(checked=False),
+               _minimap_filter_frame(checked=True)]
+    imgs2 = [Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))
+             for f in frames2]
+
+    class _Win2(_Win):
+        def __init__(self):
+            super().__init__()
+            self.frames = imgs2
+
+        def capture(self, force_activate=False):
+            im = self.frames[min(self.n, len(self.frames) - 1)]
+            self.n += 1
+            return im
+
+    clicks2 = []
+    monkeypatch.setattr(map_nav, "human_click",
+                        lambda w, x, y: clicks2.append((x, y)))
+    monkeypatch.setattr(map_nav.time, "sleep", lambda s: None)
+    monkeypatch.setattr(map_nav, "log", lambda *a, **k: None)
+    ok, info = map_nav.set_minimap_task_filter(_Win2(), True)
+    assert ok and "已勾选「任务」筛选" in info and len(clicks2) == 1
+    clicks2.clear()
+    monkeypatch.setattr(map_nav, "_task_filter_box", lambda img: None)
+    ok, info = map_nav.set_minimap_task_filter(_Win2(), False)
+    assert not ok and clicks2 == []
+
 

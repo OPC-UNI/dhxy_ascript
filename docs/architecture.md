@@ -125,6 +125,7 @@ flowchart TB
 | 更新助手 | 自动更新：等主进程退出 → 备份/覆盖 exe/res/pylibs → 重启/回滚 | 运行在 `%TEMP%` 的 exe 副本，不锁安装目录；只动白名单文件；详细设计见 `docs/auto-update-design.md` |
 | 主进程验证 | 「诊断」页按钮在主进程跑真实链路（OCR 预热在此） | 与任务子进程共用 `find_main_window` 接缝；绑定 Tab 护栏 |
 | 消息服务 | Telegram `getUpdates` 长轮询、查询指令（状态/进度/日志/截图/方案列表）、控制指令（`/start` `/stop` `/switch` `/disband` `/shout`，与面板按钮共用入口与护栏）、`/exitgame`（停任务→队伍处理→关闭客户端，二次确认）、事件旁路推送、一键验证 | 单实例锁；验证不调用 `getUpdates`；不修改任务子进程；事件失败重试；网络异常退避不冒泡 |
+| 局域网服务（`lan_service.py` / `lan_http.py`） | 每实例内嵌：UDP 信标自动发现、HTTP/JSON API + SSE 实时状态推送 + 悬停实时视频流（/api/live 二进制 frames）+ 控制台静态托管、按实例配对授权、预览帧缓存/单飞、内存日志/告警缓冲 | 默认端口 8710 起顺延；SSE 仅在有订阅者时轮询状态签名；仅局域网明文 HTTP + Bearer 令牌；详见 docs/lan-dashboard.md |
 
 ---
 

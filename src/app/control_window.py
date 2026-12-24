@@ -51,6 +51,7 @@ from .settings_api import SettingsApiMixin  # 设置保存表驱动方法（P3 �
 from .message_api import MessageApiMixin  # 消息服务面板 API（P3 拆分）
 from .scheme_api import SchemeApiMixin  # 配置方案面板 API（P3 拆分）
 from .fleet_api import FleetApiMixin  # 多窗口舰队看板 API（2026-11-22）
+from .lan_api import LanApiMixin  # 局域网统一管理（2026-12-24；关闭时不构造服务）
 from .messages.service import MessageService  # 消息服务编排
 from .auto_shutdown import AutoShutdownController  # 自动收尾（退出游戏 / 关机）
 from ..core.settings import load_message_config
@@ -64,6 +65,7 @@ from ..core.settings import (
     load_battle_only_auto_rejoin, load_battle_only_hezi, load_clear_screen, load_debug_overlay,
     load_debug_ui_unlocked, load_high_perf, load_kicked_detect, load_selected_modes, load_silent_mode,
     load_task_counts, load_thresholds, load_ui_always_on_top, load_ui_sidebar_collapsed, load_ui_theme, load_update_auto_check, load_update_feed_url,
+    load_lan_service_enabled,
     load_give_honor_high_first,
     load_sanbaihuan_courtyard_craft, load_sanbaihuan_lingli_craft,
     load_update_last_check, load_update_skipped_version, load_use_sheyaoxiang,
@@ -241,7 +243,8 @@ class _ControlMessageHost:
         return self._cw._message_shout(text)
 
 class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
-                     MessageApiMixin, SchemeApiMixin, FleetApiMixin, WebWindow):
+                     MessageApiMixin, SchemeApiMixin, FleetApiMixin,
+                     LanApiMixin, WebWindow):
     """应用主窗口：任务启动/停止、配置页面；日志展示在面板内日志抽屉。
 
     启停通过桥接调用 TaskManager（任务子进程管理），状态与日志由
@@ -288,6 +291,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             host=_ControlMessageHost(self),
             config=load_message_config(),
             log=self._message_log)
+        # 局域网统一管理服务：默认关闭；开启时在 prepare()/切换开关时惰性创建
+        self._lan_service = None
         # 自动收尾编排（后台线程在 prepare 中启动；全局设置，不进配置方案）
         self._auto_shutdown = AutoShutdownController(self._tm, self)
         # 软件更新状态（后台检查/手动检查/下载/应用共用；页面经
@@ -515,6 +520,14 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.verify_message_channel)
         self.expose(self.get_message_state)
         self.expose(self.restart_message_service)
+        # 局域网统一管理（系统页卡片 + 配对授权弹窗）
+        self.expose(self.get_lan_state)
+        self.expose(self.approve_lan_pair)
+        self.expose(self.deny_lan_pair)
+        self.expose(self.revoke_lan_client)
+        self.expose(self.open_lan_dashboard)
+        self.expose(self.get_lan_qr)
+        self.expose(self.set_lan_service_enabled)
         # 自动收尾（运行页卡片：退出游戏 / 关机）
         self.expose(self.get_auto_shutdown_state)
         self.expose(self.save_auto_shutdown)
@@ -1287,6 +1300,12 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 service.on_logs(lines)
             except Exception:
                 pass
+        lan = getattr(self, "_lan_service", None)
+        if lan is not None:
+            try:
+                lan.record_logs(lines)
+            except Exception:
+                pass
 
     # ---- 自动收尾（运行页卡片：退出游戏 / 关机；控制逻辑在 app.auto_shutdown） ----
 
@@ -1713,6 +1732,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         except Exception:
             pass
         self.stop_message_service()
+        self.stop_lan_service()
         self._real_close.set()
         if self.webview_instance:
             try:
@@ -1769,6 +1789,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             self._message_service.start()  # 只取锁+起 daemon 线程，不阻塞 GUI
         except Exception as e:
             self._message_log(f"启动失败：{type(e).__name__}: {e}", "WARN")
+        if load_lan_service_enabled():  # 局域网服务默认关闭：开启才启动
+            self.start_lan_service()
         try:
             self._auto_shutdown.start()  # 自动收尾后台线程（配置过期检查 + 定时节拍）
         except Exception as e:

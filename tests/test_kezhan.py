@@ -476,12 +476,166 @@ def _walk_clock(monkeypatch):
     monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
 
 
-def test_at_inn_never_presses_alt_c(monkeypatch):
-    """洛阳客栈是室内场景不能飞行（2026-11-28 用户规则）：_at_inn 只用
-    普通位置读取，不得触发 Alt+C 恢复。"""
+def test_inn_entry_modes_order_and_priority(monkeypatch):
+    """进入客栈三种方式（用户 2026-12-24 规则）：
+    - 方式2：勾「任务」→ 点掌柜 → 点击后立即取消「任务」勾选；
+    - 方式1：走到洛阳城 (381,18) → 降落 → 点屏幕入口 (750,410)；
+    - 方式3 优先：飞行旗模板命中先点旗；没有旗走方式2；失败降级方式1。"""
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(kezhan, "close_scene_panels", lambda *a, **k: None)
+    monkeypatch.setattr(kezhan.app_utils, "reset_alt4_clear", lambda *a: None)
+    monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
+
+    # ---- 方式2：勾选 → 点击掌柜 → 立即取消勾选（顺序契约） ----
+    events = []
+    monkeypatch.setattr(kezhan, "human_click",
+                        lambda w, x, y: events.append(("click", x, y)))
+    monkeypatch.setattr(
+        kezhan.map_nav, "set_minimap_task_filter",
+        lambda w, checked, log_fn=None:
+        events.append(("filter", bool(checked))) or (True, "ok"))
+    monkeypatch.setattr(kezhan, "_claim_dialog_present",
+                        lambda w, img=None: (True, [], None))
+    monkeypatch.setattr(kezhan, "_wait_inn_after_entry",
+                        lambda w, timeout, handle_fast_travel=False:
+                        events.append(("wait", timeout)) or (True, "到达"))
+    ok, _info = kezhan._enter_inn_by_zhanggui_label(object())
+    assert ok
+    assert [e[0] for e in events][:4] == ["filter", "click", "filter", "wait"]
+    assert events[0][1] is True and events[2][1] is False
+    assert events[1][1:] == kezhan.LUOYANG_SHOUXIANG_PIXEL
+
+    # ---- 方式1：走位到门口 → 降落 → 点入口平面 ----
+    events2 = []
+    monkeypatch.setattr(kezhan, "_walk_to_luoyang_pos",
+                        lambda w, pos, timeout, desc: events2.append(
+                            ("walk", pos)) or (True, "到达"))
+    monkeypatch.setattr(kezhan.zuoqi, "ensure_landed",
+                        lambda w: events2.append(("land",)) or (True, "已降落"))
+    monkeypatch.setattr(kezhan.zuoqi, "close_feixingyuqi_panel",
+                        lambda w: events2.append(("panel",)))
+    monkeypatch.setattr(kezhan, "human_click",
+                        lambda w, x, y: events2.append(("click", x, y)))
+    monkeypatch.setattr(kezhan, "_wait_inn_after_entry",
+                        lambda w, timeout, handle_fast_travel=False:
+                        events2.append(("wait",)) or (True, "到达"))
+    ok, _info = kezhan._enter_inn_by_door(object())
+    assert ok
+    assert [e[0] for e in events2][:4] == ["walk", "land", "panel", "click"]
+    assert events2[0][1] == kezhan.LUOYANG_INN_DOOR_POS
+    assert events2[3][1:] == kezhan.INN_ENTER_CLICK_POS
+
+    # ---- 方式3 优先：有飞行旗模板 → 点旗；无旗 → 方式2；失败 → 方式1 ----
+    events3 = []
+    monkeypatch.setattr(kezhan, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(kezhan, "_clear_qiyu_popup", lambda w: False)
+    monkeypatch.setattr(kezhan.game_map, "open_mini_map_by_name",
+                        lambda w, name: (True, "开图"))
+    orig_find_flag = kezhan._find_inn_flag
+    monkeypatch.setattr(kezhan, "_find_inn_flag",
+                        lambda w, img=None: (894, 581))
+    monkeypatch.setattr(kezhan, "_enter_inn_by_flag",
+                        lambda w, pt: events3.append(("by_flag", pt))
+                        or (True, "飞入"))
+    monkeypatch.setattr(kezhan, "_enter_inn_by_zhanggui_label",
+                        lambda w: events3.append(("by_zhanggui",))
+                        or (True, "进入"))
+    monkeypatch.setattr(kezhan, "_enter_inn_by_door",
+                        lambda w: events3.append(("by_door",))
+                        or (True, "进入"))
+    ok, _info = kezhan._go_to_inn(object())
+    assert ok and events3 == [("by_flag", (894, 581))]
+
+    # 飞行旗模板命中 → 点击点下移到黄色旗面中心（点白字只走路）；
+    # 同位置无旗只剩「客栈」地图名（0.613）低于阈值按未找到处理
+    monkeypatch.setattr(kezhan.game_map, "best_match_in",
+                        lambda img, icon: (0.992, (894, 581)))
+    assert orig_find_flag(object(), img=object()) == (891, 592)
+    monkeypatch.setattr(kezhan.game_map, "best_match_in",
+                        lambda img, icon: (0.613, (894, 581)))
+    assert orig_find_flag(object(), img=object()) is None
+
+    events3.clear()
+    monkeypatch.setattr(kezhan, "_find_inn_flag", lambda w, img=None: None)
+    ok, _info = kezhan._go_to_inn(object())
+    assert ok and events3 == [("by_zhanggui",)]
+
+    events3.clear()
+    monkeypatch.setattr(kezhan, "_enter_inn_by_zhanggui_label",
+                        lambda w: events3.append(("by_zhanggui",))
+                        or (False, "失败"))
+    ok, _info = kezhan._go_to_inn(object())
+    assert ok and events3 == [("by_zhanggui",), ("by_door",)]
+
+
+def test_claim_stand_walk_and_zhanggui_alt4_ocr(monkeypatch):
+    """领取站位与掌柜兜底（用户 2026-12-24 规则）：
+    - 掌柜在 (18,11)，不在附近先走到 (23,9)（容差 1 格）再领取；
+    - 模板识别不到 → Alt+4 清昵称后 OCR「掌柜」，点名字上方 NPC 本体；
+    - 领取对话已在场（方式2 自动弹出）→ 哨兵点，不再走位/找掌柜；
+    - _at_inn 只用普通位置读取（室内不触发 Alt+C）。"""
+    assert kezhan._near_zhanggui_pos(("洛阳客栈", 18, 11)) is True
+    assert kezhan._near_zhanggui_pos(("洛阳客栈", 23, 9)) is True
+    assert kezhan._near_zhanggui_pos(("洛阳客栈", 24, 7)) is False
+    assert kezhan._near_zhanggui_pos(("洛阳城", 18, 11)) is False
+    assert kezhan._near_zhanggui_pos(None) is False
+
+    # 走位目标 (23,9)、容差 1 格（默认 ±3 会认为 24,7 已到位不移动）
+    from PIL import Image
+    walk_calls = []
+    monkeypatch.setattr(
+        kezhan.map_nav, "walk_special_coordinate",
+        lambda w, target, x, y, log_fn=None, tolerance=None:
+        walk_calls.append((target, x, y, tolerance)) or (True, "到达"))
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    ok, _info = kezhan._walk_to_claim_stand(object())
+    assert ok and walk_calls == [(kezhan.KEZHAN_MAP, 23, 9, 1)]
+
+    # ---- Alt+4 清屏 → 模板失败 → OCR「掌柜」→ 名字中心上移点 NPC 本体 ----
+    img = Image.new("RGB", (1378, 831), (0, 0, 0))
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return img
+
+    alt4 = []
+    monkeypatch.setattr(kezhan.app_utils, "ensure_alt4_clear",
+                        lambda w, prefix="": alt4.append(prefix) or (True, ""))
+    monkeypatch.setattr(kezhan, "_zhanggui_on_frame", lambda im: None)
+    monkeypatch.setattr(kezhan.game_map, "ocr_zoom",
+                        lambda im: ([("掌柜", (80, 100, 160, 144), 0.99)], None))
+    pt = kezhan._find_zhanggui_alt4(_Win())
+    assert alt4
+    assert pt == (360, 601 - kezhan.ZHANGGUI_NAME_CLICK_UP)
+
+    # ---- 不在掌柜附近 → 先走 (23,9) 再找掌柜 ----
+    monkeypatch.setattr(kezhan, "_clear_qiyu_popup", lambda w: False)
+    monkeypatch.setattr(kezhan, "_at_inn", lambda w: True)
+    monkeypatch.setattr(kezhan, "_claim_dialog_present",
+                        lambda w, img=None: (False, None, None))
+    poses = iter([("洛阳客栈", 24, 7), ("洛阳客栈", 23, 9),
+                  ("洛阳客栈", 23, 9)])
+    monkeypatch.setattr(kezhan.game_map, "read_map_position",
+                        lambda w, img=None: next(poses))
+    walked = []
+    monkeypatch.setattr(kezhan, "_walk_to_claim_stand",
+                        lambda w: walked.append(1) or (True, "已到达"))
+    monkeypatch.setattr(kezhan, "_find_zhanggui", lambda w: (413, 539))
+    pt, _info = kezhan._ensure_zhanggui(object())
+    assert pt == (413, 539) and walked == [1]
+
+    # ---- 领取对话已在场（方式2 自动弹出）→ 哨兵点，不再走位/找掌柜 ----
+    monkeypatch.setattr(kezhan, "_claim_dialog_present",
+                        lambda w, img=None: (True, [], None))
+    monkeypatch.setattr(kezhan, "_walk_to_claim_stand",
+                        lambda w: walked.append(2) or (True, "已到达"))
+    pt, _info = kezhan._ensure_zhanggui(object())
+    assert pt == kezhan.CLAIM_DIALOG_OPEN_PT and len(walked) == 1
+
+    # ---- _at_inn 只用普通位置读取（室内不触发 Alt+C 恢复） ----
+    recovered = []
     monkeypatch.setattr(kezhan.game_map, "read_map_position",
                         lambda w, img=None: (kezhan.KEZHAN_MAP, 24, 7))
-    recovered = []
     monkeypatch.setattr(kezhan.game_map, "read_position_with_recovery",
                         lambda w: recovered.append(w))
     assert kezhan._at_inn(object()) is True

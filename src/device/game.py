@@ -60,6 +60,23 @@ def window_role_id(win):
     return role_id_from_title(getattr(win, "title", ""))
 
 
+def role_name_from_title(title):
+    """窗口标题「… - 服务器 - 角色名（ID：…）」→ 角色名；解析不到返回 None。
+
+    兼容两种角色名：不含括号（如「飘过小虎鱼」）与名字本身含「」
+    （如「「可乐可口」」）——截掉尾部「（ID：…）」，取最后一个「 - 」
+    之后的部分；「」是角色名的一部分，不额外剥离。
+    """
+    title = str(title or "").strip()
+    if "（ID：" in title:
+        head = title.rsplit("（ID：", 1)[0].strip()
+        if " - " in head:
+            return head.rsplit(" - ", 1)[-1].strip() or None
+        return None
+    m = re.search(r"「([^」]+)」（ID：", title)
+    return m.group(1) if m else None
+
+
 def _target_window(wins):
     """在窗口列表里解析进程目标；不存在返回 None（不回退其他窗口）。
 

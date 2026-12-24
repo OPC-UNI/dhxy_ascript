@@ -40,6 +40,7 @@ from ..core import app_utils
 from ..core.app_utils import human_click, log
 from . import map as game_map
 from . import zuoqi  # 门派入口到达后先降落（飞行中看不到门派牌匾模板）
+from .game import role_name_from_title
 from .battle import is_in_battle_frame, watch_in_battle  # 途中遇战斗冻结到达/进层计时
 
 
@@ -2246,31 +2247,41 @@ def _wait_special_enter(win, name, timeout, emit):
     return False
 
 
+def _minimap_filter_box(img, index):
+    """定位场景地图筛选行第 index 个勾选框，返回 (是否勾选, cx, cy) 或 None。
+
+    筛选行固定顺序见 map.MINI_MAP_FILTER_*_INDEX（全部/传送/普通/任务/商业）。
+    """
+    boxes = game_map.minimap_filter_boxes(img)
+    if boxes is None or len(boxes) <= index:
+        return None
+    return boxes[index]
+
+
 def _putong_filter_box(img):
     """定位场景地图筛选行「普通」勾选框，返回 (是否勾选, cx, cy) 或 None。"""
-    boxes = game_map.minimap_filter_boxes(img)
-    if boxes is None or len(boxes) <= game_map.MINI_MAP_FILTER_PUTONG_INDEX:
-        return None
-    return boxes[game_map.MINI_MAP_FILTER_PUTONG_INDEX]
+    return _minimap_filter_box(img, game_map.MINI_MAP_FILTER_PUTONG_INDEX)
 
 
-def _set_minimap_putong_filter(win, want_checked, emit):
-    """设置场景地图「普通」筛选勾选状态（模板定位勾选框，按需点击一次）。
+def _task_filter_box(img):
+    """定位场景地图筛选行「任务」勾选框，返回 (是否勾选, cx, cy) 或 None。"""
+    return _minimap_filter_box(img, game_map.MINI_MAP_FILTER_TASK_INDEX)
 
-    勾选框由 map.minimap_filter_boxes 模板定位（筛选行第 3 个框），
-    不再按搜索条偏移推算——2026-11-24 实机复盘：旧偏移 (32,452) 落在
-    筛选行下方 22px 的地图内容上（不同场景行 y 实测 657/667），亮像素
-    被误判为「已勾选」，点击后打开世界地图盖住小地图，悬停标定全部
-    失效（客栈跨图导航必现）。识别不到筛选行时绝不点击（返回 False），
-    宁可少做一次辅助筛选也不误点地图/其它 UI。
-    入口 NPC 兜底需要勾选（绿字只勾选后显示）；其余坐标导航开图后统一
-    取消勾选——勾选时 NPC 绿字（金角大王等）会吃掉点击（用户 2026-11-24
-    规则：五倍手动寻路也不得残留勾选，其他任务一律取消）。
+
+def _set_minimap_filter(win, box_fn, name, want_checked, emit):
+    """设置场景地图筛选勾选状态（模板定位勾选框，按需点击一次）。
+
+    勾选框由 map.minimap_filter_boxes 模板定位，不再按搜索条偏移推算——
+    2026-11-24 实机复盘：旧偏移 (32,452) 落在筛选行下方 22px 的地图
+    内容上（不同场景行 y 实测 657/667），亮像素被误判为「已勾选」，点击
+    后打开世界地图盖住小地图，悬停标定全部失效（客栈跨图导航必现）。
+    识别不到筛选行时绝不点击（返回 False），宁可少做一次辅助筛选也不
+    误点地图/其它 UI。
     """
     img = win.capture(force_activate=False)
     if img is None:
         return False, "截图失败（窗口可能已最小化）"
-    box = _putong_filter_box(img)
+    box = box_fn(img)
     if box is None:
         # 地图刚打开时筛选行可能尚未渲染：短轮询再试（最多 ~0.9s）
         for _ in range(3):
@@ -2278,25 +2289,36 @@ def _set_minimap_putong_filter(win, want_checked, emit):
             img = win.capture(force_activate=False)
             if img is None:
                 continue
-            box = _putong_filter_box(img)
+            box = box_fn(img)
             if box is not None:
                 break
     if box is None:
         return False, "筛选行未识别（地图可能未打开）"
     state, cx, cy = box
     if state == want_checked:
-        return True, ("「普通」筛选已勾选" if want_checked
-                      else "「普通」筛选已取消")
+        return True, (f"「{name}」筛选已勾选" if want_checked
+                      else f"「{name}」筛选已取消")
     human_click(win, cx, cy)
     time.sleep(0.4)
     img = win.capture(force_activate=False)
-    box = _putong_filter_box(img) if img is not None else None
+    box = box_fn(img) if img is not None else None
     if box is not None and box[0] == want_checked:
-        emit(f"{'已勾选' if want_checked else '已取消'}「普通」筛选 @({cx},{cy})")
-        return True, ("已勾选「普通」筛选" if want_checked
-                      else "已取消「普通」筛选")
-    return False, ("点击后「普通」筛选仍未勾选" if want_checked
-                   else "点击后「普通」筛选仍未取消")
+        emit(f"{'已勾选' if want_checked else '已取消'}「{name}」筛选 @({cx},{cy})")
+        return True, (f"已勾选「{name}」筛选" if want_checked
+                      else f"已取消「{name}」筛选")
+    return False, (f"点击后「{name}」筛选仍未勾选" if want_checked
+                   else f"点击后「{name}」筛选仍未取消")
+
+
+def _set_minimap_putong_filter(win, want_checked, emit):
+    """设置场景地图「普通」筛选勾选状态（模板定位勾选框，按需点击一次）。
+
+    入口 NPC 兜底需要勾选（绿字只勾选后显示）；其余坐标导航开图后统一
+    取消勾选——勾选时 NPC 绿字（金角大王等）会吃掉点击（用户 2026-11-24
+    规则：五倍手动寻路也不得残留勾选，其他任务一律取消）。
+    """
+    return _set_minimap_filter(win, _putong_filter_box, "普通",
+                               want_checked, emit)
 
 
 def _ensure_minimap_putong_filter(win, emit):
@@ -2313,6 +2335,24 @@ def set_minimap_putong_filter(win, checked, log_fn=None):
     """
     emit = log_fn or (lambda m: log(f"[地图导航] {m}", "INFO"))
     return _set_minimap_putong_filter(win, bool(checked), emit)
+
+
+def _set_minimap_task_filter(win, want_checked, emit):
+    """设置场景地图「任务」筛选勾选状态（模板定位勾选框，按需点击一次）。"""
+    return _set_minimap_filter(win, _task_filter_box, "任务",
+                               want_checked, emit)
+
+
+def set_minimap_task_filter(win, checked, log_fn=None):
+    """公开版「任务」筛选勾选设置（任务领取流程用；需地图已打开）。
+
+    客栈方式2（用户 2026-12-24 规则）：洛阳小地图勾选「任务」筛选显示
+    黄色任务 NPC「掌柜」，点击掌柜后立即取消勾选——勾选状态会吃其它
+    点击，不能残留（同 300环「普通」筛选规则）。返回 (ok, 描述)；
+    识别不到筛选行绝不盲点。
+    """
+    emit = log_fn or (lambda m: log(f"[地图导航] {m}", "INFO"))
+    return _set_minimap_task_filter(win, bool(checked), emit)
 
 
 def _find_special_entry_npc(win, anchor_name, bar):
@@ -2851,10 +2891,7 @@ def player_screen_anchor(win, img=None, box=None):
     中部区（SPECIAL_NAME_REGION）会漏检。地图上/下边判定与名字兜底
     候选排序（world_target.player_map_edge/order_edge_points）共用。
     """
-    m = re.search(r"「([^」]+)」（ID：", getattr(win, "title", "") or "")
-    if not m:
-        return None
-    name = m.group(1)
+    name = role_name_from_title(getattr(win, "title", ""))
     if not name:
         return None
     if img is None:
@@ -2866,10 +2903,8 @@ def player_screen_anchor(win, img=None, box=None):
 
 
 def _special_window_role_name(win):
-    """窗口标题「… - 「角色名」（ID：…）」→ 角色名；解析不到返回 None。"""
-    m = re.search(r"「([^」]+)」（ID：", getattr(win, "title", "") or "")
-    name = m.group(1) if m else None
-    return name or None
+    """窗口标题「… - 角色名（ID：…）」→ 角色名；解析不到返回 None。"""
+    return role_name_from_title(getattr(win, "title", ""))
 
 
 def _special_reanchor_on_frame(img, win, pos, B):
@@ -4020,30 +4055,32 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
                 and (route_boundary is None or _special_segment_inside(
                     route_boundary, (pos[1], pos[2]), final_target,
                     portal=portal))):
-            # 接近目标：等停稳用最终落点复核（连续走时半路位置可能还在走，
-            # 日志/成功判定都必须用停稳后的真实站位）
-            final_pos = _special_settle_pos(win, pos)
-            if final_pos is not None:
-                if not _special_map_name_match(final_pos[0], target):
-                    return False, (f"洞内步行时场景变化：{final_pos[0]} "
-                                   f"({final_pos[1]},{final_pos[2]})")
-                pos = final_pos
-                last = pos
-                prev_pos = (pos[1], pos[2])
-                prev_img = None
-                if _zone_teleported(pos):
-                    return True, (f"已传送到"
-                                  f"{_special_zone_name(zone_state['zone'])}区")
-                fdx = final_target[0] - pos[1]
-                fdy = final_target[1] - pos[2]
-                # 停稳后的真实进展才重置「直线无进展」计时（避免终点原地
-                # 修正把 15s 绕行救援不停顺延）
-                goal_dist = (abs(final_target[0] - pos[1])
-                             + abs(final_target[1] - pos[2]))
-                if (direct_best is None
-                        or goal_dist <= direct_best - SPECIAL_WALK_PROGRESS_MIN):
-                    direct_best = goal_dist
-                    direct_stuck_t = time.time()
+            if clicks > 0:
+                # 接近目标：等停稳用最终落点复核（连续走时半路位置可能还在走，
+                # 日志/成功判定都必须用停稳后的真实站位）
+                final_pos = _special_settle_pos(win, pos)
+                if final_pos is not None:
+                    if not _special_map_name_match(final_pos[0], target):
+                        return False, (f"洞内步行时场景变化：{final_pos[0]} "
+                                       f"({final_pos[1]},{final_pos[2]})")
+                    pos = final_pos
+                    last = pos
+                    prev_pos = (pos[1], pos[2])
+                    prev_img = None
+                    if _zone_teleported(pos):
+                        return True, (f"已传送到"
+                                      f"{_special_zone_name(zone_state['zone'])}区")
+                    fdx = final_target[0] - pos[1]
+                    fdy = final_target[1] - pos[2]
+                    # 停稳后的真实进展才重置「直线无进展」计时（避免终点原地
+                    # 修正把 15s 绕行救援不停顺延）
+                    goal_dist = (abs(final_target[0] - pos[1])
+                                 + abs(final_target[1] - pos[2]))
+                    if (direct_best is None
+                            or goal_dist <= direct_best
+                            - SPECIAL_WALK_PROGRESS_MIN):
+                        direct_best = goal_dist
+                        direct_stuck_t = time.time()
             if (abs(fdx) <= tol and abs(fdy) <= tol):
                 extra = ("" if final_target == (x, y)
                          else f"（目标在描边外，最近可走点 {final_target}）")
@@ -4054,14 +4091,19 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
                                        zone_name=zone_name or None)
                 return True, (f"已到达{target} ({pos[1]},{pos[2]}){extra}，"
                               f"误差 ({fdx:+d},{fdy:+d})")
-            # 同一站位不再重复停稳复核（否则反复「修正→原地→再修正」）：
-            # 记下站位，下一轮交给正常点击停滞/换偏移点/探针/绕行逻辑
-            endpoint_last = (pos[1], pos[2])
-            # 停稳复核超容差：按最终误差修正点击偏置（无首步校准的终点闭环）
-            aim_bias = (max(-6.0, min(6.0, aim_bias[0] + fdx)),
-                        max(-6.0, min(6.0, aim_bias[1] + fdy)))
-            emit(f"停稳后 ({pos[1]},{pos[2]}) 超出容差 ±{tol}，修正偏置"
-                 f"({aim_bias[0]:+.1f},{aim_bias[1]:+.1f})，继续走")
+            if clicks > 0:
+                # 同一站位不再重复停稳复核（否则反复「修正→原地→再修正」）：
+                # 记下站位，下一轮交给正常点击停滞/换偏移点/探针/绕行逻辑
+                endpoint_last = (pos[1], pos[2])
+                # 停稳复核超容差：按最终误差修正点击偏置（无首步校准的终点闭环）
+                aim_bias = (max(-6.0, min(6.0, aim_bias[0] + fdx)),
+                            max(-6.0, min(6.0, aim_bias[1] + fdy)))
+                emit(f"停稳后 ({pos[1]},{pos[2]}) 超出容差 ±{tol}，修正偏置"
+                     f"({aim_bias[0]:+.1f},{aim_bias[1]:+.1f})，继续走")
+            # clicks == 0：只是起点离目标近（±8 格内）而不是点击映射偏差——
+            # 不做偏置修正，落到下方正常点击目标走过去（2026-12-24 教训：
+            # (31,11)→(23,9) 首轮把 8 格距离当偏置，修正到 (17,7) 出口被
+            # 传送出客栈）
         while (len(waypoints) > 1
                and abs(pos[1] - waypoints[0][0])
                <= SPECIAL_ROUTE_WP_TOLERANCE
@@ -4542,6 +4584,31 @@ def _walk_special_zones(win, target, x, y, emit, verbose=False, _retries=2,
     if state.get("teleported"):
         return _replan(_special_zone_name(state.get("zone")))
     return ok, info
+
+
+def walk_special_coordinate(win, target, x, y, log_fn=None, timeout=None,
+                            tolerance=None):
+    """在特殊地图内按 HUD 坐标步行到 (x, y)（调用方已在 target 内）。
+
+    客栈领取站位等「已在特殊地图、只走一小段」场景用（无需开图/进门）；
+    路网边界与锚点模型见 _walk_special_coordinate。返回 (ok, info)；
+    响应诊断「中断寻路」。
+    """
+    emit = log_fn or (lambda m: log(f"[地图导航] {m}", "INFO"))
+    app_utils.mark_track_walk()
+    _CANCEL.clear()
+    try:
+        return _walk_special_coordinate(win, target, x, y, emit,
+                                        timeout=timeout,
+                                        tolerance=tolerance)
+    except NavigationCancelled:
+        emit("已中断寻路（用户手动中断）")
+        try:
+            game_map.close_maps(win, quiet=True)
+            _close_xunlu_panel_if_open(win)
+        except Exception:  # noqa: BLE001 —— 收尾不得再抛
+            pass
+        return False, "已中断寻路"
 
 
 def explore_special_map(win, target, center=None, arm_step=8,

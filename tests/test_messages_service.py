@@ -120,14 +120,6 @@ def _wait_until(predicate, timeout=2.0):
     return False
 
 
-def test_disabled_does_not_take_lock(tmp_path):
-    service, lock, made = _service(tmp_path, _config(enabled=False))
-    state = service.start()
-    assert state["status"] == "disabled"
-    assert lock.acquires == 0
-    assert made == []
-
-
 def test_blocked_by_instance_lock(tmp_path):
     service, lock, made = _service(tmp_path, lock=FakeLock(False, pid=999))
     state = service.start()

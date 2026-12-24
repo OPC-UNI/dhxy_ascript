@@ -67,7 +67,7 @@ SITE_NAV_POINTS = {
     "kezhan_dali": ("客栈大理寺", "洛阳城", 223, 195),
     "kezhan_awang": ("客栈阿旺兜底", "洛阳城", 180, 208),
     "kezhan_biwu": ("客栈比武场", "洛阳城", 244, 12),
-    "kezhan_inn": ("客栈入口(快送POI)", "洛阳城", 381, 26),
+    "kezhan_inn": ("客栈入口(飞行旗/掌柜/门口)", "洛阳城", 381, 18),
     "zhongzu_claim": ("种族领取", "长安城", 285, 160),
     "xuanshu_task": ("玄枢任务点", "洛阳城", 93, 125),
     "xuanshu_jiantianpan": ("玄枢监天盘", "火云戈壁", 180, 86),
@@ -2029,8 +2029,8 @@ class DiagnosticsMixin(ControlHost):
         try:
             try:
                 if site == "kezhan_inn":
-                    # 客栈入口走真实任务链路：坐标点击会命中玩家路标/
-                    # 飞行旗菜单，需要点「快送我去」后再按客栈地名确认
+                    # 客栈入口走真实任务链路：洛阳城小地图识别飞行旗
+                    # （方式3）→ 任务筛选点掌柜（方式2）→ 门口走位（方式1）
                     from ..tasks import kezhan
                     ok, info = kezhan.verify_go_to_inn(win)
                 else:

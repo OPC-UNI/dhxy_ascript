@@ -402,6 +402,12 @@ class FleetApiMixin(ControlHost):
         （已加角色前缀，喂面板全量视图/消息服务）——这里不再重复推全量
         日志，避免抽屉双份。
         """
+        lan = getattr(self, "_lan_service", None)
+        if lan is not None:
+            try:
+                lan.record_role_logs(str(key), lines)
+            except Exception:
+                pass
         label = self._tm.label_for(key) if hasattr(self._tm, "label_for") else ""
         self._push_js(
             "if(window.onFleetLogs){window.onFleetLogs(%s,%s,%s);}"

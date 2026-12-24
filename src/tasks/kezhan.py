@@ -4,14 +4,22 @@
 0. 任务追踪中已有「客栈」任务（续跑）→ 直接跟踪（复用 workflows.follow.follow_task）
 1. 没有任务时，前往洛阳客栈领取任务：
    1.1 已在洛阳客栈 → 查找掌柜（双模板 zhanggui.png / zhanggui2.png，
-       任一匹配即命中）；未找到 → 清理奇遇弹窗/遮挡对话框 → 点击兜底点
+       任一匹配即命中；识别不到时 Alt+4 清屏后 OCR「掌柜」名字兜底，
+       用户 2026-12-24）；未找到 → 清理奇遇弹窗/遮挡对话框 → 点击兜底点
        (530,593) 后重试（用户实测有效）→ 仍无 → 点远处空地走开拉开
        （交付类任务后人物站在掌柜身上遮挡模板，2026-11-28）→
        仍没有 → 终止任务
-   1.2 不在洛阳客栈 → 坐标化寻路到洛阳城客栈点 (381,26)
-       - 出现「你要到洛阳客栈」对话框 → 点绿色选项「快送我去」
-       - 未出现 → 等待寻路结束
+   1.2 不在洛阳客栈 → 三种进入方式（用户 2026-12-24，按命中顺序）：
+       - 方式3 飞行旗：洛阳城小地图识别「客栈」飞行旗模板
+         (kezhan_feixingqi.png)，命中则点图标飞进去（含快送/飞行旗
+         对话框选项）；没有飞行旗不盲点坐标
+       - 方式2 任务筛选点掌柜（准确率最高）：小地图勾「任务」筛选 →
+         点黄色「掌柜」→ 自动进客栈并自动点开领取对话 → 点完取消「任务」
+       - 方式1 门口走位进店（同五环进布店）：走到洛阳城 (381,18) →
+         降落 → 点屏幕 (750,410) 进入客栈
    1.3 寻路结束后回到 1.1 逻辑（最多 NAV_MAX_ATTEMPTS 轮，防止死循环）
+   1.4 领取站位（用户 2026-12-24）：掌柜在 (18,11)，人物不在掌柜附近
+       先用洛阳客栈描边路网走到 (23,9) 附近再点掌柜领取
 2. 点击掌柜对话 → 逐屏处理对话链直到任务进入追踪面板：
    「接取客栈任务」绿字 →（活力值不足对话框按客栈设置「活力不足继续
    领取」分流：开启点「不差那点小钱，快给我任务吧。」继续领取；关闭
@@ -83,6 +91,7 @@ from ..minigames.yinlv import (YINLV_ARM_TIMEOUT, YINLV_CHECK_INTERVAL,
                               YINLV_WINDOW_ICON,
                               YINLV_WINDOW_REGION)  # 音律触发门/检测
 from ..device import task_tracker  # 任务追踪面板操作
+from ..device import zuoqi  # 方式1 进客栈前降落检查（同五环进布店）
 from ..device.battle import is_in_battle, is_in_battle_frame  # 战斗状态判定（统一在 battle.py 中实现）
 from ..core import debug_overlay  # 调试信息悬浮层（任务进度更新）
 from ..core.settings import (load_task_counts,               # 任务次数上限（通用设置）
@@ -129,9 +138,38 @@ ZHANGGUI_WALK_STEPS = ((950, 640), (1150, 560))  # 走开步点（窗口相对�
 ZHANGGUI_WALK_SETTLE = 5.0           # 等人物走完的上限（秒；走位实测约 2~3s）
 ZHANGGUI_WALK_POLL = 0.4             # 走位轮询间隔（秒；模板匹配+位置 OCR 同帧）
 ZHANGGUI_WALK_STABLE = 2             # 位置连续相同次数（站定判定，防走到一半就换方向）
-INN_COORD = (381, 26)                # 客栈坐标化寻路坐标（旧固定像素 884,600 的
-                                     # 标定反算值——点同一 POI，仍触发「快送我去」
-                                     # 对话框；2026-11-30 起为唯一路径）
+# ---- 进入洛阳客栈的三种方式（用户 2026-12-24 规则）----
+# 方式3 飞行旗（优化原「点击地图点」路径）：洛阳城小地图上先识别玩家
+#   放在客栈处的「客栈」飞行旗模板；命中则点它飞进去，没有飞行旗不再
+#   盲点坐标（原实现先入为主假设一定有飞行旗）。
+# 方式2 任务筛选点掌柜（准确率最高）：小地图勾选底部「任务」筛选显示
+#   黄色任务 NPC「掌柜」（标定像素中心见 LUOYANG_SHOUXIANG_PIXEL），
+#   点击即自动寻路进客栈并自动点开掌柜领取对话；点完立即取消「任务」
+#   勾选（勾选残留会吃其它点击，同 300环「普通」筛选规则）。
+# 方式1 走位进店（同五环进布店）：走到洛阳城 (381,18) → 降落 → 点屏幕
+#   (750,410) 进入客栈。
+KEZHAN_FLAG_ICON = "kezhan_feixingqi.png"   # 飞行旗「客栈」图标模板（27x21）
+KEZHAN_FLAG_THRESHOLD = 0.85                # 有旗 0.992；同位置无旗只剩「客栈」
+                                            # 地图名 0.613，其他截图 ≤0.34
+INN_FLAG_CLICK_OFFSET = (-3, 11)            # 模板中心 → 旗面中心：模板里上半是
+                                            # 旗名白字（点字只走路），下方黄色旗面
+                                            # 才是飞行旗图标（点旗面飞进去，2026-12-24）
+LUOYANG_INN_DOOR_POS = (381, 18)            # 方式1：客栈门口坐标（洛阳城）
+INN_ENTER_CLICK_POS = (750, 410)            # 方式1：到门口后点击的入口平面点
+LUOYANG_SHOUXIANG_PIXEL = (883, 605)        # 方式2：洛阳小地图「掌柜」黄字中心
+INN_DOOR_WALK_TIMEOUT = 120                 # 方式1：走到客栈门口超时（秒）
+INN_ENTER_ARRIVE_TIMEOUT = 20               # 方式1：点入口后等待进客栈上限（秒）
+FLAG_ENTER_TIMEOUT = 15                     # 方式3：点飞行旗后等待传送上限（秒）
+# ---- 客栈内领取站位（用户 2026-12-24 规则）----
+ZHANGGUI_POS = (18, 11)                     # 客栈内掌柜位置（世界坐标）
+ZHANGGUI_NEAR_TOL = 5                       # 「在掌柜附近」判定容差（格）
+CLAIM_STAND_POS = (23, 9)                   # 不在掌柜附近时先走到这里再点掌柜
+ZHANGGUI_NAME_BOX = (300, 540, 540, 660)    # 「掌柜」名字标签 2x OCR 区域
+ZHANGGUI_NAME_SCORE = 0.55                  # 名字行置信度下限（同阿旺）
+ZHANGGUI_NAME_CLICK_UP = 55                 # 名字中心 → 掌柜本体交互点上移（px）
+CLAIM_DIALOG_OPEN_PT = (-1, -1)             # 领取对话已在场哨兵点（方式2 自动弹出）
+INN_COORD = (381, 26)                # 旧客栈 POI 坐标（飞行旗/快送触发点；
+                                     # 2026-12-24 起入口改走方式3/2/1，不再盲点）
 INN_SPOT = (24, 7)                   # 洛阳客栈内落点（用户 2026-11-21：坐标化点击
                                      # 可能命中玩家飞行旗，经快送/飞行旗传送落到
                                      # 客栈内 24,7 附近同样算到达）
@@ -884,6 +922,61 @@ def _zhanggui_scan(win):
     return _zhanggui_on_frame(img)
 
 
+def _find_zhanggui_alt4(win):
+    """Alt+4 清理玩家昵称遮挡后重找掌柜：先模板重扫，再 OCR 名字「掌柜」。
+
+    用户 2026-12-24 规则：模板识别不到时可以识别「掌柜」，识别文字前先
+    Alt+4 清理遮挡的用户昵称（玩家名/称谓会盖住掌柜黄字，实测拥挤时
+    模板 0.571/0.607、OCR 1x 漏检，Alt+4 后模板 0.956、2x 裁剪 OCR
+    「掌柜」0.99）。返回掌柜本体交互点 (x, y) 或 None。
+    """
+    app_utils.ensure_alt4_clear(win, prefix="[客栈]")
+    pt = _zhanggui_scan(win)
+    if pt is not None:
+        log("[客栈] Alt+4 清屏后模板识别到掌柜", "SYS")
+        return pt
+    return _find_zhanggui_by_ocr(win)
+
+
+def _find_zhanggui_by_ocr(win):
+    """OCR 识别「掌柜」名字标签定位掌柜（模板匹配不到时的兜底）。
+
+    名字标签是小号黄字，全帧/区域 1x 引擎读不到：对固定视角下掌柜所在
+    区域（ZHANGGUI_NAME_BOX，客栈固定视角、掌柜恒在画面左下同一位置）
+    裁剪 2x 放大交给 ocr_zoom 引擎（实测置信度 0.99）。点击点 = 名字
+    标签中心上移 ZHANGGUI_NAME_CLICK_UP（NPC 本体在名字上方，参照阿旺
+    名字→交互点换算）。返回 (x, y) 或 None。
+    """
+    img = win.capture(force_activate=False)
+    if img is None:
+        return None
+    l, t, r, b = ZHANGGUI_NAME_BOX
+    crop = img.crop((l, t, r, b))
+    zoom = 2
+    z = crop.resize((crop.width * zoom, crop.height * zoom), Image.LANCZOS)
+    try:
+        zitems, _ = game_map.ocr_zoom(z)
+    except Exception:  # noqa: BLE001 —— OCR 失败按未找到处理
+        return None
+    found = None
+    for txt, rect, score in zitems:
+        norm = norm_text(txt)
+        if score < ZHANGGUI_NAME_SCORE or len(norm) > 4 \
+                or "掌柜" not in norm:
+            continue
+        cx = l + (rect[0] + rect[2]) // (2 * zoom)
+        cy = t + (rect[1] + rect[3]) // (2 * zoom)
+        if found is None or score > found[0]:
+            found = (score, cx, cy)
+    if found is None:
+        return None
+    _score, cx, cy = found
+    click_y = cy - ZHANGGUI_NAME_CLICK_UP
+    log(f"[客栈] OCR 识别到掌柜名字标签 @({cx},{cy}) → 点击 @({cx},{click_y})",
+        "SYS")
+    return cx, click_y
+
+
 def _find_zhanggui(win):
     """查找掌柜模板；未找到时依次兜底重试（返回 (x, y) 或 None）：
 
@@ -892,9 +985,11 @@ def _find_zhanggui(win):
     2. 标准对话框遮挡清理：模板命中（对话框在场）时点屏幕中间推进
        关闭后重试——掌柜可能被 NPC 对话挡住，找不到不一定是站位问题
        （2026-11-07 用户反馈）
-    3. 点击兜底点 (530,593) 后重试（用户实测有效；点位在对话框区域
+    3. Alt+4 清屏后模板重扫 → OCR「掌柜」名字兜底（用户 2026-12-24：
+       模板识别不到可以识别掌柜，识别文字前先 Alt+4 清玩家昵称遮挡）
+    4. 点击兜底点 (530,593) 后重试（用户实测有效；点位在对话框区域
        之下，即使有对话框打开，点击也不会落在选项上）
-    4. 走开拉开：交付类任务结束后人物站在掌柜身上，身体把模板整个
+    5. 走开拉开：交付类任务结束后人物站在掌柜身上，身体把模板整个
        挡住（2026-11-28 用户反馈，见 ZHANGGUI_WALK_STEPS 注释）——
        近点兜底点击不产生位移，必须点远处空地走开再重扫。
 
@@ -920,6 +1015,10 @@ def _find_zhanggui(win):
         if pt is not None:
             log("[客栈] 关闭遮挡对话框后已找到掌柜", "SYS")
             return pt
+    # Alt+4 清屏后模板重扫 → OCR「掌柜」名字兜底（用户 2026-12-24 规则）
+    pt = _find_zhanggui_alt4(win)
+    if pt is not None:
+        return pt
     # 用户实测兜底：点击 (530,593) 后重试（点位在对话框区域之下，
     # 即使有对话框打开，点击也不会落在选项上）
     log(f"[客栈] 未找到掌柜，点击兜底点 {ZHANGGUI_FALLBACK_CLICK_POS} 后重试", "WARN")
@@ -953,6 +1052,7 @@ def _walk_aside_reveal_zhanggui(win):
         log(f"[客栈] 掌柜疑似被人物遮挡，点击 ({wx},{wy}) 走开拉开后重扫", "SYS")
         human_click(win, wx, wy)
         pt = _wait_zhanggui_walk(win, start)
+        app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
         if pt is not None:
             log("[客栈] 走开拉开后已找到掌柜", "SYS")
             return pt
@@ -1047,52 +1147,82 @@ def _near_inn_spot(pos):
             and abs(pos[2] - INN_SPOT[1]) <= INN_SPOT_TOLERANCE)
 
 
-def _go_to_inn(win):
-    """前往洛阳客栈：按客栈坐标 (381,26) 坐标化寻路（2026-11-30 起唯一路径）。
+def _near_zhanggui_pos(pos):
+    """人物是否在掌柜 (18,11) 附近（|dx|、|dy| ≤ ZHANGGUI_NEAR_TOL）。"""
+    return (_pos_is_inn(pos)
+            and abs(pos[1] - ZHANGGUI_POS[0]) <= ZHANGGUI_NEAR_TOL
+            and abs(pos[2] - ZHANGGUI_POS[1]) <= ZHANGGUI_NEAR_TOL)
 
-    点击后走向（2026-11-21 坐标化后可能命中玩家飞行旗）：
-    - 出现「你要到洛阳客栈」快送对话框 → 点击「快送我去」
-    - 出现目的地含「洛阳客栈」的飞行旗/传送对话框 → 点确认选项
-    - 均未出现 → 等待寻路结束（到达洛阳客栈；位置稳定即视为寻路结束）
-    点击快送/飞行旗后继续等待，按「洛阳客栈」地名（含客栈内 24,7 附近，
-    繁简兼容）确认传送到达，不提前返回成功。
-    返回 (是否成功, 描述)。
+
+def _walk_to_claim_stand(win):
+    """不在掌柜附近时走到 (23,9) 附近（洛阳客栈描边路网坐标步行）。
+
+    用户 2026-12-24 规则：进客栈领取任务时一定要在掌柜 (18,11) 附近；
+    不在附近先走到 (23,9) 附近再点掌柜。客栈是固定视角室内场景、无
+    小地图，用 map_nav 特殊地图坐标步行（res/special_map_routes.json
+    的「洛阳客栈」边界+锚点模型）；容差取 1 格确保真走到 (23,9) 附近
+    （默认 ±3 会认为 (24,7) 已到位）。返回 (ok, 描述)。
     """
-    if is_in_battle(win):
-        return False, "战斗中，跳过本轮寻路"
+    ok, info = map_nav.walk_special_coordinate(
+        win, KEZHAN_MAP, CLAIM_STAND_POS[0], CLAIM_STAND_POS[1],
+        log_fn=lambda m: log(f"[客栈][走位] {m}", "INFO"), tolerance=1)
+    app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
+    return ok, info
 
-    # 残留奇遇弹窗会遮挡地图点击/快送判定：寻路前先清理（奇遇无标准
-    # 边框，clear_blocking_dialog 检测不到）
-    _clear_qiyu_popup(win)
-    close_scene_panels(win, "客栈")
-    # 坐标化寻路（2026-11-21 起统一路径，2026-11-30 固化：原固定像素
-    # 回滚分支已移除）：坐标是旧像素的反算值，点击像素不变，客栈 POI 的
-    # 「快送我去」对话框行为保持
-    ok, info, _pt = map_nav.start_navigation(
-        win, LUOYANG_CITY, INN_COORD[0], INN_COORD[1],
-        log_fn=lambda m: log(f"[客栈][坐标] {m}", "INFO"))
-    if not ok:
-        return False, info
-    log(f"[客栈] 已按坐标 {INN_COORD} 点击洛阳城地图点，前往洛阳客栈",
-        "SYS")
-    time.sleep(1.0)  # 等待寻路/对话框响应
-    # 先查快送/飞行旗对话框再清理地图：清理的右键回退点可能落在对话框上
+
+def _claim_dialog_present(win, img=None):
+    """领取客栈任务对话是否已打开（方式2 进客栈自动点掌柜弹出）。
+
+    判据：标准对话框模板在场 + 对话区 OCR 含「接取客栈任务」或每日上限
+    文案。返回 (是否在场, items, img_np)；img 可传入已截帧复用。
+    """
+    if img is None:
+        img = win.capture(force_activate=False)
+    if img is None or dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
+        return False, None, None
+    items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
+    if (_norm_dialog_present(items, DIALOG_OPTION_LINGQU)
+            or _norm_dialog_present(items, DAILY_LIMIT_TEXT)):
+        return True, items, img_np
+    return False, items, img_np
+
+
+def _find_inn_flag(win, img=None):
+    """洛阳城小地图上识别玩家「客栈」飞行旗图标，返回旗面点击点或 None。
+
+    模板 kezhan_feixingqi.png（27x21，用户 2026-12-24 提供）：有旗实测
+    命中 0.992；同位置没有飞行旗时只剩「客栈」地图名 0.613，其他截图
+    ≤0.34，阈值 0.85 区分。模板上半是旗名白字、下半黄色旗面：点击点是
+    模板中心下移 INN_FLAG_CLICK_OFFSET 后的旗面中心（点白字只触发普通
+    地图寻路，点旗面才走飞行旗快捷传送，2026-12-24 实测）。模板缺失按
+    未找到处理（走方式2/1 兜底）。
+    """
+    if game_map.template_size(KEZHAN_FLAG_ICON) is None:
+        return None
+    if img is None:
+        img = win.capture(force_activate=False)
+    if img is None:
+        return None
+    score, pt = game_map.best_match_in(img, KEZHAN_FLAG_ICON)
+    if score >= KEZHAN_FLAG_THRESHOLD:
+        click_pt = (pt[0] + INN_FLAG_CLICK_OFFSET[0],
+                    pt[1] + INN_FLAG_CLICK_OFFSET[1])
+        log(f"[客栈] 洛阳城小地图识别到飞行旗 @{pt}（{score:.2f}）"
+            f" → 点击旗面 {click_pt}", "SYS")
+        return click_pt
+    return None
+
+
+def _wait_inn_after_entry(win, timeout, handle_fast_travel=False):
+    """进入操作发出后等待 HUD 地名变为洛阳客栈。返回 (ok, 描述)。
+
+    每轮询截一帧复用：战斗跳过、快送/飞行旗对话框判定（仅方式3 需要，
+    handle_fast_travel=True）与位置识别同帧（性能规则 1 决策点三件套）。
+    寻路等待期间不做 Alt+C 恢复（Alt+C 会打断自动寻路）；位置长时间
+    不变（寻路被打断/无响应）提前结束交给外层。
+    """
+    deadline = time.time() + timeout
     clicked = False
-    img = win.capture(force_activate=False)
-    if img is not None and _try_fast_travel(win, img):
-        clicked = True
-        log("[客栈] 已点击快送/飞行旗选项，等待传送", "SYS")
-        time.sleep(2.0)  # 等待传送完成
-    if not clicked:
-        close_scene_panels(win, "客栈")
-
-    # 等待：到达洛阳客栈 / 寻路结束（位置稳定）。
-    # 每轮询截一帧：战斗跳过、快送/飞行旗对话框判定与位置识别同帧复用
-    # （原每轮询 3 次截图；性能规则 1 决策点单帧三件套）。
-    # 点击快送/飞行旗后不直接返回成功：按「洛阳客栈」地名（含客栈内
-    # 24,7 附近）确认传送到达，防传送未完成就返回、外层重复导航
-    # （2026-11-21 用户：坐标化可能命中飞行旗，落到客栈内 24,7 亦可）。
-    deadline = time.time() + ARRIVE_TIMEOUT
     last = None
     unchanged = 0
     polls = 0
@@ -1104,7 +1234,8 @@ def _go_to_inn(win):
         if img is not None and is_in_battle_frame(img):
             time.sleep(2.0)
             continue
-        if not clicked and img is not None and _try_fast_travel(win, img):
+        if handle_fast_travel and not clicked and img is not None \
+                and _try_fast_travel(win, img):
             clicked = True
             log("[客栈] 已点击快送/飞行旗选项，等待传送", "SYS")
             time.sleep(2.0)  # 等待传送完成
@@ -1116,7 +1247,7 @@ def _go_to_inn(win):
         if _pos_is_inn(pos):
             if _near_inn_spot(pos):
                 return True, "已到达洛阳客栈（客栈内 24,7 附近）"
-            return True, "已到达洛阳客栈"
+            return True, f"已到达洛阳客栈（{pos[1]},{pos[2]}）"
         if pos is not None and pos == last:
             unchanged += 1
         else:
@@ -1129,7 +1260,154 @@ def _go_to_inn(win):
         if polls % 5 == 0:
             log(f"[客栈] 前往客栈中... 当前位置: {pos or '识别失败'}", "INFO")
         time.sleep(1.5)
-    return False, f"前往洛阳客栈超时（{ARRIVE_TIMEOUT}s）"
+    return False, f"前往洛阳客栈超时（{timeout:.0f}s）"
+
+
+def _enter_inn_by_flag(win, pt):
+    """方式3（优化）：点击洛阳城小地图「客栈」飞行旗图标飞入客栈。
+
+    飞行旗点击可能直接传送（地图自动关闭），也可能弹出「快送/飞行旗」
+    对话框需点绿色选项（_try_fast_travel 处理）；两种都按「洛阳客栈」
+    地名（繁简兼容）确认到达。返回 (是否成功, 描述)。
+    """
+    human_click(win, pt[0], pt[1])
+    log(f"[客栈] 方式3：已点击小地图「客栈」飞行旗 @({pt[0]},{pt[1]})", "SYS")
+    time.sleep(1.0)  # 等待传送/对话框响应
+    # 先查快送/飞行旗对话框再清理地图：清理的右键回退点可能落在对话框上
+    clicked = False
+    img = win.capture(force_activate=False)
+    if img is not None and _try_fast_travel(win, img):
+        clicked = True
+        log("[客栈] 已点击快送/飞行旗选项，等待传送", "SYS")
+        time.sleep(2.0)
+    if not clicked:
+        close_scene_panels(win, "客栈")
+    return _wait_inn_after_entry(win, FLAG_ENTER_TIMEOUT,
+                                 handle_fast_travel=not clicked)
+
+
+def _enter_inn_by_zhanggui_label(win):
+    """方式2（准确率最高）：洛阳城小地图勾「任务」筛选 → 点掌柜。
+
+    需洛阳城小地图已打开。勾选底部「任务」筛选显示黄色任务 NPC「掌柜」
+    （标定像素中心 LUOYANG_SHOUXIANG_PIXEL），点击即自动寻路进入客栈并
+    自动点开掌柜领取对话；点击后立即取消「任务」勾选（用户 2026-12-24
+    规则：勾选残留会吃其它点击，同 300环「普通」筛选规则）。返回
+    (是否成功, 描述)。
+    """
+    ok_f, finfo = map_nav.set_minimap_task_filter(
+        win, True, log_fn=lambda m: log(f"[客栈][地图] {m}", "INFO"))
+    if not ok_f:
+        log(f"[客栈] 勾选「任务」筛选失败：{finfo}", "WARN")
+        return False, f"勾选「任务」筛选失败：{finfo}"
+    human_click(win, LUOYANG_SHOUXIANG_PIXEL[0],
+                LUOYANG_SHOUXIANG_PIXEL[1])
+    log(f"[客栈] 方式2：已点击洛阳小地图掌柜 @{LUOYANG_SHOUXIANG_PIXEL}，"
+        "自动寻路进客栈", "SYS")
+    # 点击后立即取消「任务」筛选：人物已开始自动寻路，取消勾选不影响寻路
+    ok_u, uinfo = map_nav.set_minimap_task_filter(
+        win, False, log_fn=lambda m: log(f"[客栈][地图] {m}", "INFO"))
+    if not ok_u:
+        if "筛选行未识别" in uinfo:
+            # 点击掌柜后游戏立即开始进客栈、地图自动关闭：筛选行已不在
+            # 场，无法取消；下次开图先统一取消（不残留勾选）
+            log(f"[客栈] 地图已随进客栈自动关闭，跳过取消「任务」筛选", "INFO")
+        else:
+            log(f"[客栈] 取消「任务」筛选失败：{uinfo}", "WARN")
+    ok_w, info_w = _wait_inn_after_entry(win, ARRIVE_TIMEOUT)
+    if not ok_w:
+        return False, info_w
+    close_scene_panels(win, "客栈")
+    # 方式2 进客栈会自动点掌柜弹出领取对话：短等对话渲染（未弹则后续
+    # 正常找掌柜点击，不影响）
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        opened, _items, _np = _claim_dialog_present(win)
+        if opened:
+            log("[客栈] 进客栈自动弹出了掌柜领取对话", "SYS")
+            break
+        time.sleep(0.4)
+    return True, info_w
+
+
+def _enter_inn_by_door(win):
+    """方式1（同五环进布店）：走到洛阳城 (381,18) → 降落 → 点屏幕入口。
+
+    用户 2026-12-24 规则：走到洛阳 (381,18) 降落，点击平面 (750,410)
+    即可进入洛阳客栈；固定落点+固定镜头使入口屏幕点稳定。返回
+    (是否成功, 描述)。
+    """
+    ok, info = _walk_to_luoyang_pos(
+        win, LUOYANG_INN_DOOR_POS, INN_DOOR_WALK_TIMEOUT, "客栈门口")
+    if not ok:
+        return False, info
+    close_scene_panels(win, "客栈")
+    # 飞行中点击入口无效（同五环进布店）：先确保降落再点入口
+    ok_l, info_l = zuoqi.ensure_landed(win)
+    log(f"[客栈][飞行驭器] 降落检查: {info_l}",
+        "INFO" if ok_l else "WARN")
+    zuoqi.close_feixingyuqi_panel(win)
+    human_click(win, INN_ENTER_CLICK_POS[0], INN_ENTER_CLICK_POS[1])
+    log(f"[客栈] 方式1：已点击客栈入口平面 {INN_ENTER_CLICK_POS}", "SYS")
+    app_utils.reset_alt4_clear()  # 走动后 Alt+4 暂时屏蔽自动恢复
+    return _wait_inn_after_entry(win, INN_ENTER_ARRIVE_TIMEOUT)
+
+
+def _go_to_inn(win):
+    """前往洛阳客栈（用户 2026-12-24 三种进入方式，按命中顺序）。
+
+    打开洛阳城小地图后：
+    1. 方式3 飞行旗：先识别玩家「客栈」飞行旗模板 kezhan_feixingqi.png，
+       命中则点击图标飞进去（含快送/飞行旗对话框选项处理）。
+    2. 方式2 任务筛选点掌柜（准确率最高）：没有飞行旗时，小地图勾选
+       「任务」筛选 → 点击黄色「掌柜」→ 自动进客栈并自动点开领取对话，
+       点完立即取消「任务」勾选。
+    3. 方式1 门口走位进店（同五环进布店）：走到洛阳城 (381,18) → 降落
+       → 点屏幕 (750,410) 进入客栈。
+    小地图打不开或方式2 失败时降级到方式1；全部失败返回失败交外层重试。
+    返回 (是否成功, 描述)。
+    """
+    if is_in_battle(win):
+        return False, "战斗中，跳过本轮寻路"
+    # 残留奇遇弹窗会遮挡地图点击/快送判定：寻路前先清理（奇遇无标准
+    # 边框，clear_blocking_dialog 检测不到）
+    _clear_qiyu_popup(win)
+    close_scene_panels(win, "客栈")
+    app_utils.reset_alt4_clear()  # 进出场景后 Alt+4 屏蔽状态自动恢复
+    errors = []
+    # 方式3/2 都基于洛阳城小地图（跨图经世界地图点标签打开）
+    ok_map, minfo = game_map.open_mini_map_by_name(win, LUOYANG_CITY)
+    if ok_map:
+        # 统一取消「任务」筛选（不残留上一轮自动关图带下来的勾选）
+        try:
+            game_map.uncheck_minimap_task_filter(win)
+        except Exception as e:  # noqa: BLE001 —— 辅助检查不得阻断寻路
+            log(f"[客栈] 任务筛选检查异常: {e}", "WARN")
+        flag_pt = _find_inn_flag(win)
+        if flag_pt is not None:
+            ok, info = _enter_inn_by_flag(win, flag_pt)
+            if ok:
+                return True, info
+            errors.append(f"方式3飞行旗: {info}")
+            close_scene_panels(win, "客栈")
+            ok_map, minfo = game_map.open_mini_map_by_name(win, LUOYANG_CITY)
+        if ok_map:
+            ok, info = _enter_inn_by_zhanggui_label(win)
+            if ok:
+                return True, info
+            errors.append(f"方式2任务筛选点掌柜: {info}")
+            close_scene_panels(win, "客栈")
+        else:
+            errors.append(f"重开洛阳城小地图: {minfo}")
+    else:
+        errors.append(f"打开洛阳城小地图: {minfo}")
+    log(f"[客栈] 方式3/2 未进入客栈（{'；'.join(errors)}），改走方式1 门口进店",
+        "WARN")
+    ok, info = _enter_inn_by_door(win)
+    if ok:
+        return True, info
+    errors.append(f"方式1门口进店: {info}")
+    return False, "未能进入洛阳客栈（" + "；".join(errors) + "）"
 
 
 def _ensure_zhanggui(win):
@@ -1144,8 +1422,32 @@ def _ensure_zhanggui(win):
         log("[客栈] 已清理残留奇遇弹窗", "SYS")
     for attempt in range(1, NAV_MAX_ATTEMPTS + 1):
         if _at_inn(win):
+            # 方式2 进客栈会自动点掌柜弹出领取对话：对话已在场时不再
+            # 找/点掌柜（避免模板被遮挡后误把领取对话当遮挡清掉）
+            opened, _items, _np = _claim_dialog_present(win)
+            if opened:
+                log("[客栈] 领取对话已自动打开（方式2 进客栈），直接领取", "SYS")
+                return CLAIM_DIALOG_OPEN_PT, "领取对话已打开"
+            # 领取站位（用户 2026-12-24 规则）：掌柜在 (18,11) 附近，
+            # 不在附近先走到 (23,9) 附近再点掌柜领取
+            pos = game_map.read_map_position(win)
+            if pos is not None and not _near_zhanggui_pos(pos):
+                log(f"[客栈] 当前 {pos} 不在掌柜 {ZHANGGUI_POS} 附近，"
+                    f"先走到 {CLAIM_STAND_POS} 附近", "SYS")
+                ok_w, info_w = _walk_to_claim_stand(win)
+                log(f"[客栈] 走位到领取站位: {info_w}",
+                    "SYS" if ok_w else "WARN")
             pt = _find_zhanggui(win)
             if pt is not None:
+                # 走开拉开等兜底可能让人物离开掌柜附近：领取前复核，
+                # 不在附近再走回 (23,9)（掌柜屏幕位置固定，pt 仍有效）
+                pos2 = game_map.read_map_position(win)
+                if pos2 is not None and not _near_zhanggui_pos(pos2):
+                    log(f"[客栈] 找到掌柜但当前位置 {pos2} 不在附近，"
+                        f"先走到 {CLAIM_STAND_POS} 附近", "SYS")
+                    ok_w2, info_w2 = _walk_to_claim_stand(win)
+                    log(f"[客栈] 走位到领取站位: {info_w2}",
+                        "SYS" if ok_w2 else "WARN")
                 return pt, f"已在洛阳客栈并找到掌柜（第 {attempt} 轮）"
             # 走开拉开时可能意外走出客栈（步点已避开出口，仅作保险）：
             # 交给下一轮按寻路回客栈重试，不直接终止。
@@ -1775,12 +2077,12 @@ def _walk_to_biwu(win):
 
 
 def verify_go_to_inn(win):
-    """诊断页-客栈入口（坐标化）验证：走真实前往客栈链路。
+    """诊断页-客栈入口验证：走真实前往客栈链路（方式3/2/1）。
 
-    与任务 _go_to_inn 完全一致：坐标化点击洛阳城客栈点位 → 处理
-    「你要到洛阳客栈」快送对话框，或玩家路标/飞行旗菜单里的
-    「快送我去」→ 按「洛阳客栈」地名（含客栈内 24,7 附近）确认传送
-    到达。支持诊断「中断寻路」（等待循环 1.5s 内响应）。
+    与任务 _go_to_inn 完全一致：洛阳城小地图识别「客栈」飞行旗（方式3）
+    → 无旗则勾「任务」筛选点掌柜（方式2）→ 门口走位降落点入口（方式1），
+    按「洛阳客栈」地名（含客栈内 24,7 附近）确认到达。支持诊断「中断
+    寻路」（等待循环 1.5s 内响应）。
     """
     return _go_to_inn(win)
 
@@ -3559,9 +3861,20 @@ def _claim_task(win, pt):
 
     不点缓存坐标：选项行序会随机互换（实测「接取客栈任务/了解任务
     详情」互调，缓存坐标点到相邻选项），文本定位不受行序影响。
+
+    pt 为 CLAIM_DIALOG_OPEN_PT 或当前帧已检测到领取对话（方式2 进客栈
+    自动点开掌柜领取对话）时不点掌柜，直接进入对话链处理。
     """
-    human_click(win, pt[0], pt[1])
-    log(f"[客栈] 已点击掌柜 @({pt[0]},{pt[1]})", "SYS")
+    if pt == CLAIM_DIALOG_OPEN_PT:
+        log("[客栈] 领取对话已在场，直接处理领取选项", "SYS")
+    else:
+        opened, _items0, _np0 = _claim_dialog_present(win)
+        if opened:
+            log("[客栈] 领取对话已在场，跳过点击掌柜直接领取", "SYS")
+        else:
+            human_click(win, pt[0], pt[1])
+            log(f"[客栈] 已点击掌柜 @({pt[0]},{pt[1]})", "SYS")
+            app_utils.reset_alt4_clear()  # 点击后人物会走动：Alt+4 状态复位
     # 统一识别对话链（旧「高性能快速链」已移除：其第二步写死瑶池任务
     # 选项文案，而引导对话随任务类型变化（DIALOG_OPTION_MAP 百余条），
     # 除瑶池任务外必空耗满 3s 超时再回退——全日志 180 次领取 0 次快速链

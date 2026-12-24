@@ -48,6 +48,23 @@ _UI_SIDEBAR_COLLAPSED_KEY = "ui_sidebar_collapsed"
 _UI_ALWAYS_ON_TOP_KEY = "ui_always_on_top"
 
 
+# 局域网统一管理开关（全局设置，KeyValue 持久化；默认关闭：不创建服务、不监听
+# 端口、不广播发现、不起任何局域网线程）
+_LAN_SERVICE_ENABLED_KEY = "lan_service_enabled"
+
+
+def load_lan_service_enabled():
+    """读取局域网服务开关（默认关闭）。"""
+    return bool(KeyValue.get(_LAN_SERVICE_ENABLED_KEY, False))
+
+
+def save_lan_service_enabled(enabled):
+    """保存局域网服务开关（全局设置，不进配置方案）。"""
+    on = _as_bool(enabled)
+    _kv_save(_LAN_SERVICE_ENABLED_KEY, on)
+    return {"status": "success", "enabled": on}
+
+
 def load_ui_theme():
     """读取 UI 主题（首次默认浅色）。"""
     theme = KeyValue.get(_UI_THEME_KEY, "light")

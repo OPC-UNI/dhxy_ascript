@@ -836,6 +836,7 @@ if __name__ == '__main__':
 
     # GUI 循环结束（窗口已销毁）后收尾：兜底清理消息服务与任务进程并退出
     control_win.stop_message_service()
+    control_win.stop_lan_service()
     tm.stop()
     instance_lock.release(_instance_lock)
     Runtime.stop()

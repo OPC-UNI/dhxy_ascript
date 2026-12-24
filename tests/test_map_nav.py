@@ -541,6 +541,27 @@ def test_walk_special_coordinate_converges_and_probe_failure(monkeypatch):
     ok, info = map_nav._walk_special_coordinate(
         _W(), "莲花洞", 75, 21, lambda m: None, use_route=False)
     assert not ok and "探针" in info
+    # 起点离目标近（±8 格终点预判圈内）但尚未点击：不是点击映射偏差，
+    # 不得把剩余距离当偏置修正（2026-12-24 (31,11)→(23,9) 被修正到出口
+    # 白传送出客栈的教训）——首击应仍指向目标点本身
+    map_nav._CANCEL.clear()
+    map_nav._LAST_SPECIAL_VIEW.clear()
+    state["pos"] = ("莲花洞", 30, 30)
+    state["clicks"] = []
+    monkeypatch.setattr(map_nav, "_special_probe",
+                        lambda win, target, emit, deadline: true_b)
+    ok, info = map_nav._walk_special_coordinate(
+        _W(), "莲花洞", 23, 28, lambda m: None, use_route=False,
+        tolerance=1)
+    assert ok
+    assert state["clicks"] == [(229, 245)]
+    # 描边外目标：落到边界最近可走点（避免点进空洞）
+    route = {"boundary": [[0, 0], [10, 0], [10, 10], [0, 10]]}
+    assert map_nav._special_route_waypoints(
+        route, ("莲花洞", 2, 2), 15, 5) == [(10, 5)]
+    wps = map_nav._special_route_waypoints(
+        route, ("莲花洞", 2, 2), 15, 15)
+    assert wps == [(10, 10)]
 
 
 def test_special_live_anchor_sparse_prefers_name_ocr(monkeypatch):
@@ -580,15 +601,23 @@ def test_special_live_anchor_sparse_prefers_name_ocr(monkeypatch):
     class _WT:
         title = "… - 「可乐可口」（ID：1）"
 
+    class _WT2:
+        title = "… - 山水云烟 - 飘过小虎鱼（ID：457251272）"
+
     img = types.SimpleNamespace(size=(1378, 831))
-    monkeypatch.setattr(map_nav, "_name_label_anchor",
-                        lambda im, name, box=None: (0.99, 685, 464))
+    names = []
+    monkeypatch.setattr(
+        map_nav, "_name_label_anchor",
+        lambda im, name, box=None: names.append(name) or (0.99, 685, 464))
     b0 = (33 - map_nav.SPECIAL_WALK_SX * 680,
           32 - map_nav.SPECIAL_WALK_SY * 465)
     b1 = map_nav._special_reanchor_on_frame(img, _WT(), ("M", 33, 32), b0)
     assert b1 is not None
     assert abs(b1[0] - (33 - map_nav.SPECIAL_WALK_SX * 685)) < 1e-6
     assert abs(b1[1] - (32 - map_nav.SPECIAL_WALK_SY * 464)) < 1e-6
+    # 角色名不带「」（如「飘过小虎鱼」）同样要能解析出名字做复标定
+    b2 = map_nav._special_reanchor_on_frame(img, _WT2(), ("M", 33, 32), b0)
+    assert b2 is not None and names[-1] == "飘过小虎鱼"
 
 
 # ---------------- 特殊地图探图路网 ----------------
@@ -602,16 +631,6 @@ _ROUTE = {
         "1,1": [[57, 26], [63, 31], [72, 39], [81, 47], [85, 55]],
     },
 }
-
-
-def test_special_trace_boundary_outside_clamped():
-    """描边外：落到边界最近可走点（避免点进空洞）。"""
-    route = {"boundary": [[0, 0], [10, 0], [10, 10], [0, 10]]}
-    assert map_nav._special_route_waypoints(
-        route, ("莲花洞", 2, 2), 15, 5) == [(10, 5)]
-    wps = map_nav._special_route_waypoints(
-        route, ("莲花洞", 2, 2), 15, 15)
-    assert wps == [(10, 10)]
 
 
 # ---------------- 当前地图内坐标导航（庭院等无世界标签场景） ----------------
