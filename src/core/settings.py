@@ -1313,6 +1313,187 @@ def save_wubei_tab_group(on):
     return {"status": "success"}
 
 
+# ---- 组队等待超时/到点切换（修罗/五倍各一套，角色设置持久化；默认关闭。
+#      仅队长缺人等待（检查队伍开启）且非组号模式生效：连续缺人等待超过
+#      设定分钟数，或本地时间到达每日截止时刻仍未组满 → 放弃本次运行该
+#      任务，队列继续下一任务。实现见 workflows/team_flow.py） ----
+TEAM_WAIT_TIMEOUT_MIN_DEFAULT = 30
+TEAM_WAIT_TIMEOUT_MIN_RANGE = (1, 360)
+TEAM_WAIT_DEADLINE_DEFAULT = "18:00"
+
+_XIULUO_TEAM_WAIT_TIMEOUT_KEY = "xiuluo_team_wait_timeout"
+_XIULUO_TEAM_WAIT_TIMEOUT_MIN_KEY = "xiuluo_team_wait_timeout_min"
+_XIULUO_TEAM_WAIT_DEADLINE_KEY = "xiuluo_team_wait_deadline"
+_XIULUO_TEAM_WAIT_DEADLINE_TIME_KEY = "xiuluo_team_wait_deadline_time"
+_WUBEI_TEAM_WAIT_TIMEOUT_KEY = "wubei_team_wait_timeout"
+_WUBEI_TEAM_WAIT_TIMEOUT_MIN_KEY = "wubei_team_wait_timeout_min"
+_WUBEI_TEAM_WAIT_DEADLINE_KEY = "wubei_team_wait_deadline"
+_WUBEI_TEAM_WAIT_DEADLINE_TIME_KEY = "wubei_team_wait_deadline_time"
+
+
+def parse_hhmm(text):
+    """解析 HH:MM（24 小时制）为 (时, 分)；非法返回 None。"""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(text or "").strip())
+    if m is None:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour, minute
+
+
+def _load_team_wait_minutes(key):
+    """读取组队等待超时（分钟，首次默认 30），结果夹取到 1~360。"""
+    try:
+        value = int(role_settings.get(key, TEAM_WAIT_TIMEOUT_MIN_DEFAULT))
+    except (TypeError, ValueError):
+        value = TEAM_WAIT_TIMEOUT_MIN_DEFAULT
+    lo, hi = TEAM_WAIT_TIMEOUT_MIN_RANGE
+    return max(lo, min(hi, value))
+
+
+def _save_team_wait_minutes(key, value):
+    """保存组队等待超时（1~360 分钟），返回操作结果。"""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return {"status": "error", "msg": "INVALID_INTERVAL"}
+    lo, hi = TEAM_WAIT_TIMEOUT_MIN_RANGE
+    if not (lo <= value <= hi):
+        return {"status": "error", "msg": "OUT_OF_RANGE"}
+    role_settings.set_value(key, value)
+    return {"status": "success", "minutes": value}
+
+
+def _load_team_wait_deadline_time(key):
+    """读取每日组队等待截止时刻（HH:MM，默认 18:00；存储非法回默认）。"""
+    parsed = parse_hhmm(role_settings.get(key, TEAM_WAIT_DEADLINE_DEFAULT))
+    if parsed is None:
+        return TEAM_WAIT_DEADLINE_DEFAULT
+    return f"{parsed[0]:02d}:{parsed[1]:02d}"
+
+
+def _save_team_wait_deadline_time(key, text):
+    """保存每日组队等待截止时刻（HH:MM），返回操作结果。"""
+    parsed = parse_hhmm(text)
+    if parsed is None:
+        return {"status": "error", "msg": "INVALID_TIME"}
+    norm = f"{parsed[0]:02d}:{parsed[1]:02d}"
+    role_settings.set_value(key, norm)
+    return {"status": "success", "time": norm}
+
+
+def _team_wait_policy(timeout_on, timeout_minutes, deadline_on, deadline_text):
+    """组装 TeamFlow 等待切换条件；两项均关闭返回 None。"""
+    minutes = timeout_minutes if timeout_on else None
+    deadline = parse_hhmm(deadline_text) if deadline_on else None
+    if minutes is None and deadline is None:
+        return None
+    return {"timeout_minutes": minutes, "deadline": deadline}
+
+
+def load_xiuluo_team_wait_timeout_switch():
+    """读取修罗组队等待超时结束任务开关（首次默认关闭）。"""
+    return bool(role_settings.get(_XIULUO_TEAM_WAIT_TIMEOUT_KEY, False))
+
+
+def save_xiuluo_team_wait_timeout_switch(on):
+    """保存修罗组队等待超时结束任务开关，返回操作结果。"""
+    role_settings.set_value(_XIULUO_TEAM_WAIT_TIMEOUT_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_xiuluo_team_wait_timeout_minutes():
+    """读取修罗组队等待超时（分钟，首次默认 30）。"""
+    return _load_team_wait_minutes(_XIULUO_TEAM_WAIT_TIMEOUT_MIN_KEY)
+
+
+def save_xiuluo_team_wait_timeout_minutes(value):
+    """保存修罗组队等待超时（1~360 分钟），返回操作结果。"""
+    return _save_team_wait_minutes(_XIULUO_TEAM_WAIT_TIMEOUT_MIN_KEY, value)
+
+
+def load_xiuluo_team_wait_deadline_switch():
+    """读取修罗到点结束任务开关（首次默认关闭）。"""
+    return bool(role_settings.get(_XIULUO_TEAM_WAIT_DEADLINE_KEY, False))
+
+
+def save_xiuluo_team_wait_deadline_switch(on):
+    """保存修罗到点结束任务开关，返回操作结果。"""
+    role_settings.set_value(_XIULUO_TEAM_WAIT_DEADLINE_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_xiuluo_team_wait_deadline_time():
+    """读取修罗组队等待截止时刻（HH:MM，首次默认 18:00）。"""
+    return _load_team_wait_deadline_time(_XIULUO_TEAM_WAIT_DEADLINE_TIME_KEY)
+
+
+def save_xiuluo_team_wait_deadline_time(text):
+    """保存修罗组队等待截止时刻（HH:MM），返回操作结果。"""
+    return _save_team_wait_deadline_time(
+        _XIULUO_TEAM_WAIT_DEADLINE_TIME_KEY, text)
+
+
+def load_xiuluo_team_wait_policy():
+    """修罗组队等待切换条件（TeamFlow 注入）；两项均关闭返回 None。"""
+    return _team_wait_policy(load_xiuluo_team_wait_timeout_switch(),
+                             load_xiuluo_team_wait_timeout_minutes(),
+                             load_xiuluo_team_wait_deadline_switch(),
+                             load_xiuluo_team_wait_deadline_time())
+
+
+def load_wubei_team_wait_timeout_switch():
+    """读取五倍组队等待超时结束任务开关（首次默认关闭）。"""
+    return bool(role_settings.get(_WUBEI_TEAM_WAIT_TIMEOUT_KEY, False))
+
+
+def save_wubei_team_wait_timeout_switch(on):
+    """保存五倍组队等待超时结束任务开关，返回操作结果。"""
+    role_settings.set_value(_WUBEI_TEAM_WAIT_TIMEOUT_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_wubei_team_wait_timeout_minutes():
+    """读取五倍组队等待超时（分钟，首次默认 30）。"""
+    return _load_team_wait_minutes(_WUBEI_TEAM_WAIT_TIMEOUT_MIN_KEY)
+
+
+def save_wubei_team_wait_timeout_minutes(value):
+    """保存五倍组队等待超时（1~360 分钟），返回操作结果。"""
+    return _save_team_wait_minutes(_WUBEI_TEAM_WAIT_TIMEOUT_MIN_KEY, value)
+
+
+def load_wubei_team_wait_deadline_switch():
+    """读取五倍到点结束任务开关（首次默认关闭）。"""
+    return bool(role_settings.get(_WUBEI_TEAM_WAIT_DEADLINE_KEY, False))
+
+
+def save_wubei_team_wait_deadline_switch(on):
+    """保存五倍到点结束任务开关，返回操作结果。"""
+    role_settings.set_value(_WUBEI_TEAM_WAIT_DEADLINE_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_wubei_team_wait_deadline_time():
+    """读取五倍组队等待截止时刻（HH:MM，首次默认 18:00）。"""
+    return _load_team_wait_deadline_time(_WUBEI_TEAM_WAIT_DEADLINE_TIME_KEY)
+
+
+def save_wubei_team_wait_deadline_time(text):
+    """保存五倍组队等待截止时刻（HH:MM），返回操作结果。"""
+    return _save_team_wait_deadline_time(
+        _WUBEI_TEAM_WAIT_DEADLINE_TIME_KEY, text)
+
+
+def load_wubei_team_wait_policy():
+    """五倍组队等待切换条件（TeamFlow 注入）；两项均关闭返回 None。"""
+    return _team_wait_policy(load_wubei_team_wait_timeout_switch(),
+                             load_wubei_team_wait_timeout_minutes(),
+                             load_wubei_team_wait_deadline_switch(),
+                             load_wubei_team_wait_deadline_time())
+
+
 # ---- 种族比武设置（UI 开关，角色设置持久化；队伍任务固定 5 人。
 #      检查队伍/自动创建队伍/自动归队/缺人喊话/组号专用与修罗同款；
 #      无最少人数设置、无必须种族（用户 2026-11-12 确认）；自动巫医

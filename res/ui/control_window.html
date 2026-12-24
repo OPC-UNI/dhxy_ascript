@@ -2401,6 +2401,30 @@
                             <button class="th-btn" onclick="xiuluoKickAwayMinutes(1)">＋</button>
                         </div>
                     </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="xiuluo-team-wait-timeout">
+                        <span class="switch-track"></span>
+                        <span>组队等待超时结束任务</span>
+                    </label>
+                    <div class="group-row" id="xiuluo-team-wait-timeout-row">
+                        <span class="group-label">超时（分钟）</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="xiuluoTeamWaitTimeoutMinutes(-1)">−</button>
+                            <span class="th-val" id="xiuluo-team-wait-timeout-min">30</span>
+                            <button class="th-btn" onclick="xiuluoTeamWaitTimeoutMinutes(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="xiuluo-team-wait-deadline">
+                        <span class="switch-track"></span>
+                        <span>到点结束任务</span>
+                    </label>
+                    <div class="group-row" id="xiuluo-team-wait-deadline-row">
+                        <span class="group-label">每日截止时刻</span>
+                        <div class="group-ctrl">
+                            <input type="time" id="xiuluo-team-wait-deadline-time" class="af-time">
+                        </div>
+                    </div>
                     <div class="set-sect"><span>队员</span><span class="sect-hint">非队长生效（队长一定自动抢盒子）</span></div>
                     <label class="switch-row">
                         <input type="checkbox" id="xiuluo-auto-rejoin">
@@ -2804,6 +2828,30 @@
                             <button class="th-btn" onclick="wubeiKickAwayMinutes(-1)">−</button>
                             <span class="th-val" id="wubei-kick-away-minutes">5</span>
                             <button class="th-btn" onclick="wubeiKickAwayMinutes(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="wubei-team-wait-timeout">
+                        <span class="switch-track"></span>
+                        <span>组队等待超时结束任务</span>
+                    </label>
+                    <div class="group-row" id="wubei-team-wait-timeout-row">
+                        <span class="group-label">超时（分钟）</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="wubeiTeamWaitTimeoutMinutes(-1)">−</button>
+                            <span class="th-val" id="wubei-team-wait-timeout-min">30</span>
+                            <button class="th-btn" onclick="wubeiTeamWaitTimeoutMinutes(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="wubei-team-wait-deadline">
+                        <span class="switch-track"></span>
+                        <span>到点结束任务</span>
+                    </label>
+                    <div class="group-row" id="wubei-team-wait-deadline-row">
+                        <span class="group-label">每日截止时刻</span>
+                        <div class="group-ctrl">
+                            <input type="time" id="wubei-team-wait-deadline-time" class="af-time">
                         </div>
                     </div>
                     <label class="switch-row">
@@ -4385,6 +4433,12 @@
     const xiuluoAutoKickAway = document.getElementById('xiuluo-auto-kick-away');
     const xiuluoKickAwayMinutesEl = document.getElementById('xiuluo-kick-away-minutes');
     const xiuluoKickAwayRow = document.getElementById('xiuluo-kick-away-row');
+    const xiuluoTeamWaitTimeout = document.getElementById('xiuluo-team-wait-timeout');
+    const xiuluoTeamWaitTimeoutRow = document.getElementById('xiuluo-team-wait-timeout-row');
+    const xiuluoTeamWaitTimeoutMinEl = document.getElementById('xiuluo-team-wait-timeout-min');
+    const xiuluoTeamWaitDeadline = document.getElementById('xiuluo-team-wait-deadline');
+    const xiuluoTeamWaitDeadlineRow = document.getElementById('xiuluo-team-wait-deadline-row');
+    const xiuluoTeamWaitDeadlineTimeEl = document.getElementById('xiuluo-team-wait-deadline-time');
     const xiuluoAutoWuyi = document.getElementById('xiuluo-auto-wuyi');
     const xiuluoTabGroup = document.getElementById('xiuluo-tab-group');
     const highPerf = document.getElementById('high-perf');
@@ -4449,6 +4503,12 @@
     const wubeiAutoKickAway = document.getElementById('wubei-auto-kick-away');
     const wubeiKickAwayMinutesEl = document.getElementById('wubei-kick-away-minutes');
     const wubeiKickAwayRow = document.getElementById('wubei-kick-away-row');
+    const wubeiTeamWaitTimeout = document.getElementById('wubei-team-wait-timeout');
+    const wubeiTeamWaitTimeoutRow = document.getElementById('wubei-team-wait-timeout-row');
+    const wubeiTeamWaitTimeoutMinEl = document.getElementById('wubei-team-wait-timeout-min');
+    const wubeiTeamWaitDeadline = document.getElementById('wubei-team-wait-deadline');
+    const wubeiTeamWaitDeadlineRow = document.getElementById('wubei-team-wait-deadline-row');
+    const wubeiTeamWaitDeadlineTimeEl = document.getElementById('wubei-team-wait-deadline-time');
     const wubeiShout = document.getElementById('wubei-shout');
     const wubeiAutoWuyi = document.getElementById('wubei-auto-wuyi');
     const wubeiWuyiIntervalEl = document.getElementById('wubei-wuyi-interval');
@@ -7463,6 +7523,36 @@
         if (r && r.status === 'success') el.innerText = r.interval;
     }
 
+    // 组队等待超时/到点切换（2026-12-25）：超时分钟 1~360（默认 30）；
+    // 每日截止时刻 type=time HH:MM（合法保存回写规范值，非法恢复上次有效值）
+    async function xiuluoTeamWaitTimeoutMinutes(delta) {
+        const el = xiuluoTeamWaitTimeoutMinEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(360, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_xiuluo_team_wait_timeout_minutes', val);
+        if (r && r.status === 'success') el.innerText = r.minutes;
+    }
+
+    async function wubeiTeamWaitTimeoutMinutes(delta) {
+        const el = wubeiTeamWaitTimeoutMinEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(360, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_wubei_team_wait_timeout_minutes', val);
+        if (r && r.status === 'success') el.innerText = r.minutes;
+    }
+
+    async function saveTeamWaitDeadlineTime(fnName, el) {
+        const r = await callPython(fnName, el.value || '');
+        if (r && r.status === 'success') {
+            el.value = r.time;
+            el.dataset.last = r.time;
+        } else {
+            el.value = el.dataset.last || '18:00';
+        }
+    }
+
     async function wubeiWuyiInterval(delta) {
         const el = wubeiWuyiIntervalEl;
         const cur = parseInt(el.innerText);
@@ -7598,6 +7688,16 @@
         wubeiKickAwayRow.style.display = wubeiAutoKickAway.checked ? '' : 'none';
     }
 
+    function applyXiuluoTeamWaitVisibility() {
+        xiuluoTeamWaitTimeoutRow.style.display = xiuluoTeamWaitTimeout.checked ? '' : 'none';
+        xiuluoTeamWaitDeadlineRow.style.display = xiuluoTeamWaitDeadline.checked ? '' : 'none';
+    }
+
+    function applyWubeiTeamWaitVisibility() {
+        wubeiTeamWaitTimeoutRow.style.display = wubeiTeamWaitTimeout.checked ? '' : 'none';
+        wubeiTeamWaitDeadlineRow.style.display = wubeiTeamWaitDeadline.checked ? '' : 'none';
+    }
+
     function applyXiuluoRepairVisibility() {
         xiuluoRepairIntervalRow.style.display = xiuluoAutoRepair.checked ? '' : 'none';
     }
@@ -7707,6 +7807,18 @@
     xiuluoAutoKickAway.addEventListener('change', () => {
         applyXiuluoKickAwayVisibility();
         callPython('save_xiuluo_auto_kick_away', xiuluoAutoKickAway.checked);
+    });
+    xiuluoTeamWaitTimeout.addEventListener('change', () => {
+        applyXiuluoTeamWaitVisibility();
+        callPython('save_xiuluo_team_wait_timeout_switch', xiuluoTeamWaitTimeout.checked);
+    });
+    xiuluoTeamWaitDeadline.addEventListener('change', () => {
+        applyXiuluoTeamWaitVisibility();
+        callPython('save_xiuluo_team_wait_deadline_switch', xiuluoTeamWaitDeadline.checked);
+    });
+    xiuluoTeamWaitDeadlineTimeEl.addEventListener('change', () => {
+        saveTeamWaitDeadlineTime('save_xiuluo_team_wait_deadline_time',
+                                 xiuluoTeamWaitDeadlineTimeEl);
     });
     xiuluoAutoWuyi.addEventListener('change', () => {
         callPython('save_xiuluo_auto_wuyi', xiuluoAutoWuyi.checked);
@@ -7886,6 +7998,18 @@
     wubeiAutoKickAway.addEventListener('change', () => {
         applyWubeiKickAwayVisibility();
         callPython('save_wubei_auto_kick_away', wubeiAutoKickAway.checked);
+    });
+    wubeiTeamWaitTimeout.addEventListener('change', () => {
+        applyWubeiTeamWaitVisibility();
+        callPython('save_wubei_team_wait_timeout_switch', wubeiTeamWaitTimeout.checked);
+    });
+    wubeiTeamWaitDeadline.addEventListener('change', () => {
+        applyWubeiTeamWaitVisibility();
+        callPython('save_wubei_team_wait_deadline_switch', wubeiTeamWaitDeadline.checked);
+    });
+    wubeiTeamWaitDeadlineTimeEl.addEventListener('change', () => {
+        saveTeamWaitDeadlineTime('save_wubei_team_wait_deadline_time',
+                                 wubeiTeamWaitDeadlineTimeEl);
     });
     battleOnlyAutoRejoin.addEventListener('change', () => {
         callPython('save_battle_only_auto_rejoin', battleOnlyAutoRejoin.checked);
@@ -8854,6 +8978,16 @@
         xiuluoAutoRejoin.checked = !!info.xiuluo_auto_rejoin;
         xiuluoAutoKickAway.checked = !!info.xiuluo_auto_kick_away;
         applyXiuluoKickAwayVisibility();
+        xiuluoTeamWaitTimeout.checked = !!info.xiuluo_team_wait_timeout;
+        xiuluoTeamWaitDeadline.checked = !!info.xiuluo_team_wait_deadline;
+        applyXiuluoTeamWaitVisibility();
+        if (info.xiuluo_team_wait_timeout_minutes !== undefined) {
+            xiuluoTeamWaitTimeoutMinEl.innerText = info.xiuluo_team_wait_timeout_minutes;
+        }
+        if (info.xiuluo_team_wait_deadline_time !== undefined) {
+            xiuluoTeamWaitDeadlineTimeEl.value = info.xiuluo_team_wait_deadline_time;
+            xiuluoTeamWaitDeadlineTimeEl.dataset.last = info.xiuluo_team_wait_deadline_time;
+        }
         xiuluoAutoWuyi.checked = !!info.xiuluo_auto_wuyi;
         xiuluoAutoRepair.checked = !!info.xiuluo_auto_repair;
         applyXiuluoRepairVisibility();
@@ -8903,6 +9037,16 @@
         wubeiAutoRejoin.checked = !!(info.wubei && info.wubei.auto_rejoin);
         wubeiAutoKickAway.checked = !!(info.wubei && info.wubei.auto_kick_away);
         applyWubeiKickAwayVisibility();
+        wubeiTeamWaitTimeout.checked = !!(info.wubei && info.wubei.team_wait_timeout);
+        wubeiTeamWaitDeadline.checked = !!(info.wubei && info.wubei.team_wait_deadline);
+        applyWubeiTeamWaitVisibility();
+        if (info.wubei && info.wubei.team_wait_timeout_minutes !== undefined) {
+            wubeiTeamWaitTimeoutMinEl.innerText = info.wubei.team_wait_timeout_minutes;
+        }
+        if (info.wubei && info.wubei.team_wait_deadline_time !== undefined) {
+            wubeiTeamWaitDeadlineTimeEl.value = info.wubei.team_wait_deadline_time;
+            wubeiTeamWaitDeadlineTimeEl.dataset.last = info.wubei.team_wait_deadline_time;
+        }
         if (info.wubei && info.wubei.kick_away_minutes !== undefined) {
             wubeiKickAwayMinutesEl.innerText = info.wubei.kick_away_minutes;
         }

@@ -81,8 +81,9 @@ from ..core.settings import (load_task_counts, load_xiuluo_settings,
                              load_xiuluo_repair_interval,
                              load_xiuluo_tab_group,
                              load_xiuluo_manual_nav,
-                             load_xiuluo_force_manual)  # 任务次数上限/修罗设置/自动巫医/自动修理/自动归队/暂离请离/组号开关/手动寻路
-from ..workflows.team_flow import TeamFlow  # 组队流程编排（检查/建队/补人/喊话/归队）
+                             load_xiuluo_force_manual,
+                             load_xiuluo_team_wait_policy)  # 任务次数上限/修罗设置/自动巫医/自动修理/自动归队/暂离请离/组号开关/手动寻路/组队等待切换
+from ..workflows.team_flow import TeamFlow, TeamWaitGiveUp  # 组队流程编排（检查/建队/补人/喊话/归队）
 from ..workflows import follow  # 寻路期摄妖香续用（手动寻路行走期窗口）
 from ..workflows import return_flow  # 返程流程编排（开箱/回程道具/清屏/归位）
 from ..workflows import claim_flow  # 领取共享流程（选项/地图门控/校验探针）
@@ -279,7 +280,9 @@ _team_flow = TeamFlow(
     # 队伍检查时传入 team.check_team_min；关闭时只停请离，组号暂离
     # 队员归队 pass 仍照常执行
     kick_overdue=load_xiuluo_auto_kick_away,
-    kick_timeout=lambda: load_xiuluo_kick_away_minutes() * 60)
+    kick_timeout=lambda: load_xiuluo_kick_away_minutes() * 60,
+    # 组队等待超时/到点切换（修罗设置开关+数值；默认关闭，组号模式不生效）
+    wait_policy=load_xiuluo_team_wait_policy)
 
 # ---- 对话开打（寻路到达后出现对话面板） ----
 FIGHT_DIALOG_OPTION = "看打！"  # 对话面板绿色选项（点击进入战斗，游戏内原文）
@@ -3469,9 +3472,10 @@ def _shout_recruit(win):
     return _team_flow.shout_recruit(win)
 
 
-def _monitor_team_and_fill(win, create_if_missing=False):
+def _monitor_team_and_fill(win, create_if_missing=False, wait_since=None):
     """队长缺人监控循环（共享实现在 workflows/team_flow.py）。"""
-    return _team_flow.monitor_team_and_fill(win, create_if_missing)
+    return _team_flow.monitor_team_and_fill(
+        win, create_if_missing, wait_since=wait_since)
 
 
 def _keep_alive(win, info):
@@ -3598,6 +3602,14 @@ def run_loop(win, cycle_interval=1.0):
     # 指定）；队长判定后检查队员组号战斗动作设置，缺失即停止任务
     # 提示先设置。已登录 Tab <2（单号）不激活，行为与旧版完全一致。
     tab_group.init_task(win, TASK_MODE, load_xiuluo_tab_group())
+    # 组队等待到点切换（2026-12-25）：启动时已过每日截止时刻且追踪面板
+    # 没有进行中的任务 → 不进等待、不走位，直接放弃本次任务转下一任务
+    # （已有任务在追踪则照常跟踪跑完，回领取环节再判定）
+    if check_team and not tab_group.active() and not is_in_battle(win):
+        deadline_info = _team_flow.deadline_give_up_reason()
+        if deadline_info and not _task_state(win):
+            log(f"[修罗] {deadline_info}", "WARN")
+            return deadline_info
     group_leader_confirmed = False  # 组号启动检查已确认队长：首次领取前不再
                                     # 为身份判定开面板（2026-11-11）
     group_team_count = None  # 组号启动检查面板昵称人数下限（None=未读到）：
@@ -3732,6 +3744,14 @@ def run_loop(win, cycle_interval=1.0):
             if _task_gone_last_round:
                 _task_gone_last_round = False
                 log("[修罗] 上一轮已确认任务完成，跳过任务检查，直接领取", "INFO")
+            # 组队等待到点切换（2026-12-25）：已过每日截止时刻且无进行中
+            # 任务 → 不进等待、不走位，放弃本次任务转下一任务
+            # （等待期间的超时/到点判定在监控循环内，见 team_flow）
+            if check_team and not is_in_battle(win):
+                deadline_info = _team_flow.deadline_give_up_reason()
+                if deadline_info:
+                    log(f"[修罗] {deadline_info}", "WARN")
+                    return deadline_info
             # 刚返程标记：进入领取流程即消耗复位（仅紧邻轮次生效；
             # 位置识别失败时等待传送加载完成，见 _walk_to_claim_spot）
             just_returned = _returned_last_round
@@ -3741,6 +3761,7 @@ def run_loop(win, cycle_interval=1.0):
             # 检查耗时 5~7s，首次领取成功后不再重复
             pre_status = None  # 1.0 预检结果（ready/wait）：走位后按结果
                                # 分支，避免监控循环重复开面板检查
+            wait_since = None  # 本次连续缺人等待起点（预检 wait 时置位）
             if check_team and not _team_checked:
                 if group_leader_confirmed:
                     # 组号启动检查刚在同一面板打开内确认过队长与成员
@@ -3792,6 +3813,8 @@ def run_loop(win, cycle_interval=1.0):
                                 _keep_alive(win, info)
                             if status != "not_leader":
                                 pre_status = status
+                                if status == "wait":
+                                    wait_since = time.time()
                                 break
                             interval = (TEAM_RECOG_RETRY_INTERVAL
                                         if "识别失败" in info
@@ -3854,17 +3877,28 @@ def run_loop(win, cycle_interval=1.0):
                         log("[修罗] 首次领取前进入队伍监控循环（缺人自动补）", "SYS")
                         # 预检被跳过（已在领取点/组号人数不足）时，自动
                         # 创建并入监控的首次检查
-                        _monitor_team_and_fill(win, create_if_missing=pending_create)
+                        try:
+                            _monitor_team_and_fill(
+                                win, create_if_missing=pending_create,
+                                wait_since=wait_since)
+                        except TeamWaitGiveUp as e:
+                            log(f"[修罗] {e}", "WARN")
+                            return str(e)
                         pending_create = False
                         log("[修罗] 队伍人数满足要求，开始领取", "SYS")
             # 1.3 领取任务（校验帧随返回值带出，跟踪首轮复用免重复 OCR）；
             #     队伍不足被拒（战斗力异常强大提示）在 _claim_task 内已
             #     按开关重入监控补人循环，其余失败直接下轮重试
             debug_overlay.set_phase("领取任务")  # 看板阶段
-            ok, info, claim_items = _claim_task(
-                win, allow_fill=check_team,
-                create_team_if_missing=pending_create,
-                manual_nav=manual_enabled)
+            try:
+                ok, info, claim_items = _claim_task(
+                    win, allow_fill=check_team,
+                    create_team_if_missing=pending_create,
+                    manual_nav=manual_enabled)
+            except TeamWaitGiveUp as e:
+                # 领取被拒重入监控补人时命中超时/到点：放弃本次任务
+                log(f"[修罗] {e}", "WARN")
+                return str(e)
             if not ok:
                 log(f"[修罗] {info}", "WARN")
                 time.sleep(cycle_interval)

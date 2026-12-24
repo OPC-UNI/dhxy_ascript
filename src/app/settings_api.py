@@ -162,6 +162,22 @@ class SettingsApiMixin(ControlHost):
         """五倍设置变更：保存组号专用开关状态。"""
         return settings_module.save_wubei_tab_group(on)
 
+    def save_wubei_team_wait_timeout_switch(self, on):
+        """五倍设置变更：保存组队等待超时结束任务开关状态。"""
+        return settings_module.save_wubei_team_wait_timeout_switch(on)
+
+    def save_wubei_team_wait_timeout_minutes(self, value):
+        """五倍设置变更：保存组队等待超时（分钟）。"""
+        return settings_module.save_wubei_team_wait_timeout_minutes(value)
+
+    def save_wubei_team_wait_deadline_switch(self, on):
+        """五倍设置变更：保存到点结束任务开关状态。"""
+        return settings_module.save_wubei_team_wait_deadline_switch(on)
+
+    def save_wubei_team_wait_deadline_time(self, text):
+        """五倍设置变更：保存组队等待截止时刻（HH:MM）。"""
+        return settings_module.save_wubei_team_wait_deadline_time(text)
+
     def save_wubei_wuyi_interval(self, value):
         """五倍设置变更：保存自动巫医间隔（轮）。"""
         return settings_module.save_wubei_wuyi_interval(value)
@@ -233,6 +249,22 @@ class SettingsApiMixin(ControlHost):
     def save_xiuluo_tab_group(self, on):
         """修罗设置变更：保存组号专用开关状态。"""
         return settings_module.save_xiuluo_tab_group(on)
+
+    def save_xiuluo_team_wait_timeout_switch(self, on):
+        """修罗设置变更：保存组队等待超时结束任务开关状态。"""
+        return settings_module.save_xiuluo_team_wait_timeout_switch(on)
+
+    def save_xiuluo_team_wait_timeout_minutes(self, value):
+        """修罗设置变更：保存组队等待超时（分钟）。"""
+        return settings_module.save_xiuluo_team_wait_timeout_minutes(value)
+
+    def save_xiuluo_team_wait_deadline_switch(self, on):
+        """修罗设置变更：保存到点结束任务开关状态。"""
+        return settings_module.save_xiuluo_team_wait_deadline_switch(on)
+
+    def save_xiuluo_team_wait_deadline_time(self, text):
+        """修罗设置变更：保存组队等待截止时刻（HH:MM）。"""
+        return settings_module.save_xiuluo_team_wait_deadline_time(text)
 
     def save_xiuluo_wuyi_interval(self, value):
         """修罗设置变更：保存自动巫医间隔（轮）。"""

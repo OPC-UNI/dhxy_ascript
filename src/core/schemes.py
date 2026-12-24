@@ -142,6 +142,10 @@ def _settings_spec():
         cw._XIULUO_SHOUT_SWITCH_KEY: True,
         cw._XIULUO_SHOUT_TEXT_KEY: cw.XIULUO_SHOUT_TEXT_DEFAULT,
         cw._XIULUO_TAB_GROUP_KEY: True,
+        cw._XIULUO_TEAM_WAIT_TIMEOUT_KEY: False,
+        cw._XIULUO_TEAM_WAIT_TIMEOUT_MIN_KEY: cw.TEAM_WAIT_TIMEOUT_MIN_DEFAULT,
+        cw._XIULUO_TEAM_WAIT_DEADLINE_KEY: False,
+        cw._XIULUO_TEAM_WAIT_DEADLINE_TIME_KEY: cw.TEAM_WAIT_DEADLINE_DEFAULT,
         cw._WUHUAN_VITALITY_CONTINUE_KEY: True,
         cw._KEZHAN_VITALITY_CONTINUE_KEY: False,
         cw._WUBEI_HEZI_KEY: False,
@@ -160,6 +164,10 @@ def _settings_spec():
         cw._WUBEI_MANUAL_NAV_KEY: True,
         cw._WUBEI_FORCE_MANUAL_KEY: False,
         cw._WUBEI_TAB_GROUP_KEY: True,
+        cw._WUBEI_TEAM_WAIT_TIMEOUT_KEY: False,
+        cw._WUBEI_TEAM_WAIT_TIMEOUT_MIN_KEY: cw.TEAM_WAIT_TIMEOUT_MIN_DEFAULT,
+        cw._WUBEI_TEAM_WAIT_DEADLINE_KEY: False,
+        cw._WUBEI_TEAM_WAIT_DEADLINE_TIME_KEY: cw.TEAM_WAIT_DEADLINE_DEFAULT,
         cw._ZHONGZU_CHECK_TEAM_KEY: True,
         cw._ZHONGZU_AUTO_CREATE_TEAM_KEY: True,
         cw._ZHONGZU_AUTO_REJOIN_KEY: True,
@@ -260,6 +268,10 @@ def _snapshot_current():
         cw._XIULUO_SHOUT_SWITCH_KEY: cw.load_xiuluo_shout_switch(),
         cw._XIULUO_SHOUT_TEXT_KEY: cw.load_xiuluo_shout_text(),
         cw._XIULUO_TAB_GROUP_KEY: cw.load_xiuluo_tab_group(),
+        cw._XIULUO_TEAM_WAIT_TIMEOUT_KEY: cw.load_xiuluo_team_wait_timeout_switch(),
+        cw._XIULUO_TEAM_WAIT_TIMEOUT_MIN_KEY: cw.load_xiuluo_team_wait_timeout_minutes(),
+        cw._XIULUO_TEAM_WAIT_DEADLINE_KEY: cw.load_xiuluo_team_wait_deadline_switch(),
+        cw._XIULUO_TEAM_WAIT_DEADLINE_TIME_KEY: cw.load_xiuluo_team_wait_deadline_time(),
         cw._WUHUAN_VITALITY_CONTINUE_KEY: cw.load_wuhuan_vitality_continue(),
         cw._KEZHAN_VITALITY_CONTINUE_KEY: cw.load_kezhan_vitality_continue(),
         cw._WUBEI_HEZI_KEY: cw.load_wubei_hezi(),
@@ -278,6 +290,10 @@ def _snapshot_current():
         cw._WUBEI_MANUAL_NAV_KEY: cw.load_wubei_manual_nav(),
         cw._WUBEI_FORCE_MANUAL_KEY: cw.load_wubei_force_manual(),
         cw._WUBEI_TAB_GROUP_KEY: cw.load_wubei_tab_group(),
+        cw._WUBEI_TEAM_WAIT_TIMEOUT_KEY: cw.load_wubei_team_wait_timeout_switch(),
+        cw._WUBEI_TEAM_WAIT_TIMEOUT_MIN_KEY: cw.load_wubei_team_wait_timeout_minutes(),
+        cw._WUBEI_TEAM_WAIT_DEADLINE_KEY: cw.load_wubei_team_wait_deadline_switch(),
+        cw._WUBEI_TEAM_WAIT_DEADLINE_TIME_KEY: cw.load_wubei_team_wait_deadline_time(),
         cw._ZHONGZU_CHECK_TEAM_KEY: cw.load_zhongzu_check_team(),
         cw._ZHONGZU_AUTO_CREATE_TEAM_KEY: cw.load_zhongzu_auto_create_team(),
         cw._ZHONGZU_AUTO_REJOIN_KEY: cw.load_zhongzu_auto_rejoin(),
@@ -378,6 +394,10 @@ def _coerce(key, value):
                          cw._GUIWANG_REPAIR_INTERVAL_KEY,
                          cw._LILIAN_REPAIR_INTERVAL_KEY):
                 v = min(cw._REPAIR_INTERVAL_MAX, max(cw._REPAIR_INTERVAL_MIN, v))
+            elif key in (cw._XIULUO_TEAM_WAIT_TIMEOUT_MIN_KEY,
+                         cw._WUBEI_TEAM_WAIT_TIMEOUT_MIN_KEY):
+                v = min(cw.TEAM_WAIT_TIMEOUT_MIN_RANGE[1],
+                        max(cw.TEAM_WAIT_TIMEOUT_MIN_RANGE[0], v))
             elif key in cw._COUNT_KEYS.values():
                 v = max(0, v)
             return v

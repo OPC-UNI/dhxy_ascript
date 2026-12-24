@@ -98,7 +98,8 @@ from ..core.settings import (load_task_counts,  # 任务次数上限
                              load_wubei_kuimulang_switch,  # 五倍设置：领取奎木狼任务开关
                              load_wubei_manual_nav,  # 五倍设置：兼容无快捷寻路
                              load_wubei_force_manual,  # 五倍设置：强制手动寻路
-                             load_wubei_tab_group)  # 五倍设置：组号专用开关
+                             load_wubei_tab_group,  # 五倍设置：组号专用开关
+                             load_wubei_team_wait_policy)  # 五倍设置：组队等待超时/到点切换
 from ..device.dialog_common import (SCREEN_CENTER_POS, green_option_center,
                             green_option_row_present,
                             _dialog_text_present,
@@ -108,7 +109,7 @@ from ..device.dialog_common import (SCREEN_CENTER_POS, green_option_center,
                             WalkGuard,
                             last_center_click_at as dc_last_center_click_at,
                             )  # 对话框共享组件（屏幕中间点击/选项中心/文案检测）
-from ..workflows.team_flow import TeamFlow  # 组队流程编排（检查/建队/补人/喊话/归队）
+from ..workflows.team_flow import TeamFlow, TeamWaitGiveUp  # 组队流程编排（检查/建队/补人/喊话/归队）
 from ..workflows import follow  # 寻路期摄妖香续用（手动寻路行走期窗口）
 from ..workflows import return_flow  # 返程流程编排（开箱/回程道具/清屏/归位）
 from ..workflows import claim_flow  # 领取共享流程（选项/地图门控/校验探针）
@@ -504,7 +505,9 @@ _team_flow = TeamFlow(
     # 队伍检查时传入 team.check_team_min；关闭时只停请离，组号暂离
     # 队员归队 pass 仍照常执行
     kick_overdue=load_wubei_auto_kick_away,
-    kick_timeout=lambda: load_wubei_kick_away_minutes() * 60)
+    kick_timeout=lambda: load_wubei_kick_away_minutes() * 60,
+    # 组队等待超时/到点切换（五倍设置开关+数值；默认关闭，组号模式不生效）
+    wait_policy=load_wubei_team_wait_policy)
 
 # ---- 返程（任务储物格 → 五倍回城符右键 → 回宝象国；共享实现在
 #      workflows/return_flow.py，仅道具模板/目标地图不同） ----
@@ -4385,9 +4388,10 @@ def _shout_recruit(win):
     return _team_flow.shout_recruit(win)
 
 
-def _monitor_team_and_fill(win, create_if_missing=False):
+def _monitor_team_and_fill(win, create_if_missing=False, wait_since=None):
     """队长缺人监控循环（共享实现在 workflows/team_flow.py）。"""
-    return _team_flow.monitor_team_and_fill(win, create_if_missing)
+    return _team_flow.monitor_team_and_fill(
+        win, create_if_missing, wait_since=wait_since)
 
 
 def verify_claim_flow(win):
@@ -4567,6 +4571,14 @@ def run_loop(win, cycle_interval=1.0):
     # 指定）；队长判定后检查队员组号战斗动作设置，缺失即停止任务
     # 提示先设置。已登录 Tab <2（单号）不激活，行为与旧版完全一致。
     tab_group.init_task(win, TASK_MODE, load_wubei_tab_group())
+    # 组队等待到点切换（2026-12-25）：启动时已过每日截止时刻且追踪面板
+    # 没有进行中的任务 → 不进等待、不走位，直接放弃本次任务转下一任务
+    # （已有任务在追踪则照常跟踪跑完，回领取环节再判定）
+    if check_team and not tab_group.active() and not is_in_battle(win):
+        deadline_info = _team_flow.deadline_give_up_reason()
+        if deadline_info and not _track_state(win)[0]:
+            log(f"[五倍] {deadline_info}", "WARN")
+            return deadline_info
     group_leader_confirmed = False  # 组号启动检查已确认队长：首次领取前不再
                                     # 为身份判定开面板（2026-11-11）
     group_team_count = None  # 组号启动检查面板昵称人数下限（None=未读到）：
@@ -4735,6 +4747,14 @@ def run_loop(win, cycle_interval=1.0):
                 if _task_gone_last_round:
                     _task_gone_last_round = False
                     log("[五倍] 上一轮已确认任务完成，跳过任务检查，直接领取", "INFO")
+                # 组队等待到点切换（2026-12-25）：已过每日截止时刻且无
+                # 进行中任务 → 不进等待、不走位，放弃本次任务转下一任务
+                # （等待期间的超时/到点判定在监控循环内，见 team_flow）
+                if check_team and not task_exists:
+                    deadline_info = _team_flow.deadline_give_up_reason()
+                    if deadline_info:
+                        log(f"[五倍] {deadline_info}", "WARN")
+                        return deadline_info
                 # 首次领取前队长判定（检查队伍开关 + _team_checked 双门控；
                 # 关闭开关时完全跳过，对齐修罗）：已在领取点附近时跳过
                 # 非队长判定（返程落点就在领取点，监控循环马上会检查——
@@ -4742,6 +4762,7 @@ def run_loop(win, cycle_interval=1.0):
                 # 不在领取点则先判定身份，非队长不白走寻路
                 pre_status = None  # 预检结果（ready/wait）：走位后按结果
                                    # 分支，避免监控循环重复开面板检查
+                wait_since = None  # 本次连续缺人等待起点（预检 wait 时置位）
                 if check_team and not _team_checked:
                     if group_leader_confirmed:
                         # 组号启动检查刚在同一面板打开内确认过队长与
@@ -4789,6 +4810,8 @@ def run_loop(win, cycle_interval=1.0):
                                     _keep_alive(win, info)
                                 if status != "not_leader":
                                     pre_status = status
+                                    if status == "wait":
+                                        wait_since = time.time()
                                     break
                                 interval = (TEAM_RECOG_RETRY_INTERVAL
                                             if "识别失败" in info
@@ -4856,7 +4879,9 @@ def run_loop(win, cycle_interval=1.0):
                             log("[五倍] 首次领取前进入队伍监控循环（缺人自动补）", "SYS")
                             # 预检被跳过（已在领取点/组号人数不足）时，自动
                             # 创建并入监控的首次检查
-                            _monitor_team_and_fill(win, create_if_missing=pending_create)
+                            _monitor_team_and_fill(
+                                win, create_if_missing=pending_create,
+                                wait_since=wait_since)
                             pending_create = False
                             log("[五倍] 队伍已满 5 人，开始领取", "SYS")
                 # 替换校验（审计问题 3/5）：替换分支领取时旧任务仍在
@@ -5130,6 +5155,11 @@ def run_loop(win, cycle_interval=1.0):
             # 成功路径不加轮次间隔：返程流程结尾已有 5s 位置识别等待，
             # 游戏状态已稳定，下一轮直接读位置领取即可（间隔仅保留在
             # 失败重试路径，防快速失败模式紧循环空转）
+        except TeamWaitGiveUp as e:
+            # 组队等待超时/到点：放弃本次运行五倍任务，主循环正常返回
+            # （finally 照常复位本轮状态，由队列继续下一任务）
+            log(f"[五倍] {e}", "WARN")
+            return str(e)
         except Exception as e:
             log(f"[五倍] 主循环异常: {e}", "WARN")
             log(traceback.format_exc(), "WARN")  # 完整堆栈定位异常行

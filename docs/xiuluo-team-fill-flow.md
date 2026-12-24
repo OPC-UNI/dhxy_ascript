@@ -118,3 +118,31 @@ zudui_item2 命中当成「组队菜单未打开」→「队长无法判定」�
 
 修复落点：team.check_team_min 开面板前证据预检 + xiuluo/wubei 监控循环
 wait 分支证据复查。
+
+## 8. 组队等待超时 / 到点切换（2026-12-25 用户需求）
+
+适用：仅修罗、五倍；仅队长缺人等待（`monitor_team_and_fill`，含首次领取前
+监控与领取被拒重入补人）；`keep_alive` 非队长保持模式不触发；组号模式
+（`tab_group.active()`）不启用。条件各自独立开关，默认关闭（角色设置持久化）：
+
+| 条件 | 默认 | 判定 |
+|---|---|---|
+| 组队等待超时结束任务 | 关 / 30 分钟（1~360） | 本次连续缺人等待 ≥ 设定分钟数 |
+| 到点结束任务 | 关 / 18:00（HH:MM） | 本地时间 ≥ 每日截止时刻仍在缺人等待 |
+
+- 计时口径：单次连续缺人等待——预检缺人（含走位与 wait_apply_pending 的
+  10s 快查等待）或进入监控/领取被拒重入监控起算；人满（ready）返回即结束，
+  下次再等重新起算。人数部分增加（3/5→4/5）不重置，瞬态重查与战斗中
+  顺延照常走表（墙钟）。
+- 判定点：监控循环每轮非战斗帧顶部（≤1s）；战斗中顺延，当前开面板检查/
+  补人动作完成后才抛 `TeamWaitGiveUp`；任务主循环捕获后正常返回结束原因，
+  队列移除该任务继续下一任务；队列无下一任务则自然退出本次运行。
+- 到点且无进行中任务：启动时（`tab_group.init_task` 后）与每轮无任务进入
+  领取前，若已过截止时刻直接返回放弃原因（不进等待、不走位）；已有追踪
+  任务照常跟踪跑完，回领取/等待环节再判定。
+- 切走前走现有任务自清理（`run_task_cleanup` 关闭残留对话框/地图/背包）；
+  已建队伍不主动解散，交给下一任务前置（客栈会退队/解散）。
+- 实现：`core.settings.load_xiuluo_team_wait_policy/load_wubei_team_wait_policy`
+  → `workflows/team_flow.py`（`wait_give_up_reason` / `TeamWaitGiveUp` /
+  `monitor_team_and_fill(wait_since=...)` / `deadline_give_up_reason`）；
+  任务侧 `xiuluo.run_loop` / `wubei.run_loop` 传入 `wait_since` 并捕获异常。

@@ -75,12 +75,16 @@ from ..core.settings import (
     load_wubei_force_manual,
     load_wubei_repair_interval,
     load_wubei_shout_switch, load_wubei_shout_text, load_wubei_tab_group, load_wubei_wuyi_interval,
+    load_wubei_team_wait_timeout_switch, load_wubei_team_wait_timeout_minutes,
+    load_wubei_team_wait_deadline_switch, load_wubei_team_wait_deadline_time,
     load_wuhuan_vitality_continue, load_kezhan_vitality_continue,
     load_xiuluo_auto_create_team, load_xiuluo_auto_rejoin,
     load_xiuluo_auto_kick_away, load_xiuluo_kick_away_minutes, load_xiuluo_auto_repair,
     load_xiuluo_auto_wuyi, load_xiuluo_check_team, load_xiuluo_hezi, load_xiuluo_repair_interval,
     load_xiuluo_settings, load_xiuluo_shout_switch, load_xiuluo_shout_text, load_xiuluo_tab_group,
     load_xiuluo_manual_nav, load_xiuluo_force_manual,
+    load_xiuluo_team_wait_timeout_switch, load_xiuluo_team_wait_timeout_minutes,
+    load_xiuluo_team_wait_deadline_switch, load_xiuluo_team_wait_deadline_time,
     load_xiuluo_wuyi_interval, load_zhongzu_auto_create_team, load_zhongzu_auto_rejoin,
     load_zhongzu_auto_repair, load_zhongzu_auto_wuyi, load_zhongzu_check_team,
     load_zhongzu_repair_interval, load_zhongzu_shout_switch, load_zhongzu_shout_text,
@@ -336,6 +340,10 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.save_xiuluo_auto_repair)
         self.expose(self.save_xiuluo_repair_interval)
         self.expose(self.save_xiuluo_tab_group)
+        self.expose(self.save_xiuluo_team_wait_timeout_switch)
+        self.expose(self.save_xiuluo_team_wait_timeout_minutes)
+        self.expose(self.save_xiuluo_team_wait_deadline_switch)
+        self.expose(self.save_xiuluo_team_wait_deadline_time)
         self.expose(self.group_check_team)
         self.expose(self.group_last_scan)
         self.expose(self.group_save_actions)
@@ -364,6 +372,10 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.save_wubei_manual_nav)
         self.expose(self.save_wubei_force_manual)
         self.expose(self.save_wubei_tab_group)
+        self.expose(self.save_wubei_team_wait_timeout_switch)
+        self.expose(self.save_wubei_team_wait_timeout_minutes)
+        self.expose(self.save_wubei_team_wait_deadline_switch)
+        self.expose(self.save_wubei_team_wait_deadline_time)
         self.expose(self.save_zhongzu_check_team)
         self.expose(self.save_zhongzu_auto_create_team)
         self.expose(self.save_zhongzu_auto_rejoin)
@@ -930,6 +942,10 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 "xiuluo_auto_repair": load_xiuluo_auto_repair(),
                 "xiuluo_repair_interval": load_xiuluo_repair_interval(),
                 "xiuluo_tab_group": load_xiuluo_tab_group(),
+                "xiuluo_team_wait_timeout": load_xiuluo_team_wait_timeout_switch(),
+                "xiuluo_team_wait_timeout_minutes": load_xiuluo_team_wait_timeout_minutes(),
+                "xiuluo_team_wait_deadline": load_xiuluo_team_wait_deadline_switch(),
+                "xiuluo_team_wait_deadline_time": load_xiuluo_team_wait_deadline_time(),
                 "high_perf": load_high_perf(),
                 "auto_refill": load_auto_refill(),
                 "clear_screen": load_clear_screen(),
@@ -950,7 +966,11 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                           "kuimulang": load_wubei_kuimulang_switch(),
                           "manual_nav": load_wubei_manual_nav(),
                           "force_manual": load_wubei_force_manual(),
-                          "tab_group": load_wubei_tab_group()},
+                          "tab_group": load_wubei_tab_group(),
+                          "team_wait_timeout": load_wubei_team_wait_timeout_switch(),
+                          "team_wait_timeout_minutes": load_wubei_team_wait_timeout_minutes(),
+                          "team_wait_deadline": load_wubei_team_wait_deadline_switch(),
+                          "team_wait_deadline_time": load_wubei_team_wait_deadline_time()},
                 "zhongzu": {"check_team": load_zhongzu_check_team(),
                             "auto_create_team": load_zhongzu_auto_create_team(),
                             "auto_rejoin": load_zhongzu_auto_rejoin(),

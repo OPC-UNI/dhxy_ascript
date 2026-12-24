@@ -772,13 +772,13 @@
         var running = !!(row.running || row.role_running);
         var activeMode = (running && st && st.task) ? String(st.task) : '';
         var count = schemeTaskList(row.scheme_tasks).length;
-        var html = '<div class="scheme-head">' +
-            '<span class="scheme-cap">方案</span>' +
-            (name ? '<span class="scheme-name" title="方案：' + esc(name) + '">' + esc(name) + '</span>' : '') +
-            (hasTasks ? '<span class="scheme-meta">' + (count ? count + ' 项任务' : '') + '</span>' : '') +
-            '</div>';
+        var html = '<span class="scheme-cap">方案</span>' +
+            (name ? '<span class="scheme-name" title="方案：' + esc(name) + '">' + esc(name) + '</span>' : '');
         if (hasTasks) {
             html += '<div class="scheme-tasks">' + schemeTasksHtml(row, row.scheme_tasks, activeMode) + '</div>';
+        }
+        if (hasTasks) {
+            html += '<span class="scheme-meta">' + (count ? count + ' 项任务' : '') + '</span>';
         }
         return html;
     }
@@ -810,19 +810,18 @@
             '</div>' +
             '<div class="card-body">' +
                 '<div class="card-title">' +
-                    '<div class="ident-row">' +
-                        (ident.server ? '<span class="server-badge" title="区名：' + esc(ident.server) + '">' +
-                            ICON_PIN + '<span>' + esc(ident.server) + '</span></span>' : '') +
-                        (roleId ? '<span class="card-id" title="角色ID">角色ID ' + esc(roleId) + '</span>' : '') +
-                    '</div>' +
+                    (ident.server ? '<span class="server-badge" title="区名：' + esc(ident.server) + '">' +
+                        ICON_PIN + '<span>' + esc(ident.server) + '</span></span>' : '') +
                     '<span class="win-name" title="角色名：' + esc(label) + '">' + esc(label) + '</span>' +
+                    (roleId ? '<span class="card-id" title="角色ID">角色ID ' + esc(roleId) + '</span>' : '') +
                 '</div>' +
                 '<div class="card-flags"></div>' +
                 '<div class="card-status"></div>' +
                 '<div class="scheme-panel"></div>' +
                 '<div class="card-progress">' +
-                    '<div class="progress-head"><span class="progress-cap">今日进度</span><span class="bar-label">—</span></div>' +
+                    '<span class="progress-cap">今日进度</span>' +
                     '<div class="bar"><i></i></div>' +
+                    '<span class="bar-label">—</span>' +
                 '</div>' +
                 '<div class="card-actions">' +
                     '<button class="btn sm" type="button" data-role="primary" data-key="' + esc(key) + '"></button>' +
@@ -2153,8 +2152,8 @@
         var ident = row ? cardIdentity(row, f.roleId) : cardIdentity(null, f.roleId);
         var roleName = ident.name || f.label || f.roleId;
         var titleHtml = (ident.server ?
-            '<span class="focus-ident-top"><span class="server-badge">' +
-            ICON_PIN + '<span>' + esc(ident.server) + '</span></span></span>' : '') +
+            '<span class="server-badge">' + ICON_PIN + '<span>' +
+            esc(ident.server) + '</span></span>' : '') +
             '<span class="focus-role-name">' + esc(roleName) + '</span>';
         if (f.titleHtml !== titleHtml) {
             f.titleHtml = titleHtml;

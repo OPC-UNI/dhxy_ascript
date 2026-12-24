@@ -39,6 +39,38 @@ BATTLE_DEFER_INFO = "战斗中，队伍检查顺延到战斗结束后重查"
 APPLY_POLL_INTERVAL = 1.0
 
 
+class TeamWaitGiveUp(Exception):
+    """队长缺人等待命中切换条件（超时/到点）：放弃本次运行该任务。
+
+    由 monitor_team_and_fill 在非战斗的安全点（面板/补人动作结束后）
+    抛出，任务主循环捕获后正常返回结束原因（队列继续下一任务）；
+    keep_alive / 非等待状态不抛出。
+    """
+
+
+def wait_give_up_reason(policy, wait_since, now):
+    """组队等待切换判定：返回放弃原因字符串，未命中返回 None。
+
+    policy：{"timeout_minutes": int|None, "deadline": (时, 分)|None}；
+    - 超时：本次连续缺人等待（wait_since 起）≥ timeout_minutes 分钟
+    - 到点：本地时间 ≥ 每日截止时刻
+    """
+    if not policy:
+        return None
+    minutes = policy.get("timeout_minutes")
+    if minutes and wait_since is not None and now - wait_since >= minutes * 60:
+        return (f"组队等待超时（已等待 {minutes} 分钟仍未组满），"
+                f"放弃本次任务，切换下一任务")
+    deadline = policy.get("deadline")
+    if deadline:
+        lt = time.localtime(now)
+        dh, dm = deadline
+        if (lt.tm_hour, lt.tm_min) >= (dh, dm):
+            return (f"已过组队等待截止时刻 {dh:02d}:{dm:02d}，仍未组满，"
+                    f"放弃本次任务，切换下一任务")
+    return None
+
+
 def _in_battle(win):
     """战斗判定：战斗线程确认态优先（零成本内存读），单帧判定兜底。
 
@@ -53,7 +85,8 @@ class TeamFlow:
 
     def __init__(self, *, prefix, min_members, auto_rejoin, shout_text,
                  check_retry_interval=10, recog_retry_interval=3,
-                 shout_min_interval=30, kick_overdue=None, kick_timeout=None):
+                 shout_min_interval=30, kick_overdue=None, kick_timeout=None,
+                 wait_policy=None):
         self.prefix = prefix
         self.create_prefix = prefix + "[创建队伍]"
         self.rejoin_prefix = prefix + "[归队]"
@@ -68,7 +101,31 @@ class TeamFlow:
         # 暂离队员归队 pass 仍照常执行（仅不请离）。
         self._kick_overdue = kick_overdue
         self._kick_timeout = kick_timeout
+        # 组队等待切换条件读取器（修罗/五倍注入）：callable 返回
+        # {"timeout_minutes": int|None, "deadline": (时, 分)|None} 或 None。
+        # 默认 None：其余任务行为不变。
+        self._wait_policy = wait_policy
         self._shout_last_at = 0.0
+
+    def wait_policy(self):
+        """当前生效的组队等待切换条件；未启用或组号模式返回 None。"""
+        if self._wait_policy is None:
+            return None
+        try:
+            policy = self._wait_policy()
+        except Exception:
+            return None
+        if not policy or tab_group.active():
+            return None
+        return policy
+
+    def deadline_give_up_reason(self, now=None):
+        """到点条件判定（无任务时跳过/正常轮次入口用）：已过截止时刻返回原因。"""
+        policy = self.wait_policy()
+        if not policy or not policy.get("deadline"):
+            return None
+        now = time.time() if now is None else now
+        return wait_give_up_reason(policy, None, now)
 
     def _team_min(self):
         value = self._min_members
@@ -254,7 +311,8 @@ class TeamFlow:
             time.sleep(min(APPLY_POLL_INTERVAL,
                            max(0.0, deadline - time.time())))
 
-    def monitor_team_and_fill(self, win, create_if_missing=False):
+    def monitor_team_and_fill(self, win, create_if_missing=False,
+                              wait_since=None):
         """队长缺人监控循环（领取前与被拒后共用）。
 
         检查队伍信息与检查申请分开（用户 2026-12-17）：
@@ -267,7 +325,15 @@ class TeamFlow:
           缺口一次补满（缺 N 补 N）；缺人按间隔重查、人满返回；非队长
           转保持模式（不返回）。缺人且无申请人时按 shout_min_interval
           限频喊话招募。
+        - 组队等待切换（2026-12-25，修罗/五倍注入）：本次连续缺人等待
+          超过设定分钟数，或已过每日截止时刻 → 抛 TeamWaitGiveUp 放弃
+          本次运行该任务（由任务主循环捕获正常返回）；战斗中顺延，不
+          打断当前面板/补人动作。wait_since 为本次等待起点（预检缺人
+          时由调用方传入走位前时刻；None 按进入监控起算）。
         """
+        policy = self.wait_policy()
+        if wait_since is None:
+            wait_since = time.time()
         shortfall = None  # 最近一次人数检查的缺口；None=未知按 1 人保守补
         battle_wait_logged = False
         next_check_at = 0.0   # 下次队伍信息检查时间（首次立即检查）
@@ -291,6 +357,9 @@ class TeamFlow:
                 continue
             battle_wait_logged = False
             now = time.time()
+            reason = wait_give_up_reason(policy, wait_since, now)
+            if reason:
+                raise TeamWaitGiveUp(reason)
             # 申请独立快查：zudui_item2 / 申请加入面板命中即有申请，
             # 立即打开申请面板允许加入（不等队伍信息检查的慢间隔）
             if img is not None and now >= apply_retry_at \
