@@ -12,7 +12,8 @@
   全部关闭则清空选中，重开任一窗口后自动选中。
 
 旧单窗口绑定迁移：首次启动把 bound_window_id 的角色迁移为「勾选 + 选中」；
-无旧绑定则选第一个已登录窗口（此后新窗口默认不勾选）。
+无旧绑定则选第一个已登录窗口。此后新识别到的已登录窗口默认加入多开
+（2026-12-25 用户规则）；用户手动取消勾选的角色按持久化状态恢复。
 """
 import functools
 import re
@@ -215,7 +216,8 @@ def ensure_initialized():
     rid = state.get("selected")
     if rid and rid not in state["roles"]:
         # 选中项落在未登记角色上（自动选中/手动改号）：补一条以便勾选可读
-        state["roles"][rid] = {"enabled": False, "label": rid, "title": ""}
+        # （新识别窗口默认加入多开）
+        state["roles"][rid] = {"enabled": True, "label": rid, "title": ""}
         _save(state)
     win = _win_by_hwnd(state.get("selected_hwnd") or 0)
     apply_selection(rid, win)
@@ -269,7 +271,9 @@ def select(role_id, hwnd=None):
         return {"status": "error", "msg": "该窗口已关闭，无法选择"}
     state["selected"] = rid
     state["selected_hwnd"] = int(info["hwnd"])
-    meta = state["roles"].setdefault(rid, {})
+    # 新登记角色默认加入多开；已登记角色（含手动取消勾选）保持原状态
+    meta = state["roles"].setdefault(
+        rid, {"enabled": True, "label": rid, "title": ""})
     meta["label"] = _row_label(info, meta)
     meta["title"] = info["title"]
     _save(state)
@@ -373,11 +377,22 @@ def sync_live(infos=None):
             changed = True
             user_data.set_selected_role(rid)
             _apply_role_silent(rid)
-    # 已登记角色的标签/完整标题跟随活窗口（重开时标签保持可读）
+    # 已登记角色的标签/完整标题跟随活窗口（重开时标签保持可读）；
+    # 新识别到的已登录窗口默认加入多开（2026-12-25 用户规则）：首次
+    # 出现的角色登记 enabled=True，曾手动取消勾选的角色已登记、按持久化
+    # 状态恢复，不在此重勾。
     for info2 in infos:
         rid2 = info2.get("role_id")
-        meta = state["roles"].get(rid2) if rid2 else None
+        if not rid2:
+            continue
+        meta = state["roles"].get(rid2)
         if meta is None:
+            if not info2.get("logged_in", True):
+                continue
+            state["roles"][rid2] = {"enabled": True,
+                                    "label": _row_label(info2),
+                                    "title": info2["title"]}
+            changed = True
             continue
         label = _row_label(info2, meta)
         title = info2["title"]

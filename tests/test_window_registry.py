@@ -43,13 +43,20 @@ def env(monkeypatch):
 
 
 def test_closed_window_removed_and_selection_falls_back(env, monkeypatch):
-    """窗口关闭即从窗口管理移除；选中回落到其他活窗口，重开恢复勾选。"""
+    """窗口关闭移除/回落/重开恢复；新窗口默认加入，手动取消按角色记忆。"""
     store, ctx = env
-    ctx["infos"] = [_info(1, 111, name="甲"), _info(2, 222, name="乙")]
-    ctx["wins"] = [_win(1, 111, name="甲"), _win(2, 222, name="乙")]
+    ctx["infos"] = [_info(1, 111, name="甲")]
+    ctx["wins"] = [_win(1, 111, name="甲")]
     monkeypatch.setattr(window_registry.game, "bound_window_id", lambda: None)
     window_registry.ensure_initialized()  # 无旧绑定：选第一个已登录窗口 111
+    # 新识别到的窗口 222 默认加入多开；手动取消勾选后保持未加入
+    ctx["infos"].append(_info(2, 222, name="乙"))
+    ctx["wins"].append(_win(2, 222, name="乙"))
+    rows = {r["role_id"]: r for r in window_registry.list_rows()["rows"]}
+    assert rows["222"]["enabled"] is True
+    window_registry.set_enabled("222", False)
     window_registry.set_enabled("333", True)
+    assert window_registry.enabled_roles() == ["111", "333"]
 
     # 111 关闭：不再出行（勾选状态仍按角色持久化），选中回落到 222
     ctx["infos"] = [_info(2, 222, name="乙")]
@@ -61,10 +68,12 @@ def test_closed_window_removed_and_selection_falls_back(env, monkeypatch):
     assert data["selected"] == "222"
     assert data["selected_hwnd"] == 2
     assert by_role["222"]["selected"] is True
+    assert by_role["222"]["enabled"] is False  # 手动取消勾选按角色记忆
     assert ctx["targets"][-1] == ("222", 2, False)
     saved = store[window_registry.STATE_KEY]
     assert saved["selected"] == "222"
     assert saved["roles"]["111"]["enabled"] is True  # 重开恢复勾选
+    assert saved["roles"]["222"]["enabled"] is False
     assert saved["roles"]["333"]["enabled"] is True
     assert "111" not in by_role and "333" not in by_role
 
@@ -77,6 +86,7 @@ def test_closed_window_removed_and_selection_falls_back(env, monkeypatch):
     assert by_role["111"]["enabled"] is True
     assert by_role["111"]["selected"] is False
     assert by_role["222"]["selected"] is True
+    assert by_role["222"]["enabled"] is False
 
 
 def test_rows_carry_stable_tab_seq(env, monkeypatch):
