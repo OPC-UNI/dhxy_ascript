@@ -33,6 +33,48 @@ def test_pick_and_give_attr_continues_after_bad_slot(monkeypatch):
     assert ok and given == [((603, 365), "武帝袍")]
     assert "武帝袍" in info
 
+    # 周易灵力打造款名称匹配（用户 2026-12-24）：
+    # - 9-12级炼妖石（无属性行）；属性13炼妖石（面板名无「的」）
+    # - 一级孩子装备 / 11级装备名称自带等级；普通款仍是「等级：N级」
+    assert give_flow.attr_in_name("9-12级炼妖石", 9, 12)
+    assert not give_flow.attr_in_name("9-12级炼妖石", 13)
+    assert give_flow.attr_in_name("属性13炼妖石", 13)
+    assert give_flow.parse_level_from_name("一级孩子装备") == 1
+    assert give_flow.parse_level_from_name("11级装备") == 11
+    assert give_flow.parse_level_from_name("木剑") is None
+
+    # 候选图标全部扫完无命中时 allow_unknown 才走提示框文字行全格悬停：
+    # 打造款「一级孩子装备」/未登记木剑（等级：1级）都能命中。
+    monkeypatch.setattr(
+        give_flow, "iter_slot_candidates",
+        lambda win, icons, prefix="", **k: iter([("储物格 1/5", {})]))
+    fb = []
+    monkeypatch.setattr(
+        give_flow, "pick_and_give_any",
+        lambda win, accept, keyword, prefix="", **k:
+        fb.append((accept, keyword, k))
+        or (True, "已给与「一级孩子装备」"))
+    ok, _info = give_flow.pick_and_give_level(
+        object(), [("icon", "一级孩子装备")], 1, 2, allow_unknown=True)
+    assert ok and len(fb) == 1
+    accept, _kw, _k = fb[0]
+    assert accept("一级孩子装备") and accept("等级：1级")
+    assert not accept("等级：3级")
+
+    fb.clear()
+    ok, _info = give_flow.pick_and_give_attr(
+        object(), [("icon", "五溪散")], 9, 12, allow_unknown=True)
+    assert ok and len(fb) == 1
+    accept, _kw, _k = fb[0]
+    assert accept("9-12级炼妖石") and accept("抗昏睡 +10.0%")
+    assert not accept("抗昏睡 +8.0%") and not accept("属性13炼妖石")
+
+    # allow_unknown=False（缺物快路径）：不做全格悬停兜底
+    fb.clear()
+    ok, _info = give_flow.pick_and_give_level(
+        object(), [("icon", "一级孩子装备")], 1, 2)
+    assert not ok and fb == []
+
 
 def test_read_tooltip_full_ignores_task_tracker_lines(monkeypatch):
     """带区扫进追踪面板文字时，追踪行不得被当成物品名（2026-11-30 实机）。

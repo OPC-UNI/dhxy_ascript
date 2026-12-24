@@ -623,6 +623,78 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     assert ret is True and closed == [1]
     assert calls == ["天书残卷五"]
 
+    # ⑦b 灵力打造同名异款（用户 2026-12-24）：
+    # - 三级不可培养配饰：打造成品「不可培养配饰3」（模板不同）也可交；
+    # - 1级或2级孩子装备：打造成品「一级孩子装备」；普通「木剑」等级1；
+    # - 超级变身卡：成品名「超级变身卡」，普通为稀有xx属性卡；
+    # - 双选一孩子装备缺物直接灵力打造（庭院不可打造，不先跑庭院）。
+    alias_calls = []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_alias",
+        lambda win, task_name, prefix="":
+        alias_calls.append(task_name) or (True, "已有"))
+    acc_text = ("急人所急[江湖历练任务]快去找到一个三级不可培养配饰"
+                "(2点雅誉)，并将其交给胜天籁")
+    found, _binfo = _real_lingli_precheck(
+        None, "三级不可培养配饰", acc_text, None)
+    assert found is True and alias_calls == ["三级不可培养配饰"]
+    alias_calls.clear()
+    found, _binfo = _real_lingli_precheck(
+        None, "超级变身卡",
+        "急人所急[江湖历练任务]快去找到一个超级变身卡"
+        "(5点雅誉)，并将其交给殷夫人", None)
+    assert found is True and alias_calls == ["超级变身卡"]
+
+    ent = sb.item_catalog.find_by_name("三级佩饰盒子")
+    k_text = ("急人所急[江湖历练任务]快去找到一个三级佩饰盒子"
+              "(2点雅誉)，并将其交给胜天籁")
+    plans, _ = sb._give_plan(k_text, "三级佩饰盒子", ent)
+    reg_names = [n for k, n, _e in plans if k == "registered"]
+    assert "三级佩饰盒子" in reg_names
+    assert "不可培养配饰3" in reg_names  # 2026-12-24 采集的独立模板条目
+    assert all(k != "alias" for k, _n, _e in plans)
+    plans, _ = sb._give_plan(k_text, "三级佩饰盒子", ent, allow_alt=True)
+    assert [k for k, _n, _e in plans][-1] == "alias"
+    pat = sb.item_catalog.alias_hover_pattern("三级不可培养配饰")
+    assert sb._entry_tooltip_matcher(ent, pat)("不可培养配饰3")
+    assert not sb._entry_tooltip_matcher(ent, pat)("二级佩饰盒子")
+
+    matchers, _ = sb._choice_matchers(
+        [sb.task_info.GiveOffer(name="三级不可培养配饰")])
+    assert matchers[0][1]("不可培养配饰3", None, ["不可培养配饰3"])
+    lm, _ = sb._choice_matchers(
+        [sb.task_info.GiveOffer(name="1级或2级孩子装备")])
+    assert lm[0][1]("一级孩子装备", None, ["一级孩子装备"])
+    assert lm[0][1]("木剑", 1, ["木剑", "等级：1级"])
+    assert not lm[0][1]("木剑", 3, ["木剑", "等级：3级"])
+    cp = sb._choice_catalog_possible(
+        [sb.task_info.GiveOffer(name="三级不可培养配饰")])
+    assert cp("不可培养配饰3") is True and cp("海蓝石") is False
+
+    _k, cname, route = sb._choice_craft_key(
+        [sb.task_info.GiveOffer(name="1级或2级宝宝装备")], "村长")
+    assert route == "lingli" and cname == "一级孩子装备"
+    lvl_calls = []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_category_level",
+        lambda win, cat, low, high, prefix="":
+        lvl_calls.append((cat, low, high)) or (True, "已有"))
+    found, _ = _real_lingli_precheck(
+        None, "1级或2级孩子装备",
+        "急人所急[江湖历练任务]快去找到一个1级或2级孩子装备"
+        "(4点雅誉)，并将其交给村长", None)
+    assert found is True and lvl_calls == [("宝宝装备", 1, 2)]
+    gear_calls = []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_level",
+        lambda win, low, high, prefix="":
+        gear_calls.append((low, high)) or (True, "已有"))
+    found, _ = _real_lingli_precheck(
+        None, "11~14级装备",
+        "急人所急[江湖历练任务]快去找到一个11~14级装备"
+        "(30点雅誉)，并将其交给空慈方丈", None)
+    assert found is True and gear_calls == [(11, 14)]
+
     # ⑧ 环数刷新：站定门用 WalkGuard；读数回退按 OCR 掉位忽略；
     #    1x 小字 1/300 由 2x 放大复核纠正为 11/300
     monkeypatch.setattr(sb.app_utils, "ring_progress_set",

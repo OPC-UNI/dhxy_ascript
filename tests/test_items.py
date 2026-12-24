@@ -54,6 +54,16 @@ def test_find_by_name_accepts_ocr_alias():
                   "三级不可培养盒子", "三级佩饰盒子", "三级配饰盒子"):
         assert items.find_by_name(alias).key == "sanjipeishihezi"
     assert items.find_by_name("完全不存在的物品") is None
+    # 灵力打造款「不可培养配饰3」与普通「三级佩饰盒子」图标模板不同
+    # （用户 2026-12-24）：给与/悬停匹配正则两种名称都认；300环只有三级，
+    # 一级/二级不认（留给 2x 重识别纠正 OCR 误读）。
+    acc = items.alias_hover_pattern("三级不可培养配饰")
+    assert acc.search("三级佩饰盒子") and acc.search("不可培养配饰3")
+    assert not acc.search("二级佩饰盒子")
+    assert items.alias_hover_pattern("超级变身卡").search("超级变身卡")
+    assert items.alias_hover_pattern("超级变身卡").search("稀有五行属性卡！")
+    assert items.alias_catalog_possible("三级不可培养配饰", "不可培养配饰3")
+    assert not items.alias_catalog_possible("三级不可培养配饰", "海蓝石")
 
 
 def test_find_stone_name_recovers_world_float_merge():

@@ -98,6 +98,14 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
     assert cc._select_craft_item(_Win(), None, (803, 565), storage=1000) \
         == (False, "灵气不足：所需灵气 3000，灵气储存量 1000")
 
+    # ⑤ 背包兜底文字行判定：周易灵力打造款/未登记普通款（2026-12-24）
+    assert cc._lines_attr_hit(["9-12级炼妖石"], 9, 12) == "9-12级炼妖石"
+    assert cc._lines_attr_hit(["抗昏睡 +10.0%"], 9, 12) == "抗昏睡 +10.0%"
+    assert cc._lines_attr_hit(["属性13炼妖石"], 9, 12) is None
+    assert cc._lines_level_hit(["一级孩子装备"], 1, 2) == "一级孩子装备"
+    assert cc._lines_level_hit(["等级：1级"], 1, 2) == "等级：1级"
+    assert cc._lines_level_hit(["等级：3级"], 1, 2) is None
+
 
 def test_wait_progress_done_requires_two_absent_frames(monkeypatch):
     """进度标志：出现后连续两帧未命中才算完成（单帧抖动不误判）。"""

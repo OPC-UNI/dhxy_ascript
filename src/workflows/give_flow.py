@@ -303,37 +303,54 @@ _ATTR_PCT_RE = re.compile(r"[+＋]\s*(\d+)\s*(?:\.\d+)?\s*[%％]")
 _ATTR_KW_RE = re.compile(r"抗\S{0,4}\s*[+＋]\s*(\d+)")
 
 
+def parse_attr_from_text(text):
+    """提示框/文本行 → 属性值（「抗水 +9.0%」→ 9），未命中 None。"""
+    m = _ATTR_PCT_RE.search(text or "") or _ATTR_KW_RE.search(text or "")
+    return int(m.group(1)) if m else None
+
+
 def _tooltip_attr(items):
     """提示框 OCR 行 → 属性值（「抗水 +9.0%」→ 9），未读到 None。"""
     for txt, _r, score in items or []:
         if score < 0.55:
             continue
-        m = _ATTR_PCT_RE.search(txt or "") or _ATTR_KW_RE.search(txt or "")
-        if m:
-            return int(m.group(1))
+        attr = parse_attr_from_text(txt)
+        if attr is not None:
+            return attr
     return None
 
 
-# 提示框名称里的属性任务道具前缀（「属性13的云罗帐」「封装好的属性9的
-# 沧海珠」）。聚灵台打造的属性类任务道具显示名自带前缀、提示框没有独立
-# 抗性行，只能按名称数值判定。
-_ATTR_IN_NAME_RE = re.compile(r"属性\s*(\d+)\s*的")
+# 提示框名称里的属性任务道具前缀（「属性13的云罗帐」「属性13云罗帐」
+# 「封装好的属性9的沧海珠」）。聚灵台打造的属性类任务道具显示名自带
+# 前缀、提示框没有独立抗性行，只能按名称数值判定。周易灵力打造款
+# （用户 2026-12-24 确认）面板名是「属性13炼妖石」（无「的」），名称
+# 也可能直接是「9-12级炼妖石」——两种打造款写法一并识别。
+_ATTR_IN_NAME_RE = re.compile(r"属性\s*(\d+)\s*的?")
+_ATTR_RANGE_IN_NAME_RE = re.compile(
+    r"(\d+)\s*[-~～至到—–]\s*(\d+)\s*(?:级|属性)?\s*的?\s*炼妖石")
 
 
 def attr_in_name(name, low, high=None):
-    """提示框名称行是否自带属性前缀且数值满足要求（「属性N的<石名>」）。
+    """提示框名称行是否自带属性数值且满足要求。
 
-    聚灵台打造的属性类任务道具在游戏里的显示名直接带「属性N的」前缀
-    （2026-11-27 实机给与日志「已选择『属性13的忆梦符』」；2026-11-28
-    用户截图提示框「属性13的云罗帐」「任务道具」），图标是无角标原图、
-    提示框没有独立抗性行；普通同名炼妖石名称不含前缀、提示框有抗性行。
-    两种形态都可交（用户 2026-11-28：普通款 +13 符合属性13 的要求；
-    用户 2026-11-30：类别型给与「属性13的炼妖石」同样接受打造款
-    「属性13的xxx」）——本函数只负责前者，后者由调用方的属性行判定
-    覆盖。high 为 None 时按定值 low 判定，否则按区间 [low, high]
-    （区间型给与的打造款名称同样带具体属性值，如「属性10的忆梦符」）。
+    支持三种形态：
+    - 「属性N的<石名>」/「属性N<石名>」打造款（聚灵台/周易灵力打造任务
+      道具；2026-11-27/28 实机、2026-12-24 用户确认灵力打造面板名无「的」）；
+    - 区间打造款「9-12级炼妖石」（周易灵力打造「9-12级炼妖石」）。
+    普通同名炼妖石名称不含前缀、提示框有抗性行，由调用方属性行判定。
+    high 为 None 时按定值 low 判定；给定 high 时按区间 [low, high]。
+    区间打造款与要求区间有交集即满足（炼妖石区间任务）。
     """
-    m = _ATTR_IN_NAME_RE.search(name or "")
+    text = name or ""
+    m_range = _ATTR_RANGE_IN_NAME_RE.search(text)
+    if m_range is not None:
+        lo2, hi2 = int(m_range.group(1)), int(m_range.group(2))
+        if lo2 > hi2:
+            lo2, hi2 = hi2, lo2
+        if high is None:
+            return lo2 <= int(low) <= hi2
+        return lo2 <= int(high) and hi2 >= int(low)
+    m = _ATTR_IN_NAME_RE.search(text)
     if m is None:
         return False
     value = int(m.group(1))
@@ -931,8 +948,41 @@ def pick_and_give_any_of(win, candidates, prefix=""):
     return "transient", f"候选物品均不匹配（读到 {tried or '无'}）"
 
 
+# 打造款/未登记装备与炼妖石的悬停兜底关键词：图标模板找不到时按提示框
+# 文字行扫描（聚灵台/周易灵力打造款名「9-12级炼妖石」「一级孩子装备」
+# 「属性13炼妖石」，以及未登记的正常款如「木剑」+「等级：1级」）。
+_ATTR_HOVER_KW = re.compile(
+    r"(?:抗\S{0,4}\s*[+＋]\s*\d+"
+    r"|属性\s*\d+"
+    r"|(?:\d+\s*[-~～至到—–]\s*\d+)\s*(?:级|属性)?\s*的?\s*炼妖石)")
+_LEVEL_HOVER_KW = re.compile(
+    r"(?:等级[】\]]?\s*[：:]?\s*[零〇一二两三四五六七八九十百\d]+\s*级"
+    r"|(?:[一二两三四五六七八九十]+|\d+)\s*级\s*(?:孩子|宝宝)?装备)")
+
+
+def _attr_line_accept(low, high):
+    """悬停读到的单行文本 → 属性是否达标（属性行或打造款名称前缀/区间）。"""
+    def accept(line):
+        attr = parse_attr_from_text(line)
+        if attr is not None:
+            return low <= attr <= high
+        return attr_in_name(line, low, high)
+    return accept
+
+
+def _level_line_accept(low, high):
+    """悬停读到的单行文本 → 等级是否达标（等级行或打造款名称自带等级）。"""
+    def accept(line):
+        level = parse_tooltip_level(line)
+        if level is None:
+            level = parse_level_from_name(line)
+        return level is not None and low <= level <= high
+    return accept
+
+
 def pick_and_give_attr(win, candidates, low, high, prefix="",
-                       named_attr_item=False, family=""):
+                       named_attr_item=False, family="",
+                       allow_unknown=False):
     """类别型给与（属性定值/区间）：批次定位 → 悬停读名+属性 → 达标才给与。
 
     candidates 为 [(icon, name), ...]（device.items.ItemDef 的 icon/name）。
@@ -1003,6 +1053,12 @@ def pick_and_give_attr(win, candidates, low, high, prefix="",
                 if not ok_attr:
                     continue
                 return _click_and_give(win, pt, seen, prefix)
+    if allow_unknown:
+        ok, info = pick_and_give_any(
+            win, accept=_attr_line_accept(low, high), keyword=_ATTR_HOVER_KW,
+            prefix=prefix)
+        if ok:
+            return True, info
     req = f"{low}" if low == high else f"{low}-{high}"
     if not tried:
         if hit_pts:
@@ -1018,7 +1074,8 @@ def pick_and_give_attr(win, candidates, low, high, prefix="",
                    f"（扫 {scanned} 个储物格，读到 {tried or '无'}）")
 
 
-def pick_and_give_level(win, candidates, low, high, prefix="", family=""):
+def pick_and_give_level(win, candidates, low, high, prefix="", family="",
+                        allow_unknown=False):
     """等级类别型给与（宝宝装备 1级或2级）：名称之外复核提示框等级行。
 
     candidates 为 [(icon, name), ...]。与 pick_and_give_attr 同链路，数值
@@ -1027,7 +1084,10 @@ def pick_and_give_level(win, candidates, low, high, prefix="", family=""):
     「等级：1级」1.000）。未读到等级一律不递（宁可下轮重试）。
     family 为候选类别（如「宝宝装备」）：同帧用物品目录认出类别之外的
     已登记物品时跳过其格子悬停（2026-11-30 实机：白羽扇模板 0.80 命中
-    海蓝石格白耗悬停）。返回 (ok, 描述)。
+    海蓝石格白耗悬停）。allow_unknown：候选图标全部扫完仍无命中时，
+    按提示框文字行全格悬停兜底（周易灵力打造款「一级孩子装备」「11级
+    装备」名称自带等级、普通款如「木剑」未登记模板；用户 2026-12-24）。
+    返回 (ok, 描述)。
     """
     icons = [icon for icon, _name in candidates]
     names = {name for _icon, name in candidates}
@@ -1045,11 +1105,19 @@ def pick_and_give_level(win, candidates, low, high, prefix="", family=""):
                 time.sleep(CANDIDATE_GAP)
                 if not seen:
                     continue
-                tried.append(f"{seen} {level}级" if level is not None
+                eff_level = level if level is not None \
+                    else parse_level_from_name(seen)
+                tried.append(f"{seen} {eff_level}级" if eff_level is not None
                              else f"{seen}(等级未识别)")
-                if level is None or not (low <= level <= high):
+                if eff_level is None or not (low <= eff_level <= high):
                     continue
                 return _click_and_give(win, pt, seen, prefix)
+    if allow_unknown:
+        ok, info = pick_and_give_any(
+            win, accept=_level_line_accept(low, high), keyword=_LEVEL_HOVER_KW,
+            prefix=prefix)
+        if ok:
+            return True, info
     req = f"{low}" if low == high else f"{low}-{high}"
     if not tried:
         if hit_pts:
@@ -1481,6 +1549,25 @@ def parse_tooltip_level(text):
     if m:
         return int(m.group(1))
     return None
+
+
+# 周易灵力打造款装备的名称本身带等级（「一级孩子装备」「11级装备」），
+# 没有普通装备的「等级：N级」提示行（用户 2026-12-24：1/2级孩子装备
+# 打造出来是「一级孩子装备」，普通款才是木剑等「等级：1级」）。
+_LEVEL_NAME_RE = re.compile(
+    r"^(?:[一二两三四五六七八九十]+|\d+)\s*级\s*(?:孩子|宝宝)?装备$")
+
+
+def parse_level_from_name(name):
+    """物品名 → 等级（「一级孩子装备」→1、「11级装备」→11）；无则 None。"""
+    text = re.sub(r"\s+", "", name or "")
+    if not _LEVEL_NAME_RE.match(text):
+        return None
+    m = re.match(r"([一二两三四五六七八九十]+|\d+)", text)
+    num = m.group(1)
+    if num.isdigit():
+        return int(num)
+    return cn_number(num)
 
 
 def _merge_tooltip_rows(lines):

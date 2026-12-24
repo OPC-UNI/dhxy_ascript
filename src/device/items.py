@@ -191,7 +191,7 @@ ITEMS = {
         "sanjipeishihezi", "三级佩饰盒子", "item_sanjipeishihezi.png", BAG,
         "300环给与（用户 2026-11-28 提供 47x46，模板去数量角标 33x30）",
         aliases=("三级不可培养配饰", "三级不可培养佩饰",
-                 "三级不可培养盒子", "三级配饰盒子","三级不可培养配子")),
+                 "三级不可培养盒子", "三级配饰盒子", "三级不可培养配子")),
     # 300环「找到属性13的炼妖石」类别型给与（用户 2026-11-27 提供模板）：
     # 炼妖石是类别，背包里任意一件属性13的炼妖石都可交。图标模板只用于
     # 定位候选格，属性由悬停提示框属性行复核。
@@ -500,9 +500,20 @@ def find_by_name(text):
 # 五行属性卡！」）。这类名字是**类名**：没有固定名称与图标模板，给与时
 # 按提示框任意一行命中任一 pattern 即接受，只能走给与面板全格悬停
 # （pick_and_give_any）或逐格悬停（pick_choice_by_grid）。
+# 三级不可培养配饰/三级佩饰盒子：普通款提示名「三级佩饰盒子」/任务文案
+# 「三级不可培养配饰」，周易灵力打造款叫「不可培养配饰3」（图标模板不同，
+# 用户 2026-12-24）。300环只有三级（不会有一级/二级，用户 2026-12-24），
+# 正则只认三级与打造款，不认一二级 OCR 误读。
+_ACCESSORY_ALIAS_PAT = re.compile(
+    r"(?:三级(?:不可培养)?(?:配饰|佩饰)(?:盒子)?|三级配饰盒子|不可培养配饰3)")
+_ACCESSORY_ALIAS_KEYS = ("三级不可培养配饰", "三级佩饰盒子", "三级不可培养佩饰",
+                        "三级不可培养盒子", "三级配饰盒子", "三级不可培养配子")
 TASK_ALIAS_PATTERNS = {
-    "超级变身卡": (re.compile(r"稀有.{0,10}?(?:变身卡|属性卡)"),),
+    "超级变身卡": (re.compile(r"稀有.{0,10}?(?:变身卡|属性卡)"),
+                re.compile(r"超级变身卡")),
 }
+for _key in _ACCESSORY_ALIAS_KEYS:
+    TASK_ALIAS_PATTERNS[_key] = (_ACCESSORY_ALIAS_PAT,)
 
 # 类名别名的**名称必要条件**：已登记物品的名称须含任一标记，才可能是
 # 这类物品（真品提示框标题是「五叶属性卡」，名称必带「属性卡」/「变身卡」；
@@ -512,6 +523,13 @@ TASK_ALIAS_PATTERNS = {
 # 复核。别名无对应条目时不排除（宁可多悬停）。
 TASK_ALIAS_NAME_MARKERS = {
     "超级变身卡": ("变身卡", "属性卡"),
+    # 三级不可培养配饰/佩饰盒子：只有配饰/佩饰类名称可能是目标
+    "三级不可培养配饰": ("配饰", "佩饰"),
+    "三级佩饰盒子": ("配饰", "佩饰"),
+    "三级不可培养佩饰": ("配饰", "佩饰"),
+    "三级不可培养盒子": ("配饰", "佩饰"),
+    "三级配饰盒子": ("配饰", "佩饰"),
+    "三级不可培养配子": ("配饰", "佩饰"),
 }
 
 
@@ -569,6 +587,17 @@ def find_all_by_name(name):
         return []
     return [entry for entry in ITEMS.values()
             if entry.name == name or name in (entry.aliases or ())]
+
+
+def entry_names(entry):
+    """条目可接受的提示名集合：规范名 + 别名（去空、保序）。"""
+    if entry is None:
+        return ()
+    out = []
+    for name in (entry.name,) + tuple(entry.aliases or ()):
+        if name and name not in out:
+            out.append(name)
+    return tuple(out)
 
 
 def one_edit_apart(a, b):

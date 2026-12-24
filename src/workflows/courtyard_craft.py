@@ -701,12 +701,40 @@ def _level_verify(win, pt, name, low, high, tag, category=""):
     if seen is None:
         log(f"{tag}背包「{name}」悬停未读到物品名，按不满足处理", "INFO")
         return False
+    # 周易灵力打造款名称自带等级（「一级孩子装备」，用户 2026-12-24），
+    # 没有普通装备的「等级：N级」行；普通款仍以等级行为准。
+    if level is None:
+        level = give_flow.parse_level_from_name(seen)
     matched = level is not None and low <= level <= high
     req = f"等级{low}" if low == high else f"等级{low}-{high}"
     extra = f"，提示框等级 {level}级" if level is not None else "，等级未识别"
     log(f"{tag}背包「{seen}」{'符合' if matched else '不符合'}{req} 的要求"
         f"{extra}", "INFO")
     return matched
+
+
+def _lines_attr_hit(lines, low, high):
+    """提示框全部行 → 属性达标行（属性行或打造款名称/区间名称）。"""
+    for text in lines or ():
+        attr = give_flow.parse_attr_from_text(text)
+        if attr is not None:
+            if low <= attr <= high:
+                return text
+            continue
+        if give_flow.attr_in_name(text, low, high):
+            return text
+    return None
+
+
+def _lines_level_hit(lines, low, high):
+    """提示框全部行 → 等级达标行（「等级：N级」行或打造款名称自带等级）。"""
+    for text in lines or ():
+        level = give_flow.parse_tooltip_level(text)
+        if level is None:
+            level = give_flow.parse_level_from_name(text)
+        if level is not None and low <= level <= high:
+            return text
+    return None
 
 
 def bag_has_item(win, item_name="", prefix=TAG, attr_value=None):
@@ -1022,8 +1050,18 @@ def bag_has_category_item(win, category, low, high, prefix=TAG):
     ok, info = bag.open_bag(win)
     if not ok:
         return None, f"打开背包失败：{info}"
+    possible = {e.name for e in entries}
     try:
         found, desc = _scan_category_slots(win, entries, low, high, tag)
+        if not found:
+            # 周易/聚灵台打造款可能不在已登记图标模板里（如周易灵力打造
+            # 「9-12级炼妖石」「属性13炼妖石」，用户 2026-12-24）：图标
+            # 路径未命中时按提示框文字行（属性行或打造款名称）全格悬停兜底。
+            f2, hit, _tried, _skipped, desc2 = _scan_lines_slots(
+                win, lambda lines: _lines_attr_hit(lines, low, high),
+                possible, tag)
+            if f2:
+                found, desc = True, f"悬停读到「{hit}」（{desc2}）"
     finally:
         closed, cinfo = bag.close_bag(win)
         if not closed:
@@ -1095,9 +1133,18 @@ def bag_has_category_level(win, category, low, high, prefix=TAG):
         return _level_verify(w, pt, item_name, low, high, tag,
                              category=category)
 
+    possible = {e.name for e in entries}
     try:
         found, desc = _scan_category_slots(win, entries, low, high, tag,
                                            family=category, verify=verify)
+        if not found:
+            # 灵力打造款「一级孩子装备」/未登记普通款（用户 2026-12-24：
+            # 木剑等「等级：N级」）：图标模板未命中时按提示框文字行兜底。
+            f2, hit, _tried, _skipped, desc2 = _scan_lines_slots(
+                win, lambda lines: _lines_level_hit(lines, low, high),
+                possible, tag)
+            if f2:
+                found, desc = True, f"悬停读到「{hit}」（{desc2}）"
     finally:
         closed, cinfo = bag.close_bag(win)
         if not closed:
@@ -1106,6 +1153,38 @@ def bag_has_category_level(win, category, low, high, prefix=TAG):
     if found:
         return True, f"背包已有{req}级{category}（{desc}）"
     return False, f"背包未找到{req}级{category}（{desc}）"
+
+
+def bag_has_level(win, low, high, prefix=TAG):
+    """背包是否有等级达标的装备（「11~14级装备」等未登记类别）。
+
+    图标模板未覆盖的等级类别（普通装备各等级/周易灵力打造款「11级
+    装备」名称自带等级，用户 2026-12-24）：全格悬停读提示框文字行，
+    按「等级：N级」/【等级】N级/打造款名称等级判定区间。只识别不打造/
+    不给与。返回 (found, info)。
+    """
+    tag = prefix or TAG
+    possible = {e.name for e in item_catalog.ITEMS.values()}
+    ok, info = bag.open_bag(win)
+    if not ok:
+        return None, f"打开背包失败：{info}"
+    try:
+        found, hit, tried, skipped, desc = _scan_lines_slots(
+            win, lambda lines: _lines_level_hit(lines, low, high),
+            possible, tag)
+    finally:
+        closed, cinfo = bag.close_bag(win)
+        if not closed:
+            log(f"{tag}关闭背包失败：{cinfo}", "WARN")
+    req = f"{low}" if low == high else f"{low}-{high}"
+    if found:
+        return True, f"背包已有{req}级装备（{desc}「{hit}」）"
+    read = "、".join(dict.fromkeys(tried))
+    if len(read) > 120:
+        read = read[:120] + "…"
+    detail = f"，读到 {read}" if read else ""
+    return False, (f"背包未找到{req}级装备（{desc}，跳过 {skipped} 格"
+                   f"{detail}）")
 
 
 def bag_has_registered(win, name, prefix=TAG):
@@ -1152,11 +1231,11 @@ def _near_cover_point(pt, cover, tol=give_flow.CATALOG_CELL_TOLERANCE):
                for _s, x, y in cover)
 
 
-def _scan_alias_slot(win, img, pattern, possible_names, tag):
-    """当前储物格全格悬停：提示框任意行命中别名正则即找到。
+def _scan_lines_slot(win, img, accept_lines, possible_names, tag):
+    """当前储物格全格悬停：提示框全部行交给 accept_lines 判定。
 
     空格与同帧已登记非同类物品的格子跳过悬停（物品目录模板批量排除，
-    possible_names 为名称仍可能满足别名的已登记物品，不作排除证据）；
+    possible_names 为名称仍可能满足目标的已登记物品，不作排除证据）；
     未登记物品的格子逐一悬停读提示框全部行。返回
     (found, 命中行, 读到行列表, 跳过格数)。
     """
@@ -1178,13 +1257,13 @@ def _scan_alias_slot(win, img, pattern, possible_names, tag):
         if not lines:
             continue
         tried.extend(lines)
-        hit = next((text for text in lines if pattern.search(text)), None)
-        if hit is not None:
+        hit = accept_lines(lines)
+        if hit:
             return True, hit, tried, skipped
     return False, "", tried, skipped
 
 
-def _scan_alias_slots(win, pattern, possible_names, tag):
+def _scan_lines_slots(win, accept_lines, possible_names, tag):
     """背包逐储物格全格悬停扫描（按页签切换，扫过的格不重复）。
 
     与 _scan_category_slots 同一储物格切换节奏：从第 1 格页签起按
@@ -1198,8 +1277,8 @@ def _scan_alias_slots(win, pattern, possible_names, tag):
         img = win.capture(force_activate=False)
         if img is None:
             return False, "", [], 0, "截帧失败"
-        found, hit, tried, skipped = _scan_alias_slot(
-            win, img, pattern, possible_names, tag)
+        found, hit, tried, skipped = _scan_lines_slot(
+            win, img, accept_lines, possible_names, tag)
         return found, hit, tried, skipped, "当前储物格"
     offsets = bag.storage_slot_offsets(win, box)
     tried, skipped = [], 0
@@ -1214,13 +1293,32 @@ def _scan_alias_slots(win, pattern, possible_names, tag):
         img = win.capture(force_activate=False)
         if img is None:
             continue
-        found, hit, slot_tried, slot_skipped = _scan_alias_slot(
-            win, img, pattern, possible_names, tag)
+        found, hit, slot_tried, slot_skipped = _scan_lines_slot(
+            win, img, accept_lines, possible_names, tag)
         tried.extend(slot_tried)
         skipped += slot_skipped
         if found:
             return True, hit, tried, skipped, f"储物格 {i + 1}"
     return False, "", tried, skipped, f"已扫 {len(offsets)} 个储物格"
+
+
+def _pattern_lines_accept(pattern):
+    """提示框行匹配正则 → accept_lines（返回命中行 / None）。"""
+    def accept(lines):
+        return next((text for text in lines if pattern.search(text)), None)
+    return accept
+
+
+def _scan_alias_slot(win, img, pattern, possible_names, tag):
+    """兼容旧调用：当前储物格悬停匹配别名正则。"""
+    return _scan_lines_slot(win, img, _pattern_lines_accept(pattern),
+                            possible_names, tag)
+
+
+def _scan_alias_slots(win, pattern, possible_names, tag):
+    """兼容旧调用：逐储物格悬停匹配别名正则。"""
+    return _scan_lines_slots(win, _pattern_lines_accept(pattern),
+                             possible_names, tag)
 
 
 def bag_has_alias(win, task_name, prefix=TAG):

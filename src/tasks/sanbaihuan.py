@@ -2152,14 +2152,21 @@ def _lingli_bag_precheck(win, item, text, entry):
         if vols:
             return courtyard_craft.bag_has_volumes(win, vols, prefix=TAG)
         return None, "天书残卷卷号未解析，跳过背包预检"
-    if "超级变身卡" in (item or ""):
+    if "超级变身卡" in (item or "") or "超级变身卡" in (text or ""):
         return courtyard_craft.bag_has_alias(win, "超级变身卡", prefix=TAG)
-    if "不可培养配饰" in (item or "") or "佩饰盒子" in (item or ""):
-        return courtyard_craft.bag_has_registered(
-            win, "三级佩饰盒子", prefix=TAG)
-    if "宝宝装备" in (item or "") or "孩子装备" in (item or ""):
-        lvl = parse_required_level_item(text)
+    if "不可培养配饰" in (item or "") or "佩饰盒子" in (item or "") \
+            or "不可培养配饰" in (text or "") or "佩饰盒子" in (text or ""):
+        # 普通款「三级佩饰盒子」与周易灵力打造款「不可培养配饰3」图标模板
+        # 不同（用户 2026-12-24），按提示名全格悬停统一识别两种形态。
+        return courtyard_craft.bag_has_alias(
+            win, "三级不可培养配饰", prefix=TAG)
+    if "装备" in (item or "") or "装备" in (text or ""):
+        lvl = parse_required_level_item(text or item or "")
         if lvl is not None:
+            if lvl[2] == "装备":
+                # 「11~14级装备」等未登记类别/周易灵力打造款「11级装备」
+                return courtyard_craft.bag_has_level(
+                    win, lvl[0], lvl[1], prefix=TAG)
             return courtyard_craft.bag_has_category_level(
                 win, lvl[2], lvl[0], lvl[1], prefix=TAG)
     ent = item_catalog.find_by_name(entry.name if entry else item) \
@@ -2423,7 +2430,7 @@ def _normalize_level_category(cat):
     归一到「宝宝装备」。
     """
     cat = (cat or "").strip()
-    if "宝宝" in cat:
+    if "宝宝" in cat or "孩子" in cat:
         return "宝宝装备"
     return cat
 
@@ -2997,17 +3004,44 @@ def _registered_entries_in_text(text):
     return [entry for _pos, entry in hits]
 
 
-def _give_plan(text, phrase, entry):
+def _entry_tooltip_matcher(ent, pattern=None):
+    """已登记条目 → 提示框匹配 accept(name, level, lines)。
+
+    接受规范名/别名 + 可选别名正则（如三级不可培养配饰的灵力打造款
+    「不可培养配饰3」，图标模板不同、名称也不同，用户 2026-12-24）。
+    """
+    names = item_catalog.entry_names(ent)
+    def accept(name, _level=None, lines=None):
+        texts = [t for t in ([name] + list(lines or ())) if t]
+        if pattern is not None and any(pattern.search(t) for t in texts):
+            return True
+        return any(nm in t for nm in names for t in texts)
+    return accept
+
+
+def _entry_hover_keyword(ent, pattern=None):
+    """已登记条目 → 悬停提示框读名关键词（规范名/别名/别名正则）。"""
+    parts = [re.escape(nm) for nm in item_catalog.entry_names(ent)]
+    if pattern is not None:
+        parts.append(f"(?:{pattern.pattern})")
+    return re.compile("|".join(parts)) if parts else ent.name
+
+
+def _give_plan(text, phrase, entry, allow_alt=False):
     """给与候选计划：结构化 offers 按雅誉偏好排序；无结构化信息退回旧顺序。
 
     多选一文案（2026-11-27 实机）「找到一个千年魂石(40点雅誉)或天书残卷
     一或二(3点雅誉)」：任务接受任一件，按设置排序——高雅誉值优先先试
     千年魂石(40)，低雅誉值优先先试天书残卷(3)。返回 (attempts,
     tianshu_vols)：attempts=[(kind, name, entry)]，kind="registered"/
-    "alias"/"unknown"（alias=任务文案类名别名，如「超级变身卡」→ 悬停
-    提示「稀有xx变身卡」/「稀有xx属性卡」，按 item_catalog.TASK_ALIAS_
-    PATTERNS 的提示框正则匹配；unknown=未登记物品，name 作全格悬停
-    keyword）；tianshu_vols 为文案里全部天书卷号（旧面板按卷号 accept）。
+    "alias"/"unknown"（alias=任务文案类名别名/同名异款，如「超级变身卡」→
+    悬停提示「稀有xx变身卡」/「稀有xx属性卡」/灵力打造款「超级变身卡」，
+    「三级佩饰盒子」→ 灵力打造款「不可培养配饰3」，按 item_catalog.
+    TASK_ALIAS_PATTERNS 的提示框正则全格悬停匹配；unknown=未登记物品，
+    name 作全格悬停 keyword）；tianshu_vols 为文案里全部天书卷号。
+    allow_alt=True（打造已成功/背包已确认有物）时，已登记条目额外挂一条
+    alias 悬停兜底，用于图标模板不同的灵力打造成品；关闭时保持旧快路径
+    （缺物直接判缺，不白扫全格悬停）。
     """
     offers = task_info.parse_give_offers(text)
     if offers:
@@ -3034,6 +3068,19 @@ def _give_plan(text, phrase, entry):
                     continue
                 seen.add(ent.key)
                 attempts.append(("registered", ent.name, ent))
+            # 同名异款若已登记独立图标模板（如以后录入的「不可培养配饰3」
+            # 自动条目）：名称命中任务别名正则的条目一并作为图标候选。
+            pat = item_catalog.alias_hover_pattern(offer.name)
+            if pat is not None:
+                for ent in item_catalog.ITEMS.values():
+                    if ent.key in seen:
+                        continue
+                    names = item_catalog.entry_names(ent)
+                    if any(pat.search(nm) for nm in names):
+                        seen.add(ent.key)
+                        attempts.append(("registered", ent.name, ent))
+            if allow_alt and pat is not None:
+                attempts.append(("alias", offer.name, None))
         return attempts, vols
     attempts = []
     if phrase:
@@ -3047,6 +3094,9 @@ def _give_plan(text, phrase, entry):
         else:
             kind = "unknown"
         attempts.append((kind, name, entry))
+        if allow_alt and entry is not None \
+                and item_catalog.alias_patterns(name):
+            attempts.append(("alias", name, None))
     for reg in _registered_entries_in_text(text):
         if entry is not None and reg.key == entry.key:
             continue
@@ -3423,9 +3473,23 @@ def _give_panel_log(key, ok, msg):
 
 
 def _level_matcher(low, high):
-    """等级类别候选：提示框等级落在 [low, high] 即可交。"""
-    def accept(_name, level, _lines=None):
-        return level is not None and low <= level <= high
+    """等级类别候选：提示框等级落在 [low, high] 即可交。
+
+    兼容周易灵力打造款名称自带等级（「一级孩子装备」「11级装备」，
+    没有普通装备的「等级：N级」提示行，用户 2026-12-24）。
+    """
+    def accept(name, level, lines=None):
+        if level is not None and low <= level <= high:
+            return True
+        for text in [name] + list(lines or ()):
+            if not text:
+                continue
+            lv = give_flow.parse_tooltip_level(text)
+            if lv is None:
+                lv = give_flow.parse_level_from_name(text)
+            if lv is not None and low <= lv <= high:
+                return True
+        return False
     return accept
 
 
@@ -3577,7 +3641,9 @@ def _choice_matchers(offers):
             volumes = set(offer.volumes) or parse_required_volumes(offer.name)
             matchers.append((offer.label(), _volume_matcher(volumes)))
             continue
-        matchers.append((offer.label(), _name_matcher(ent.name)))
+        pat = item_catalog.alias_hover_pattern(offer.name) \
+            or item_catalog.alias_hover_pattern(ent.name)
+        matchers.append((offer.label(), _entry_tooltip_matcher(ent, pat)))
     return matchers, all_registered
 
 
@@ -3593,26 +3659,31 @@ def _choice_catalog_possible(offers):
     - 类名别名候选按 items.alias_catalog_possible（名称须含「变身卡/
       属性卡」等标记）；具体物品名候选要求名称同族（names_related）。
     """
-    alias_names, name_needs = [], []
+    alias_names, alias_pats, name_needs = [], [], []
     for offer in offers or ():
         if parse_required_level_item(offer.name) is not None:
             return None
         if _attr_category_spec(offer.name) is not None:
             return None
+        pat = item_catalog.alias_hover_pattern(offer.name)
         ent = item_catalog.find_by_name(offer.name)
         if ent is None:
-            if item_catalog.alias_hover_pattern(offer.name) is not None:
+            if pat is not None:
                 alias_names.append(offer.name)
             else:
                 name_needs.append(offer.name)
         else:
             name_needs.append(ent.name)
-    if not alias_names and not name_needs:
+            if pat is not None:
+                alias_pats.append(pat)
+    if not alias_names and not alias_pats and not name_needs:
         return None
 
     def possible(name):
         if any(item_catalog.alias_catalog_possible(a, name)
                for a in alias_names):
+            return True
+        if any(pat.search(name or "") for pat in alias_pats):
             return True
         return any(give_flow.names_related(n, name) for n in name_needs)
     return possible
@@ -3633,6 +3704,7 @@ def _choice_craft_key(offers, target):
         for offer in offers:
             level = parse_required_level_item(offer.name)
             if level is not None and level[2].endswith("装备") \
+                    and level[2] != "宝宝装备" \
                     and level[0] <= GIVE_LEVEL_MAX \
                     and level[1] <= GIVE_LEVEL_MAX:
                 return (("level", level[0], level[1], norm_text(target)),
@@ -3860,6 +3932,10 @@ def _extra_dialog_handler(win, items, img_np):
     text = _give_text_best(win, _task_text_from_items(items))
     _log_give_structure(items, text)
     phrase = parse_required_item(text)
+    # 打造已成功/背包预检确认有物（_CRAFT_TASK_STATE.done）时允许同名异款
+    # 悬停兜底（周易灵力打造款模板与普通款不同，用户 2026-12-24）；
+    # 缺物阶段保持旧快路径，避免全格悬停拖慢去打造。
+    alt_ok = bool(_CRAFT_TASK_STATE.get("done"))
     target = parse_give_target_from_items(items)
     npc = give_flow.read_give_npc(win)
     npc_ok, target = _give_npc_guard(win, target, npc)
@@ -3912,6 +3988,26 @@ def _extra_dialog_handler(win, items, img_np):
     else:
         attr_lo = attr_hi = None
         candidates = []
+    if level_range and not candidates:
+        # 未登记等级类别（「11~14级装备」等）：图标模板为空，alt_ok 时
+        # 直接走提示框文字行悬停兜底（普通装备等级行 / 灵力打造款
+        # 「11级装备」名称自带等级）；未打造缺物则关面板去打造。
+        ok, info = give_flow.pick_and_give_level(
+            win, [], attr_lo, attr_hi, prefix=TAG,
+            family=level_category or "", allow_unknown=alt_ok)
+        if ok:
+            _give_panel_log(
+                norm_text(target) or "give", True,
+                f"给与面板：等级类别「{level_category}」"
+                f"{attr_lo}-{attr_hi}级 → {info}")
+            return True
+        _give_panel_log(
+            norm_text(target) or "give", False,
+            f"给与面板：等级类别「{level_category}」"
+            f"{attr_lo}-{attr_hi}级 → {info}")
+        if not alt_ok:
+            _old_give_craft_fallback(win, text, target)
+        return True
     if candidates:
         # 类别型给与（「属性13的炼妖石」定值 / 「9-12属性的炼妖石」区间，
         # 用户 2026-11-27 实机）：类别下已登记的候选任选其一；图标只定位
@@ -3925,7 +4021,7 @@ def _extra_dialog_handler(win, items, img_np):
             # 直接跳过悬停（2026-11-30 实机，候选模板弱命中白耗悬停）
             ok, info = give_flow.pick_and_give_level(
                 win, pairs, attr_lo, attr_hi, prefix=TAG,
-                family=level_category)
+                family=level_category, allow_unknown=alt_ok)
             _give_panel_log(
                 norm_text(target) or "give", ok,
                 f"给与面板：等级类别「{level_category}」{req}级 候选 "
@@ -3941,7 +4037,8 @@ def _extra_dialog_handler(win, items, img_np):
             ok, info = give_flow.pick_and_give_attr(
                 win, pairs, attr_lo, attr_hi, prefix=TAG,
                 named_attr_item=named_attr_item,
-                family="" if named_attr_item else attr_category)
+                family="" if named_attr_item else attr_category,
+                allow_unknown=alt_ok)
             kind = "物品" if named_attr_item else "类别"
             _give_panel_log(
                 norm_text(target) or "give", ok,
@@ -3956,7 +4053,8 @@ def _extra_dialog_handler(win, items, img_np):
     # 或天书残卷一或二(3点雅誉)，并将其交给梅花仙」——任务接受任一件，
     # 按「雅誉优先」设置排序逐件尝试（高雅誉优先：千年魂石 40 → 天书 3；
     # 低雅誉优先反过来），失败再试下一件；未登记物品用全格悬停兜底。
-    attempts, tianshu_vols = _give_plan(text, phrase, entry)
+    attempts, tianshu_vols = _give_plan(text, phrase, entry,
+                                        allow_alt=alt_ok)
     missing = False
     for kind, name, ent in attempts:
         status = None
@@ -3979,10 +4077,13 @@ def _extra_dialog_handler(win, items, img_np):
                 accept_lines=accept_lines)
             ok = status == "given"
         elif kind == "registered":
-            accept = lambda n, kw=name: kw in (n or "")
+            pat = item_catalog.alias_hover_pattern(name) \
+                or item_catalog.alias_hover_pattern(ent.name)
+            accept = _entry_tooltip_matcher(ent, pat)
+            kw = _entry_hover_keyword(ent, pat)
             detail = f"目录物品「{name}」（{ent.icon}）"
             status, info = give_flow.pick_and_give_status(
-                win, ent.icon, accept=accept, keyword=name, prefix=TAG)
+                win, ent.icon, accept=accept, keyword=kw, prefix=TAG)
             ok = status == "given"
         elif kind == "unknown":
             accept = lambda n, kw=name: kw in (n or "") or (n or "") in kw
@@ -4003,6 +4104,8 @@ def _extra_dialog_handler(win, items, img_np):
             ok, info = give_flow.pick_and_give_any(
                 win, accept=accept, keyword=pattern, prefix=TAG,
                 catalog_possible=possible)
+            if not ok and "全格悬停未找到匹配物品" in (info or ""):
+                missing = True
         if status == "absent" or (status == "transient" and (info or "")
                                   .startswith("候选物品均不匹配")):
             missing = True
