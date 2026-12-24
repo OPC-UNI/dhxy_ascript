@@ -130,21 +130,33 @@ def test_find_item_with_slots_aborts_when_bag_covered(monkeypatch):
 
 
 def test_find_item_with_slots_switches_in_give_panel(monkeypatch):
-    """给与面板在场时正常切格：复检放行，按可用储物格数逐个点击。
+    """给与面板在场时固定顺序逐格扫描：每格只扫一次，不重复悬停复核。
 
     给与面板与背包共用储物格列，最多 5 格（壹～伍）——只点 4 格会让
     第 5 格里的物品永远找不到（2026-11-30 用户实机：伍格 +13 炼妖石）。
+    2026-12-24 300环天书残卷预检：面板记住的当前格（貳格）被读三次
+    （直接检测 + 0.5s 复检 + 切回该格重扫），8 件候选各悬停一遍白耗
+    ~25s——改为从第 1 格起固定顺序点击扫描，每格只扫一次。
     """
-    monkeypatch.setattr(bag, "find_item_in_bag", lambda *a, **k: [])
-    monkeypatch.setattr(bag, "_match_all_template", lambda *a, **k: [])
     base = type("R", (), {"x": 446, "y": 579})()
+    cur = {"slot": 2}
+    clicks, checked = [], []
+    cands = [object(), object()]
+
+    def fake_click(w, x, y, **k):
+        clicks.append((x, y))
+        cur["slot"] = bag.SLOT_OFFSETS.index(y - base.y) + 1
+
+    monkeypatch.setattr(bag, "find_item_in_bag",
+                        lambda *a, **k: list(cands) if cur["slot"] == 2 else [])
+    monkeypatch.setattr(bag, "_match_all_template", lambda *a, **k: [])
     monkeypatch.setattr(bag, "find_box_one_close", lambda w: base)
     monkeypatch.setattr(bag, "storage_slot_offsets", lambda w, b: bag.SLOT_OFFSETS)
     monkeypatch.setattr(bag, "slot_panel_on_frame", lambda frame: True)
+    monkeypatch.setattr(bag, "park_cursor", lambda w: None)
+    monkeypatch.setattr(bag, "log", lambda *a, **k: None)
     monkeypatch.setattr(bag.time, "sleep", lambda s: None)
-    clicks = []
-    monkeypatch.setattr(bag, "human_click",
-                        lambda w, x, y, **k: clicks.append((x, y)))
+    monkeypatch.setattr(bag, "human_click", fake_click)
 
     class _W:
         def capture(self, force_activate=False):
@@ -152,22 +164,16 @@ def test_find_item_with_slots_switches_in_give_panel(monkeypatch):
             from PIL import Image
             return Image.fromarray(np.zeros((831, 1378, 3), dtype=np.uint8))
 
-    item, desc = bag.find_item_with_slots(_W(), "jiuzhuan.png", "九转还魂汤")
+    def accept(m):
+        checked.append(cur["slot"])
+        return False
+
+    item, desc = bag.find_item_with_slots(_W(), "jiuzhuan.png", "九转还魂汤",
+                                          accept=accept)
     assert item is None
     assert "切换 5 个储物格" in desc
     assert clicks == [(446, 579), (446, 614), (446, 649), (446, 684),
                       (446, 719)]
-
-
-def _slot_win():
-    """storage_slot_offsets 用的最小窗口桩（一帧黑图即可）。"""
-    import numpy as np
-    from PIL import Image
-
-    class _W:
-        def capture(self, force_activate=False):
-            return Image.fromarray(np.zeros((831, 1378, 3), dtype=np.uint8))
-
-    return _W()
+    assert checked == [2, 2]  # 貳格 2 件候选只复核一遍（不再读三次）
 
 

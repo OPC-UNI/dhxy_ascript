@@ -583,7 +583,12 @@ def _slot_point(anchor, entry):
 
 
 def _slot_tooltip_lines(win, slot_pt, row):
-    """悬停物品格读 tooltip 文本行（用于条目名称复核）。"""
+    """悬停物品格读 tooltip 文本行（用于条目名称复核）。
+
+    OCR 框须覆盖完整 tooltip（标题 + 多行描述）：2026-12-24 实机天书
+    残卷标题行 OCR 吞掉卷号「一」，卷号在第二行描述「残卷第一卷，…」
+    里，旧框底边只到 y+45 把第二行裁掉，名称复核连续 6 次失败。
+    """
     silent_click.send_silent_move(win, slot_pt[0], slot_pt[1])
     time.sleep(HOVER_WAIT)
     img = win.capture(force_activate=False)
@@ -591,12 +596,14 @@ def _slot_tooltip_lines(win, slot_pt, row):
         return []
     x, y = slot_pt
     if row >= 4:
-        # 面板底部行（y≈449）的 tooltip 向上翻转（实测标题 y≈306~333）
-        box = (max(0, x - 220), max(0, y - 155),
-               max(0, x - 5), max(0, y - 100))
+        # 面板底部行（y≈449）的 tooltip 向上翻转（实测标题 y≈306~333）：
+        # 覆盖标题与下方全部描述行（底边约 y-60）
+        box = (max(0, x - 220), max(0, y - 170),
+               max(0, x - 5), max(0, y - 15))
     else:
+        # 向下展开：标题 y+8 起、描述逐行向下（3 行描述底边约 y+80）
         box = (max(0, x - 220), max(0, y - 10),
-               max(0, x - 5), min(img.size[1], y + 45))
+               max(0, x - 5), min(img.size[1], y + 110))
     items, _ = game_map.ocr_regions(img, (box,))
     return [t.strip() for t, _r, s in items if s >= 0.5]
 
@@ -614,14 +621,19 @@ def _lines_match_entry(lines, name):
 
     天书残卷标题行 OCR 偶发丢卷号（实测期望「天书残卷一」只读出
     「天书残卷」），同框描述行「残卷第一卷，可以…」仍带卷号
-    （2026-12-23 实机）——对齐物按整框行 volume_any 复核。
+    （2026-12-23 实机；2026-12-24 实机再遇，同时把 OCR 框放大到
+    覆盖完整多行描述，见 _slot_tooltip_lines）——按整框行 volume_any
+    复核，逐行与拼接文本都查（描述行被 OCR 拆行时拼接仍可命中）。
     """
     if _lines_match_name(lines, name):
         return True
     req = task_info.volume_of(name)
     if req is None or not (name or "").startswith("天书残卷"):
         return False
-    return any(task_info.volume_any(t) == req for t in (lines or ()) if t)
+    texts = [t for t in (lines or ()) if t]
+    if any(task_info.volume_any(t) == req for t in texts):
+        return True
+    return task_info.volume_any("".join(texts)) == req
 
 
 def _select_item(win, anchor, entry, tag):

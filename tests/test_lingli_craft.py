@@ -20,6 +20,7 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
                         lambda *a, **k: None)
     monkeypatch.setattr(lc, "log", lambda *a, **k: None)
     monkeypatch.setattr(lc, "_ocr_text", lambda img, box, min_score=0.5: "")
+    slot_tooltip_lines = lc._slot_tooltip_lines  # 下方 ⑤b 用原函数（46 行会打桩）
 
     # ① 灵力不足：不点打造、关残留面板、失败返回
     clicks, closed = [], []
@@ -115,6 +116,29 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
     # 灵力打造任务道具的道具悬停名「天书残卷三」与普通「天书残卷 第三卷」
     assert lc._lines_match_entry(["天书残卷三"], "天书残卷三")
     assert lc._lines_match_entry(["天书残卷 第三卷"], "天书残卷三")
+    # 描述行被 OCR 拆行：拼接文本仍能取到卷号
+    assert lc._lines_match_entry(["天书残卷", "残卷第", "一卷，可以交给NPC"],
+                                 "天书残卷一")
+
+    # ⑤b 悬停 OCR 框须覆盖完整 tooltip 描述行（旧框 y+45 裁掉第二行
+    # 「残卷第一卷」→ 2026-12-24 实机名称复核连续 6 次失败）
+    from PIL import Image
+    frame = Image.new("RGB", (1378, 831), "black")
+    boxes = []
+
+    class _ImgWin:
+        def capture(self, force_activate=False):
+            return frame
+
+    monkeypatch.setattr(
+        lc.game_map, "ocr_regions",
+        lambda img, regions, *a, **k: boxes.append(regions[0]) or ([], None))
+    slot_tooltip_lines(_ImgWin(), (560, 345), 2)
+    _l, _t, _r, _b = boxes[-1]
+    assert _l <= 560 - 200 and _r <= 560 and _t <= 345 and _b >= 345 + 85
+    slot_tooltip_lines(_ImgWin(), (560, 449), 4)
+    _l, _t, _r, _b = boxes[-1]
+    assert _t <= 449 - 140 and _b >= 449 - 60
 
     # ⑥ 灵力值 1x 读不到 → 3x 放大重识别兜底并保留 OCR 原文
     from PIL import Image

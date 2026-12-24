@@ -984,15 +984,19 @@ def _scan_category_frame(win, img, icons, names, region, low, high, tag,
 
 def _scan_category_slots(win, entries, low, high, tag, family=None,
                          verify=None):
-    """背包逐储物格扫描类别图标（当前格优先，再按页签切换重扫）。
+    """背包逐储物格扫描类别图标（从第 1 格起固定顺序，每格只扫一次）。
 
+    与 bag.find_item_with_slots / _scan_lines_slots 同一策略：不单独
+    预扫「当前显示的格」，按页签从第 1 格起逐格点击后再扫——面板
+    记住上次用过的储物格，预扫再点回该格会让同一格悬停复核两遍。
     与 bag.find_item_with_slots 同一储物格切换节奏（35px 步长），覆盖
     该角色的全部储物格（4 格或 5 格，见 bag.storage_slot_offsets）——
     只扫 4 格会漏掉伍格（2026-11-30 实机：属性13炼妖石在伍格，预检
     空跑一趟庭院）。定位储物格按钮前先清悬停提示框：提示框会盖住
     储物格列，box_one_close 0.825→0.65 定位失败（实机 16:27 预检
-    只扫当前格就放弃）。切格前复检带储物格列的面板在前台，绝不对
-    未知窗口盲点。返回 (found, 过程描述)。
+    只扫当前格就放弃）。定位不到储物格按钮时只扫当前显示的格子。
+    切格前复检带储物格列的面板在前台，绝不对未知窗口盲点。
+    返回 (found, 过程描述)。
 
     family：候选族（类别型给与传类别名；具名物品传其所属类别），用于
     同帧目录排除；None 取首个条目的类别。verify 见 _scan_category_frame。
@@ -1005,14 +1009,14 @@ def _scan_category_slots(win, entries, low, high, tag, family=None,
     icons = list(names)
     region = _bag_grid_region(bag.find_bag_box(win))
     give_flow.park_cursor(win)  # 清掉上一次悬停残留的提示框
-    img = win.capture(force_activate=False)
-    found, hit = _scan_category_frame(win, img, icons, names, region, low,
-                                      high, tag, family, verify=verify)
-    if found:
-        return True, f"当前储物格「{hit}」"
-    give_flow.park_cursor(win)  # 首格悬停复核可能留下提示框，盖住储物格列
     box = bag.find_box_one_close(win)
     if box is None:
+        img = win.capture(force_activate=False)
+        found, hit = _scan_category_frame(win, img, icons, names, region,
+                                          low, high, tag, family,
+                                          verify=verify)
+        if found:
+            return True, f"当前储物格「{hit}」"
         return False, "未找到储物格切换按钮（只扫当前储物格）"
     offsets = bag.storage_slot_offsets(win, box)
     for i, offset in enumerate(offsets):
@@ -1028,7 +1032,7 @@ def _scan_category_slots(win, entries, low, high, tag, family=None,
                                           verify=verify)
         if found:
             return True, f"储物格 {i + 1}「{hit}」"
-    return False, f"已扫当前格与 {len(offsets)} 个储物格"
+    return False, f"切换 {len(offsets)} 个储物格后仍未找到"
 
 
 def bag_has_category_item(win, category, low, high, prefix=TAG):
