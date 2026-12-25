@@ -25,7 +25,7 @@
    放大兜底与缓存键），待任务处理流程接入时调用。
 6. 暗雷任务（用户 2026-12-25）：任务追踪中有「暗雷」时，到达目的地后
    需要先落下（飞行驭器降落）再自己走动遇敌——状态机实现在
-   `src/minigames/tianting_anlei.py`（`handle_anlei`），经
+   `src/workflows/anlei_flow.py`（`handle_anlei`，与抓鬼共享），经
    `_extra_dialog_handler` 预留为 follow extras 入口。
 6.5 战后检查（用户 2026-12-25 规则）：`_on_battle_end`（供 follow
    battle_end_handler 注入）在非战败路径调用 `_handle_strip_away`
@@ -74,7 +74,7 @@ from ..workflows import team_flow
 from ..workflows import claim_flow
 from ..workflows import return_flow
 from ..workflows import wuyi_flow  # 巫医自动医治（小地图流程）
-from ..minigames import tianting_anlei as _anlei  # 暗雷任务到达→降落→走位遇敌
+from ..workflows import anlei_flow as _anlei  # 暗雷任务到达→降落→走位遇敌（共享）
 from ..device import tab_group
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
                                     SCREEN_CENTER_POS,
@@ -881,7 +881,7 @@ def _on_battle_end(win, img=None):
 
 def _handle_anlei_dialog(win, items, img_np=None):
     """暗雷任务到达目的地后：降落 → 右键点地面走动遇敌（预留 follow extras）。"""
-    return _anlei.handle_anlei(win, items)
+    return _anlei.handle_anlei(win, items, tag="[天庭降妖]")
 
 
 def _extra_dialog_handler(win, items, img_np):

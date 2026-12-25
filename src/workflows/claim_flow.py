@@ -750,6 +750,7 @@ def follow_to_done(win, first_items=None, *, title, prefix,
                    extra_dialog_handler, fallback_keywords,
                    skip_texts=_UNSET, story_known_texts=_UNSET,
                    pre_click_handler=_UNSET, post_track_handler=_UNSET,
+                   signature_key=_UNSET, signature_ratio=_UNSET,
                    task_gone_polls=_UNSET, battle_extras_tpl_gate=True,
                    recovery=None, recovery_window=30.0,
                    battle_end_handler=_UNSET, walk_track_skip=False,
@@ -759,6 +760,9 @@ def follow_to_done(win, first_items=None, *, title, prefix,
     可选 recovery(win) -> (ok, info)：仅在首次跟踪（first_items 非空）、
     失败原因为「任务内容中未找到绿色文案」且仍在 recovery_window 内时
     调用一次，用于修罗的领取点补偿重试。
+    signature_key / signature_ratio：透传 follow_task 的任务文本签名
+    回调与相似阈值（多杀轮次/文案相近的进度变化用，如抓鬼 7 杀一轮
+    每杀更新目标；默认不传，保持标题+首行签名与 0.8 阈值）。
     battle_end_handler：透传 follow_task 的战斗结束回调（修罗战斗失败
     判定用），默认不传、其它任务零影响。
     walk_track_skip：透传 follow_task——行走期跳过周期追踪面板 OCR
@@ -784,6 +788,10 @@ def follow_to_done(win, first_items=None, *, title, prefix,
             kwargs["pre_click_handler"] = pre_click_handler
         if post_track_handler is not _UNSET:
             kwargs["post_track_handler"] = post_track_handler
+        if signature_key is not _UNSET:
+            kwargs["signature_key"] = signature_key
+        if signature_ratio is not _UNSET:
+            kwargs["signature_ratio"] = signature_ratio
         if task_gone_polls is not _UNSET:
             kwargs["task_gone_polls"] = task_gone_polls
         if battle_end_handler is not _UNSET:

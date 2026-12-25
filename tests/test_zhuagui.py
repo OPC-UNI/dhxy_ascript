@@ -2,10 +2,16 @@
 
 覆盖：
 - 开打对话框只点对话区绿色「妖孽，受死吧」（追踪面板左区同文案不点）
-- 战斗失败判定：落轮回司=dead；开打进入的战斗结束后任务仍在追踪=task
-- 战斗失败恢复：队长走回地府领取点直接重新领取（无取消任务流程）；
+- 一轮 7 杀：战后任务仍在追踪属正常推进、不判战败（只认落轮回司）；
+  follow 注入多杀消失确认轮数 2 与战斗失败回调；暗雷任务 extras 先走
+  暗雷状态机（到达→降落→右键走位→遇敌）并置位本轮开打进入标记
+- 战斗失败恢复：队长走回领取点直接重新领取（无取消任务流程）；
   任务已消失按本轮完成；非队长转保持模式 + 自动归队
+- 返程落点二：长安 (447,23) 附近模板可见即可领取
 """
+import difflib
+
+from PIL import Image
 import numpy as np
 import pytest
 
@@ -15,6 +21,11 @@ from src.tasks import zhuagui
 class _Win:
     def capture(self, force_activate=False):
         return None
+
+
+class _FrameWin:
+    def capture(self, force_activate=False):
+        return Image.new("RGB", (40, 40))
 
 
 @pytest.fixture(autouse=True)
@@ -65,9 +76,9 @@ def test_handle_fight_dialog_clicks_dialog_option_only(monkeypatch):
     assert clicks == []
 
 
-def test_on_battle_end_failure_signals(monkeypatch):
-    """战斗结束落轮回司=dead；由「妖孽，受死吧」进入的战斗结束后
-    任务仍在追踪（首帧后复核一次）=task；随机战斗任务仍在不算失败。"""
+def test_on_battle_end_and_multi_kill_round(monkeypatch):
+    """一轮 7 杀：杀完一场任务追踪更新到下一处目标（任务仍在面板）
+    不是战败；落轮回司才判失败。follow 注入 2 轮消失确认 + 战斗失败回调。"""
     monkeypatch.setattr(zhuagui, "log", lambda *a, **k: None)
     monkeypatch.setattr(zhuagui, "_fight_via_kanda", True)
     monkeypatch.setattr(zhuagui.game_map, "read_map_position",
@@ -82,23 +93,71 @@ def test_on_battle_end_failure_signals(monkeypatch):
     monkeypatch.setattr(zhuagui, "_battle_failed_reason", None)
     monkeypatch.setattr(zhuagui.game_map, "read_map_position",
                         lambda w, img=None: ("大唐境内", 370, 129))
-    monkeypatch.setattr(
-        zhuagui, "_task_absent_in_frame",
-        lambda img: (False, [("抓鬼任务[日常任务]",
-                              (20, 240, 180, 260), 0.9)]))
-    assert zhuagui._on_battle_end(_Win(), img) is True
-    assert zhuagui._battle_failed_reason == "task"
-    monkeypatch.setattr(zhuagui, "_battle_failed_reason", None)
-    monkeypatch.setattr(zhuagui, "_fight_via_kanda", False)
+    # 第 1-6 杀结束：任务仍在追踪（下一处目标）→ 不判战败
     assert zhuagui._on_battle_end(_Win(), img) is False
+    assert zhuagui._battle_failed_reason is None
+    # follow 多杀参数：2 轮消失确认（防两场间面板瞬时为空误判完成）
+    captured = {}
+    monkeypatch.setattr(
+        zhuagui.claim_flow, "follow_to_done",
+        lambda win, first_items, **kw: captured.update(kw)
+        or (True, "ok"))
+    assert zhuagui._follow_to_done(_Win())[0] is True
+    assert captured["task_gone_polls"] == 2
+    assert captured["battle_end_handler"] is zhuagui._on_battle_end
+    assert captured["signature_key"] is zhuagui._track_signature_key
+    assert captured["signature_ratio"] == zhuagui.TRACK_SIGNATURE_RATIO
+    assert captured["extra_dialog_handler"] is zhuagui._extra_dialog_handler
+    # 暗雷任务：extras 先走暗雷状态机（到达→降落→右键走位→遇敌），
+    # 命中即置位本轮开打进入（整轮完成同样用三界符返程）；未命中回落
+    # 开打对话框处理
+    monkeypatch.setattr(zhuagui._anlei, "handle_anlei",
+                        lambda w, its, tag=None: True)
+    zhuagui._fight_via_kanda = False
+    assert zhuagui._extra_dialog_handler(_Win(), [], None) is True
+    assert zhuagui._fight_via_kanda is True
+    monkeypatch.setattr(zhuagui._anlei, "handle_anlei",
+                        lambda w, its, tag=None: False)
+    zhuagui._fight_via_kanda = False
+    monkeypatch.setattr(zhuagui, "_handle_fight_dialog",
+                        lambda w, its, img_np: "fight")
+    assert zhuagui._extra_dialog_handler(_Win(), [], None) == "fight"
+    # 多杀进度签名：只留任务内容行（剥标题），换目标检出、单字误读与
+    # 倒计时行过滤；同一行 OCR 拆碎合并后签名不变
+    img_np = np.zeros((831, 1378, 3), np.uint8)
+
+    def _items(target, extra=None):
+        its = [("抓鬼任务[日常任务]", [20, 240, 180, 259], 0.95),
+               (f"请前往大唐境内场景，捉拿{target}（0/160）",
+                [20, 262, 360, 281], 0.95)]
+        if extra:
+            its.append((extra, [20, 284, 180, 303], 0.9))
+        return its
+
+    k1 = zhuagui._track_signature_key(_items("幽灵鬼"), img_np)
+    k2 = zhuagui._track_signature_key(_items("冤魂鬼"), img_np)
+    k_noise = zhuagui._track_signature_key(_items("幽云鬼"), img_np)
+    k_timer = zhuagui._track_signature_key(
+        _items("幽灵鬼", "剩余时间 00:59"), img_np)
+    assert k1 != k2 and k1 == k_timer
+    assert difflib.SequenceMatcher(None, k1, k2).ratio() \
+        < zhuagui.TRACK_SIGNATURE_RATIO
+    assert difflib.SequenceMatcher(None, k1, k_noise).ratio() \
+        >= zhuagui.TRACK_SIGNATURE_RATIO
+    split = [("抓鬼任务[日常任务]", [20, 240, 180, 259], 0.95),
+             ("请前往大唐境内场景，捉拿", [20, 262, 200, 281], 0.95),
+             ("幽灵鬼（0/160）", [205, 262, 300, 281], 0.95)]
+    assert zhuagui._track_signature_key(split, img_np) == k1
 
 
 def test_recover_battle_failure_walks_back_and_reclaims(monkeypatch):
-    """战斗失败恢复：队长走回地府领取点直接重新领取（无取消任务流程），
+    """战斗失败恢复：队长走回领取点直接重新领取（无取消任务流程），
     任务仍在追踪 → 置重新领取标志；任务已消失 → 按本轮完成；
-    非队长 → 保持模式 + 自动归队。"""
+    非队长 → 保持模式 + 自动归队。返程落点二：长安 (447,23) 附近
+    模板可见即可领取（位置门与模板宽限轮询覆盖长安落点）。"""
     monkeypatch.setattr(zhuagui, "log", lambda *a, **k: None)
     walks = []
+    real_walk = zhuagui._walk_to_claim_spot
     monkeypatch.setattr(
         zhuagui, "_walk_to_claim_spot",
         lambda w, just_returned=False:
@@ -132,3 +191,26 @@ def test_recover_battle_failure_walks_back_and_reclaims(monkeypatch):
     assert status == "failed"
     assert kept == ["未组队"]
     assert len(walks) == 2
+    # 返程落点二（长安 447,23）：领取地图/领取点判定与「模板可见即到达」
+    assert zhuagui._in_claim_map(("地府", 36, 54)) is True
+    assert zhuagui._in_claim_map(("长安", 447, 23)) is True
+    assert zhuagui._in_claim_map(("大唐境内", 447, 23)) is False
+    assert zhuagui._near_claim_spot(("长安", 447, 23), 15) is True
+    assert zhuagui._near_claim_spot(("长安", 100, 100), 15) is False
+    monkeypatch.setattr(zhuagui, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(zhuagui.game_map, "match_frame_np",
+                        lambda frame, icon, **k: (100, 100))
+    monkeypatch.setattr(zhuagui.game_map, "read_map_position",
+                        lambda w, img=None: ("长安", 447, 23))
+    ok, _info = real_walk(_FrameWin(), just_returned=False)
+    assert ok is True
+    # 刚返程模板尚未渲染：位置近给宽限，模板出现即按到达处理
+    finds = []
+    monkeypatch.setattr(zhuagui.game_map, "match_frame_np",
+                        lambda frame, icon, **k: None)
+    monkeypatch.setattr(
+        zhuagui.game_map, "find_template",
+        lambda w, icon: finds.append(icon) or (100, 100))
+    ok, _info = real_walk(_FrameWin(), just_returned=True)
+    assert ok is True
+    assert finds == [zhuagui.LINGQU_ICON]

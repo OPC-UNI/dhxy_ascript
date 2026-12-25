@@ -1,11 +1,11 @@
-"""天庭降妖·暗雷任务：到达目的地 → 降落 → 右键点地面走动遇敌。
+"""暗雷任务共享流程：到达目的地 → 降落 → 右键点地面走动遇敌。
 
-用户 2026-12-25 规则：任务追踪中有「暗雷」时，到达目的地后需要先落下
-（飞行驭器降落，zuoqi.ensure_landed），再自己走动遇敌（暗雷按走动步数
-触发、站定不遇敌）。
+用户 2026-12-25 规则（天庭降妖、抓鬼共用）：任务追踪中有「暗雷」时，
+到达目的地后需要先落下（飞行驭器降落，zuoqi.ensure_landed），再自己
+走动遇敌（暗雷按走动步数触发、站定不遇敌）。调用方传各自日志前缀
+tag（如 "[天庭降妖]" / "[抓鬼]"）。
 
-流程与名望「蛟魔复仇」暗雷链路 / 300环捕捉环同款，按任务模块隔离规则
-在本模块独立实现：
+流程与名望「蛟魔复仇」暗雷链路 / 300环捕捉环同款：
 1. 追踪面板文本含「暗雷」触发；目标地图从追踪文案中扫描已知地图名
    （WORLD_MAP_LABELS + 别名 + 层级/特殊地图，最长匹配）解析，解析不到
    时退化为「寻路启动后位置稳定即到达」（告警一次）。
@@ -19,6 +19,8 @@
    （交给对话处理链），两次点击最小间隔 ANLEI_WALK_MIN_INTERVAL 秒。
 4. 战斗由 follow/battle 线程托管；触发词连续缺失 ANLEI_ABSENT_RESET 轮
    非空帧才复位（空 OCR 帧可能是战斗/加载过渡，不计数）。
+5. 跨任务状态隔离：状态记录归属 tag，换任务 tag 自动复位（防上一任务
+   残留的走位阶段被下一任务复用）；同任务新一轮由调用方 reset。
 """
 import re
 import time
@@ -32,7 +34,7 @@ from ..device import zuoqi
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD, WalkGuard,
                                     dialog_frame_score)
 
-TAG = "[天庭降妖]"
+TAG = "[暗雷]"
 ANLEI_KEYWORD = "暗雷"
 ANLEI_ABSENT_RESET = 5          # 触发词连续缺失非空轮询数 → 复位
 ANLEI_MOVE_DELTA = 5            # 寻路启动位移判定（像素，同暗雷链路）
@@ -54,7 +56,7 @@ _STATE = {"armed": False, "phase": 0, "target": None, "missing": 0,
           "move_seen": False, "walk_at": 0.0, "stable": 0,
           "last_pos": None, "walk_click_at": 0.0, "walk_idx": 0,
           "stand_pos": None, "stand_hits": 0, "first_walk": False,
-          "warned": False}
+          "warned": False, "tag": None}
 _FRAME = {"items": None, "img": None, "pos": None}
 _UNSET = object()
 _WALK_GUARD = WalkGuard()
@@ -67,7 +69,7 @@ def _reset_state():
                   pos_at=0.0, land_at=0.0, walk_from=None, move_seen=False,
                   walk_at=0.0, stable=0, last_pos=None, walk_click_at=0.0,
                   walk_idx=0, stand_pos=None, stand_hits=0, first_walk=False,
-                  warned=False)
+                  warned=False, tag=None)
     _FRAME.update(items=None, img=None, pos=_UNSET)
     _WALK_GUARD.reset()
 
@@ -162,7 +164,7 @@ def _shared_pos(win, items):
     return _FRAME["pos"]
 
 
-def _step_arrival(win, items, now):
+def _step_arrival(win, items, now, tag):
     """phase 0：等寻路启动 → 目标地图内位置稳定 → 降落（同暗雷链路）。"""
     st = _STATE
     pos = _shared_pos(win, items)
@@ -177,13 +179,13 @@ def _step_arrival(win, items, now):
                  or abs(pos[2] - st["walk_from"][2]) > ANLEI_MOVE_DELTA)
         if moved:
             st["move_seen"] = True
-            log(f"{TAG}暗雷：寻路已启动，等待到达"
+            log(f"{tag}暗雷：寻路已启动，等待到达"
                 f"{st['target'] or '目的地'}后降落", "INFO")
         elif now - st["walk_at"] >= ANLEI_MOVE_WAIT:
             st["move_seen"] = True
             st["last_pos"] = pos
             st["stable"] = ANLEI_ARRIVE_POLLS
-            log(f"{TAG}暗雷：未见位移（可能已在目的地），按到达处理",
+            log(f"{tag}暗雷：未见位移（可能已在目的地），按到达处理",
                 "INFO")
         else:
             return False
@@ -207,10 +209,10 @@ def _step_arrival(win, items, now):
     if now - st["land_at"] < ANLEI_LAND_RETRY_AFTER:
         return False  # 降落失败后的重试间隔未到
     st["land_at"] = now
-    log(f"{TAG}暗雷：已到达{st['target'] or pos[0]}，执行降落", "SYS")
+    log(f"{tag}暗雷：已到达{st['target'] or pos[0]}，执行降落", "SYS")
     ok, info = zuoqi.ensure_landed(win)
     _closed, cinfo = zuoqi.close_feixingyuqi_panel(win)  # 降落后面板保持打开
-    log(f"{TAG}暗雷：降落{'成功' if ok else '失败'}：{info}；{cinfo}",
+    log(f"{tag}暗雷：降落{'成功' if ok else '失败'}：{info}；{cinfo}",
         "SYS" if ok else "WARN")
     if not ok:
         return False  # 战斗中/面板瞬态失败：按间隔重试
@@ -240,7 +242,7 @@ def _stand_update(pos):
     return st["stand_hits"] >= ANLEI_STAND_POLLS
 
 
-def _step_walk(win, items, now):
+def _step_walk(win, items, now, tag):
     """phase 1：已到达并降落，站定即右键点地面走动催发暗雷遭遇。"""
     img = _shared_img(win, items)
     if img is None:
@@ -266,20 +268,24 @@ def _step_walk(win, items, now):
     x, y = ANLEI_WALK_POINTS[_STATE["walk_idx"] % len(ANLEI_WALK_POINTS)]
     _STATE["walk_idx"] += 1
     app_utils.human_click(win, x, y, button="secondary")
-    log(f"{TAG}暗雷：{'降落完成，' if first_walk else '站定未遇敌，'}"
+    log(f"{tag}暗雷：{'降落完成，' if first_walk else '站定未遇敌，'}"
         f"已右键点地面 ({x},{y}) 走动遇敌", "SYS")
     return True
 
 
-def handle_anlei(win, items):
+def handle_anlei(win, items, tag=TAG):
     """暗雷任务状态机（follow extras 通道，每轮询一次）。
 
+    tag：调用任务日志前缀（如 "[天庭降妖]" / "[抓鬼]"）；同时作为状态
+    归属标记——换任务 tag 时自动复位上一任务的残留状态。
     返回是否已处理（执行了降落/走位动作）——仅动作帧返回 True（follow
     跳过本帧识别），等待帧返回 False 交回正常链路。
     """
     if battle_lib.watch_in_battle():
         return False  # 战斗中：保持状态（战斗线程托管）
     text = _task_text_from_items(items)
+    if _STATE["armed"] and _STATE.get("tag") not in (None, tag):
+        _reset_state()  # 换任务（如天庭降妖→抓鬼）：不复用上一任务状态
     if ANLEI_KEYWORD not in norm_text(text):
         if not _STATE["armed"]:
             return False
@@ -288,7 +294,7 @@ def handle_anlei(win, items):
         _STATE["missing"] += 1
         if _STATE["missing"] < ANLEI_ABSENT_RESET:
             return False
-        log(f"{TAG}暗雷：追踪文案已不含「{ANLEI_KEYWORD}」，状态复位",
+        log(f"{tag}暗雷：追踪文案已不含「{ANLEI_KEYWORD}」，状态复位",
             "INFO")
         _reset_state()
         return False
@@ -297,27 +303,28 @@ def handle_anlei(win, items):
     if target is not None and target != _STATE["target"]:
         if _STATE["armed"]:
             _reset_arrival()
-            log(f"{TAG}暗雷：目标地图变为{target}，重新等待寻路到达后降落",
+            log(f"{tag}暗雷：目标地图变为{target}，重新等待寻路到达后降落",
                 "SYS")
         _STATE["target"] = target
     if not _STATE["armed"]:
         _reset_state()
         _STATE["armed"] = True
+        _STATE["tag"] = tag
         _STATE["target"] = target
         if target:
-            log(f"{TAG}暗雷：目标地图{target}，寻路到达后降落并走动遇敌",
+            log(f"{tag}暗雷：目标地图{target}，寻路到达后降落并走动遇敌",
                 "SYS")
         else:
             _STATE["warned"] = True
-            log(f"{TAG}暗雷：追踪文案未解析出目标地图（{text[:40]}），"
+            log(f"{tag}暗雷：追踪文案未解析出目标地图（{text[:40]}），"
                 f"按位置稳定判定到达后降落并走动遇敌", "WARN")
     now = time.time()
     if _STATE["phase"] == 1:
         if now - _STATE["pos_at"] < ANLEI_WALK_CHECK_INTERVAL:
             return False
         _STATE["pos_at"] = now
-        return _step_walk(win, items, now)
+        return _step_walk(win, items, now, tag)
     if now - _STATE["pos_at"] < ANLEI_POS_CHECK_INTERVAL:
         return False  # 位置 OCR 限频（轮询热路径）
     _STATE["pos_at"] = now
-    return _step_arrival(win, items, now)
+    return _step_arrival(win, items, now, tag)

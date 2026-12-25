@@ -17,7 +17,7 @@ from PIL import Image
 
 from src.device import bag
 from src.device.dialog_common import SCREEN_CENTER_POS
-from src.minigames import tianting_anlei as anlei
+from src.workflows import anlei_flow as anlei
 from src.tasks import tianting
 from src.workflows import return_flow, wuyi_flow
 
@@ -281,6 +281,7 @@ def test_claim_map_walk_and_no_tracking_accept(monkeypatch):
     awin = _ImgWin()
     assert anlei.handle_anlei(awin, list(anlei_items)) is False
     assert anlei._STATE["armed"] is True and landed == []
+    assert anlei._STATE["tag"] == anlei.TAG
     # 跨图位移启动 → 目标地图内位置连续稳定 3 轮 → 降落
     assert anlei.handle_anlei(awin, list(anlei_items)) is False
     assert anlei._STATE["move_seen"] is True
@@ -307,6 +308,14 @@ def test_claim_map_walk_and_no_tracking_accept(monkeypatch):
     assert anlei._STATE["armed"] is True
     assert anlei.handle_anlei(awin, list(other)) is False
     assert anlei._STATE["armed"] is False
+    # 跨任务 tag 隔离：A 任务状态残留时 B 任务调用自动复位重武装
+    assert anlei.handle_anlei(awin, list(anlei_items),
+                              tag="[天庭降妖]") is False
+    assert anlei._STATE["tag"] == "[天庭降妖]" and anlei._STATE["armed"]
+    anlei._STATE["phase"] = 1
+    assert anlei.handle_anlei(awin, list(anlei_items), tag="[抓鬼]") is False
+    assert anlei._STATE["tag"] == "[抓鬼]"
+    assert anlei._STATE["phase"] == 0 and anlei._STATE["armed"]
     anlei.reset_anlei_state()
     # ---- 返程道具名称扫描：任务储物格从下往上（最后一格最先命中） ----
     anchor = (600, 300)

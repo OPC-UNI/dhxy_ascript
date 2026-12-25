@@ -5,8 +5,23 @@
 → 点击追踪绿色下划线目标名自动寻路 → 到达后对话框点「妖孽，受死吧」
 开打 → battle.watch_loop 自动战斗 → 任务消失后背包任务储物格右键
 「三界符」回地府 → 再领循环（次数上限结束）。
-战斗失败（落轮回司/战后任务仍在追踪）→ 队长地图寻路走回地府领取点
-直接重新领取（**无取消任务流程**，用户 2026-12-22 确认），非队长转
+
+一轮 7 杀（用户 2026-12-25 确认）：每杀完一场任务追踪会更新到下一处
+目标（「请前往…捉拿…」签名变化），follow 继续点新目标名寻路开打，
+依次杀完 7 次、任务消失才算本轮完成、才使用三界符返程。因此「战后
+任务仍在追踪」是多杀正常推进、不是战败信号（战败只认落轮回司）。
+
+返程落点（用户 2026-12-25）：三界符也可能返回到长安 (447,23) 附近，
+那里同样有领取模板（任务卷轴），找到模板即可领取。
+
+暗雷任务（用户 2026-12-25）：任务追踪中有「暗雷」关键字时，到达目的地
+后不是对话开打，而是先落下（飞行驭器降落）再自己走动（右键点地面）
+遇敌——共享状态机 `workflows/anlei_flow.py`（与天庭降妖共用），经
+follow extras 在开打对话框处理之前运行；暗雷动作命中也置位本轮开打
+进入标记（整轮完成/任务消失后同样用三界符返程）。
+
+战斗失败（落轮回司）→ 队长地图寻路走回地府领取点直接重新领取
+（**无取消任务流程**，用户 2026-12-22 确认），非队长转
 保持模式 + 自动归队。自动巫医走洛阳城共享流程（wuyi_flow）；自动修理
 复用 repair；「兼容无快捷寻路」仅预留开关（手动寻路链路二期实现）。
 """
@@ -43,6 +58,7 @@ from ..workflows.team_flow import TeamFlow
 from ..workflows import return_flow
 from ..workflows import claim_flow
 from ..workflows import wuyi_flow  # 洛阳城巫医自动医治（跨任务共享）
+from ..workflows import anlei_flow as _anlei  # 暗雷任务到达→降落→右键走位遇敌
 from ..device import tab_group
 from ..device.dialog_common import (PositionStillness,
                             DIALOG_FRAME_THRESHOLD,
@@ -58,9 +74,21 @@ TASK_TITLE = "抓鬼任务"
 # has_task 兜底匹配串：标题整行被区域 OCR 漏检时用内容链接行
 # 「请前往…场景，捉拿…」（仅抓鬼任务内容含「捉拿」）
 TASK_FALLBACK_TEXTS = ("捉拿",)
+# 多杀轮次进度签名（用户 2026-12-25）：一轮 7 杀每杀完一场任务追踪
+# 更新到下一处目标。默认签名（标题+首行）的长固定前缀把目标变化稀释进
+# 相似阈值 0.8（同地图换目标只差 1~2 字，相似度 ≥0.92 被当 OCR 抖动
+# 过滤，follow 不点新链接）——改用任务内容行归一签名（剥掉标题，按
+# 视觉行合并碎片），阈值 0.9：2 字变化（~0.86-0.89）检出、1 字 OCR
+# 误读（~0.93-0.94）仍过滤（同五环 0.9 校准口径）。
+TRACK_SIGNATURE_RATIO = 0.9
+_SIG_DIGITS_ONLY_RE = re.compile(r"^\d+$")
 
 # ---- 领取任务（地府 36,54 钟馗） ----
 DIFU = "地府"
+# 返程落点二（用户 2026-12-25）：三界符也可能返回到长安 (447,23) 附近，
+# 那里同样有领取模板（任务卷轴），找到模板即可领取。
+ALT_MAP = "长安"
+ALT_CLAIM_SPOT = (447, 23)
 # 抓鬼领取模板（用户 2026-12-22 提供的「任务」卷轴素材 40x19 RGB）
 LINGQU_ICON = "zhuagui_lingqu.png"
 CLAIM_SPOT = (36, 54)
@@ -114,7 +142,7 @@ FIGHT_DIALOG_OPTION = "妖孽，受死吧"  # 2026-12-22 实机 OCR 原文
 FIGHT_OPTION_CACHE_KEY = "zhuagui_fight_option"
 _fight_via_kanda = False        # 本轮战斗是否由「妖孽，受死吧」进入（决定战后返程）
 _fight_cached_used = False      # 当前这次开打对话框出现已试过缓存点击
-_battle_failed_reason = None    # None / "task"（战后任务仍在）/ "dead"（落轮回司）
+_battle_failed_reason = None    # None / "dead"（落轮回司；多杀轮次任务仍在属正常）
 _battle_recovery_pending = False
 _reclaim_after_failure = False  # 战斗失败恢复后下一轮跳过续跑检查直接重领
 _rejoin_deferred = False        # 战斗失败后队员归队推迟（与修罗同款）
@@ -132,8 +160,8 @@ RETURN_ICON = "zhuagui_huichengfu.png"
 RETURN_LABEL = "三界符"
 _return_flow = return_flow.ReturnFlow(
     prefix="[抓鬼]", item_icon=RETURN_ICON,
-    item_label=RETURN_LABEL, target_label=DIFU,
-    success_info="已返回地府",
+    item_label=RETURN_LABEL, target_label="地府/长安",
+    success_info="已返程（地府或长安落点）",
     open_box=lambda win: _open_task_box(win),
     open_box_retries=1, read_position=True, pos_poll_interval=0.5,
     close_optimized=True, close_failure_detail=True,
@@ -141,11 +169,16 @@ _return_flow = return_flow.ReturnFlow(
 
 
 def _in_claim_map(pos):
-    return claim_flow.in_claim_map(pos, DIFU)
+    """位置是否在抓鬼领取地图（地府或返程落点长安）。"""
+    return claim_flow.in_claim_map(pos, DIFU) \
+        or claim_flow.in_claim_map(pos, ALT_MAP)
 
 
 def _near_claim_spot(pos, tolerance):
-    return claim_flow.near_claim_spot(pos, DIFU, CLAIM_SPOT, tolerance)
+    """位置是否在任一领取点附近（地府 36,54 / 长安 447,23）。"""
+    return claim_flow.near_claim_spot(pos, DIFU, CLAIM_SPOT, tolerance) \
+        or claim_flow.near_claim_spot(
+            pos, ALT_MAP, ALT_CLAIM_SPOT, tolerance)
 
 
 def _find_claim_option(items, img_np, needles=CLAIM_OPTION_NEEDLES):
@@ -184,6 +217,38 @@ def _probe_task_block(win):
     return claim_flow.probe_task_block(
         win, TASK_TITLE, TASK_FALLBACK_TEXTS,
         lambda img_np: _task_block_region(img_np) or TASK_BLOCK_REGION)
+
+
+def _track_signature_key(items, img_np):
+    """抓鬼任务文本签名键：任务内容行归一拼接（不含标题/倒计时行）。
+
+    供 follow 多杀进度判定（见 TRACK_SIGNATURE_RATIO）：一轮 7 杀每杀完
+    一场追踪内容更新到下一处目标，签名变化即点新目标名继续寻路开打。
+    纯数字碎片行与倒计时行（含「剩余」）不参与；同行 OCR 碎片按视觉行
+    合并后拼接，行序无关（排序去重）。标题/内容读取失败返回空串
+    （follow 走任务块 2x 重识别兜底）。
+    """
+    task = task_tracker.find_task(
+        task_tracker.group_tasks(
+            items, task_tracker.panel_row_xmax(np.asarray(img_np))),
+        TASK_TITLE)
+    if task is None:
+        return ""
+    rows = []
+    for txt, rect, _score in task["lines"]:
+        stripped = norm_text(txt)
+        if not stripped or _SIG_DIGITS_ONLY_RE.match(stripped):
+            continue
+        if "剩余" in stripped:
+            continue  # 倒计时行逐秒变化，不作进度信号
+        rows.append((list(rect), stripped))
+    if not rows:
+        return ""
+    parts = []
+    for _mrect, members in task_tracker.merge_same_line(rows):
+        members.sort(key=lambda m: m[0][0])
+        parts.append("".join(t for _rect, t in members))
+    return "|".join(sorted(set(parts)))
 
 
 def _claim_verify_wait(win, pre_sig, t_opt, polls):
@@ -275,11 +340,14 @@ def _close_claim_map_before_arrival(win):
 
 
 def _walk_to_claim_spot(win, just_returned=False):
-    """寻路到地府领取点（36,54）附近（队长身份下执行）。
+    """寻路到领取点附近（队长身份下执行）。
 
-    已在领取点附近（±15）且领取模板可见 → 直接返回；否则打开地府
-    小地图点领取点坐标寻路并等待到达（±5 或领取模板可见）。
-    just_returned=True（三界符刚回城）：领取模板可见直接信任，免位置 OCR。
+    领取点：地府 (36,54)；返程落点二（用户 2026-12-25）：长安 (447,23)
+    附近，那里同样有领取模板（任务卷轴）。已在任一领取点附近（±15）
+    且领取模板可见 → 直接返回；否则打开地府小地图点领取点坐标寻路
+    并等待到达（±5 或领取模板可见）。
+    just_returned=True（三界符刚返程）：领取模板可见直接信任，免位置
+    OCR（地府/长安落点通用）；位置近但模板未渲染时给 3s 宽限轮询。
     """
     global _claim_arrived_by_walk, _claim_task_filter_on, _claim_map_kept_open
     _claim_arrived_by_walk = False
@@ -360,7 +428,8 @@ def _walk_to_claim_spot(win, just_returned=False):
             log(f"[抓鬼] 前往领取点中... 当前位置: {pos or '识别失败'}", "INFO")
         time.sleep(2.0)
     return False, (f"寻路到领取点超时（未到达地府 "
-                   f"{CLAIM_SPOT[0]},{CLAIM_SPOT[1]} 附近）")
+                   f"{CLAIM_SPOT[0]},{CLAIM_SPOT[1]} 或长安 "
+                   f"{ALT_CLAIM_SPOT[0]},{ALT_CLAIM_SPOT[1]} 附近）")
 
 
 def _relocate_arrival(win, img, frame, pos):
@@ -636,12 +705,6 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
     return False, "已点击领取选项，但任务追踪中未检测到任务（重走领取点后仍无）", None
 
 
-def _task_absent_in_frame(img):
-    """单帧判定追踪面板已无抓鬼任务（共享实现在 task_tracker）。"""
-    return task_tracker.task_absent_in_frame(
-        img, TASK_TITLE, TASK_FALLBACK_TEXTS)
-
-
 _fight_fb_last_at = 0.0
 
 
@@ -727,15 +790,33 @@ def _handle_fight_dialog(win, items, img_np):
     return False
 
 
+def _extra_dialog_handler(win, items, img_np):
+    """follow extras：暗雷任务（追踪含「暗雷」）到达→降落→右键走位遇敌，
+    其余流程走开打对话框「妖孽，受死吧」。
+
+    暗雷状态机执行了动作（降落/走位）即置位 _fight_via_kanda：暗雷任务
+    由任务到达流程进入战斗，整轮完成（任务消失）后同样走三界符返程
+    （若整轮只打过暗雷、没点过「妖孽，受死吧」，旧标记会漏掉返程）。
+    """
+    global _fight_via_kanda
+    if _anlei.handle_anlei(win, items, tag="[抓鬼]"):
+        _fight_via_kanda = True
+        return True
+    return _handle_fight_dialog(win, items, img_np)
+
+
 def _on_battle_end(win, img=None):
     """战斗结束回调（follow_task 注入）：判定任务战斗是否失败。
 
-    两种失败信号（同修罗）：
-    1. 战斗结束后落在轮回司（死亡复活点，不限进入战斗的来源）；
-    2. 战斗结束后任务仍在追踪面板（仅开打对话框进入的战斗判定；
-       首帧后短窗复核一次，仍在才判失败）。
+    失败信号只认落轮回司（死亡复活点，不限进入战斗的来源）。
+
+    抓鬼一轮 7 杀（用户 2026-12-25 确认）：每杀完一场任务追踪会更新到
+    下一处目标、任务仍在追踪面板——「战后任务仍在追踪」是多杀正常
+    推进，不能作战败信号（旧单杀假设会首杀后即误判战败、走回地府
+    重领，整轮 7 杀被打断）。未落轮回司的战斗结束一律放行，由 follow
+    按签名变化继续跟踪下一处目标；任务消失即本轮完成。
     返回 True 表示已判定失败（_battle_failed_reason 记录原因），follow
-    立即退出跟踪，由主循环走走回领取点重新领取恢复流程。
+    立即退出跟踪，由主循环走回领取点重新领取恢复流程。
     """
     global _battle_failed_reason
     if img is None:
@@ -755,18 +836,6 @@ def _on_battle_end(win, img=None):
         log(f"[抓鬼] 战斗结束落点在轮回司 "
             f"（{pos[0]}[{pos[1]},{pos[2]}]），判定战斗失败", "WARN")
         return True
-    if not _fight_via_kanda or img is None:
-        return False
-    absent, items = _task_absent_in_frame(img)
-    if items is not None and not absent:
-        time.sleep(0.5)
-        img2 = win.capture(force_activate=False)
-        absent2, items2 = _task_absent_in_frame(img2) \
-            if img2 is not None else (absent, items)
-        if items2 is not None and not absent2:
-            _battle_failed_reason = "task"
-            log("[抓鬼] 战斗结束但任务仍在追踪面板，判定战斗失败", "WARN")
-            return True
     return False
 
 
@@ -821,18 +890,24 @@ def _return_to_npc(win):
 def _follow_to_done(win, first_items=None):
     """跟踪任务直到完成（共享实现在 workflows/claim_flow.py）。
 
-    task_gone_polls=1：单杀任务任务消失即完成，返程前 has_task 复查兜底。
-    battle_end_handler=_on_battle_end：战斗失败判定。
+    一轮 7 杀（用户 2026-12-25）：每杀完一场任务追踪更新到下一处目标
+    （follow 按 _track_signature_key 签名变化点新目标链接继续寻路开打），
+    第 7 杀后任务消失才本轮完成、才返程。task_gone_polls=2：多杀任务
+    两场之间面板可能瞬时为空，2 轮确认防误判完成提前返程（同五倍
+    黄袍怪多杀）；返程前 _task_still_tracked_before_return 复查兜底。
+    battle_end_handler=_on_battle_end：战斗失败判定（落轮回司）。
     """
     global _fight_via_kanda, _battle_failed_reason
     _fight_via_kanda = False
     _battle_failed_reason = None
     return claim_flow.follow_to_done(
         win, first_items, title=TASK_TITLE, prefix="抓鬼",
-        extra_dialog_handler=_handle_fight_dialog,
+        extra_dialog_handler=_extra_dialog_handler,
         fallback_keywords=TASK_FALLBACK_TEXTS,
         post_track_handler=_maybe_tab_bars_pass,
-        task_gone_polls=1,
+        signature_key=_track_signature_key,
+        signature_ratio=TRACK_SIGNATURE_RATIO,
+        task_gone_polls=2,
         battle_extras_tpl_gate=True, recovery=_walk_to_claim_spot,
         recovery_window=CLAIM_FOLLOW_RECOVER_WINDOW,
         battle_end_handler=_on_battle_end,
@@ -905,6 +980,7 @@ def run_loop(win, cycle_interval=1.0):
     _rejoin_deferred = False
     _reclaim_after_failure = False
     _fight_cached_used = False
+    _anlei.reset_anlei_state()  # 暗雷状态机复位（防上一任务/上一轮残留）
     max_rounds = load_task_counts().get(TASK_MODE, 0)
     log(f"[抓鬼] 任务次数上限: {max_rounds if max_rounds > 0 else '不限'}", "SYS")
     check_team = load_zhuagui_check_team()
@@ -1075,7 +1151,7 @@ def run_loop(win, cycle_interval=1.0):
                         if img0 is not None else None
                     at_spot = _near_claim_spot(pos0, CLAIM_NEAR_TOLERANCE) \
                         or (frame0 is not None
-                            and (pos0 is None or pos0[0].strip() == DIFU)
+                            and (pos0 is None or _in_claim_map(pos0))
                             and game_map.match_frame_np(
                                 frame0, LINGQU_ICON) is not None)
                     if not at_spot:
@@ -1136,6 +1212,7 @@ def run_loop(win, cycle_interval=1.0):
             team.record_leader_status(True)
             _team_checked = True
             _fight_via_kanda = False
+            _anlei.reset_anlei_state()  # 新任务/新一轮：暗雷状态从零开始
             wuyi_round = auto_wuyi and round_no % wuyi_interval == 0
             repair_round = auto_repair and repair.is_due(
                 win, TASK_MODE, repair_interval)
