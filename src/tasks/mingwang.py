@@ -658,7 +658,10 @@ CLAIM_TASKS = (
 # 把无选项剧情对话按文字行推进（复用 StoryDialogDismisser 的站定/绿字
 # 选项/文字行守卫）；带绿字选项的对话不自动选择，直接跳过本轮领取
 # （fail-fast，避免 120s 空等）。
-CLAIM_DIALOG_GATE_TIMEOUT = 8.0    # 残留对话框清理时限（秒，多页剧情含在内）
+CLAIM_DIALOG_GATE_TIMEOUT = 12.0   # 残留对话框清理时限（秒，多页剧情含在内；
+                                   # 2026-12-25 由 8s 放宽：长安位置条背景动画
+                                   # 误判寻路时 WalkGuard 核实需 3s+1.2s、
+                                   # 盲帧 2x 补识/多页推进也需要余量）
 CLAIM_DIALOG_GATE_POLL = 0.4       # 对话框复检轮询间隔（秒）
 
 
@@ -691,7 +694,8 @@ def _claim_dialog_gate(win, timeout=CLAIM_DIALOG_GATE_TIMEOUT):
         if green_option_row_present(img_np, region_items):
             return False, ("领取前存在带绿字选项的对话框（不自动选择），"
                            "跳过本轮领取")
-        if dismisser.try_dismiss(win, items, img_np, prefix="名望", img=img):
+        if dismisser.try_dismiss(win, items, img_np, prefix="名望", img=img,
+                                 dialog_known=True):
             clicks += 1
             continue
         time.sleep(CLAIM_DIALOG_GATE_POLL)

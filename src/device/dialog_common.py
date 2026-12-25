@@ -1364,9 +1364,12 @@ class StoryDialogDismisser:
        变化后点可能落空）。
        ⑧ 站定但框内无可确认文字行（OCR 盲帧）：不立刻点屏幕中间——
        先重截新帧复核（含框内 2x 放大补识）：读出绿字选项=选项对话框
-       不点屏，读出正文行按文字行推进；仍盲则等 STORY_BLIND_CENTER_DELAY
-       宽限，到期才回退点屏幕中间（2026-12-22 客栈灵兔封印选项对话框
-       被误点关闭教训）。中心点击兜底不启动快速翻页。
+       不点屏，读出正文行按文字行推进（**行走中也做放大补识**：2026-12-25
+       名望领取前残留对话框反复超时——背景动画误判寻路时旧顺序先走
+       walking 分支，放大补识永远进不去；放大读出的文字行点击行走中
+       同样安全）；仍盲则等 STORY_BLIND_CENTER_DELAY 宽限，到期才回退
+       点屏幕中间（2026-12-22 客栈灵兔封印选项对话框被误点关闭教训）。
+       中心点击兜底不启动快速翻页。
        刚点过任务追踪的 STORY_MOVE_TRACK_GRACE 秒内、背景动画误判
        「寻路中」等情况只影响无目标时的等待（有目标照常推进）；无目标
        时的站定判定由 WalkGuard 坐标复核兜底（2026-11-17 五庄观实机）。
@@ -1441,8 +1444,15 @@ class StoryDialogDismisser:
             return self._walk.walking_page(win, img)
         return self._walk.walking(win, img, quick_verify=quick_verify)
 
-    def try_dismiss(self, win, items, img_np, prefix="", img=None):
-        """满足全部守卫时点对话框文字行一次，返回是否已点击。"""
+    def try_dismiss(self, win, items, img_np, prefix="", img=None,
+                    dialog_known=False):
+        """满足全部守卫时点对话框文字行一次，返回是否已点击。
+
+        dialog_known=True：调用方已确认标准对话框模板在场（如名望领取前
+        门/任务自清理）——允许 region OCR 整区为空（连框外角色名都没读到）
+        时直接进入盲帧 2x 放大补识，并省去重复模板匹配；默认 False 保持
+        旧快速早退，避免 follow 无对话框轮询多付模板分。
+        """
         import numpy as np
         if self.allow_dismiss is not None and not self.allow_dismiss():
             self._reset_dialog()
@@ -1450,7 +1460,7 @@ class StoryDialogDismisser:
         dl, dt = task_tracker.DIALOG_REGION[0], task_tracker.DIALOG_REGION[1]
         region_items = [it for it in items
                         if it[2] >= 0.55 and it[1][0] >= dl and it[1][1] >= dt]
-        if not region_items:
+        if not region_items and not dialog_known:
             self._reset_dialog()
             return False
         # 已知对话文案只查对话框文字区（框内）：面板上方的 NPC 名字标签
@@ -1462,7 +1472,11 @@ class StoryDialogDismisser:
                for t in self.known_texts):
             self._reset_dialog()
             return False
-        if dialog_frame_score(img_np) < DIALOG_FRAME_THRESHOLD:
+        if img_np is None:
+            self._reset_dialog()
+            return False
+        if not dialog_known \
+                and dialog_frame_score(img_np) < DIALOG_FRAME_THRESHOLD:
             self._reset_dialog()
             return False
         if green_option_row_present(img_np, region_items) \
@@ -1494,22 +1508,19 @@ class StoryDialogDismisser:
                 < (STORY_FAST_INTERVAL if page_changed else 1.0):
             return False
         click_pt, click_txt = _dialog_text_click_target(region_items)
-        walking = self._walking(win, img)
-        if walking is True and click_pt is None:
-            # 行走中且无法确认正文位置：不点屏——穿透点击会取消自动
-            # 寻路（2026-11-11 教训）；站定后进入下方盲帧宽限流程
-            self._blind_since = None  # 站定后重新起算宽限
-            if now - self._move_log_at >= STORY_MOVE_LOG_INTERVAL:
-                self._move_log_at = now
-                log(f"[{prefix}] 人物寻路中且无对话框文字区可点，"
-                    f"暂不推进剧情对话", "INFO")
-            return False
         if click_pt is None:
-            # 站定盲帧（框内无可确认文字行）：不立刻点屏幕中间。先重截
-            # 新帧复核（含框内 2x 放大补识）：读出绿字选项=选项对话框，
-            # 交回选项链不点屏；读出正文行=剧情页，按文字行推进；仍盲
-            # 进宽限等待（转场/渲染过渡通常 1 拍内恢复），宽限到期才
-            # 回退旧行为点屏幕中间（2026-12-22 客栈灵兔封印教训）。
+            # 盲帧（框内无可确认文字行，含 OCR 只读到框外角色名/整区为空）：
+            # 先重截新帧复核 + 框内 2x 放大补识：读出绿字选项=选项对话框，
+            # 交回选项链不点屏；读出正文行=剧情页，按文字行推进；仍盲再
+            # 交给下方站定/宽限判定。
+            # 2026-12-25 名望领取前残留对话框反复超时教训：这一步不受
+            # walking 门控——位置条背景动画令像素差分恒判「移动」（实测
+            # 站定帧差 0.68~0.86 > 0.3），WalkGuard 坐标复核要 3s+1.2s，
+            # 而 _claim_dialog_gate 每轮新建 dismisser 只给 8s，旧顺序
+            # （walking 分支在前）让「呃……」这类区域 OCR 漏检、2x 补识
+            # 才读出的短句页永远进不到放大补识，每轮空转到超时。放大
+            # 识别出的文字行点击与正常 OCR 命中行一样由对话框消费，行走
+            # 中同样安全（2026-12-04 实机）；仅「点屏幕中间」兜底仍须站定。
             fresh = self._fresh_blind_check(win)
             if fresh is not None:
                 fitems, fimg_np = fresh
@@ -1520,13 +1531,25 @@ class StoryDialogDismisser:
                 fpt, ftxt = _dialog_text_click_target(fitems)
                 if fpt is not None:
                     click_pt, click_txt = fpt, ftxt
-            if click_pt is None:
-                if self._blind_since is None:
-                    self._blind_since = now
-                if now - self._blind_since < STORY_BLIND_CENTER_DELAY:
-                    return False
-            else:
-                self._blind_since = None
+                    region_items = fitems
+        walking = self._walking(win, img)
+        if walking is True and click_pt is None:
+            # 行走中且放大补识后仍无法确认正文位置：不点屏——中心点击
+            # 穿透会取消自动寻路（2026-11-11 教训）；站定后进入下方
+            # 盲帧宽限流程
+            self._blind_since = None  # 站定后重新起算宽限
+            if now - self._move_log_at >= STORY_MOVE_LOG_INTERVAL:
+                self._move_log_at = now
+                log(f"[{prefix}] 人物寻路中且无对话框文字区可点，"
+                    f"暂不推进剧情对话", "INFO")
+            return False
+        if click_pt is None:
+            # 站定仍盲：进宽限等待（转场/渲染过渡通常 1 拍内恢复），宽限
+            # 到期才回退点屏幕中间（2026-12-22 客栈灵兔封印教训）。
+            if self._blind_since is None:
+                self._blind_since = now
+            if now - self._blind_since < STORY_BLIND_CENTER_DELAY:
+                return False
         else:
             self._blind_since = None
         self.last_click_at = now
@@ -1536,7 +1559,7 @@ class StoryDialogDismisser:
             crop = _dialog_box_crop(img)
         self._click_crop = crop
         # 日志打实际点击行（框内最宽行）；居中兜底时打最上方对话行
-        txt = (click_txt or region_items[0][0])[:20]
+        txt = (click_txt or (region_items[0][0] if region_items else ""))[:20]
         if click_pt is not None:
             # 点对话框文字行：行走中也被对话框消费，不取消自动寻路
             # （2026-12-04 实机：剧情页点击后人物继续走）；目标限定在
@@ -1862,7 +1885,8 @@ def clean_task_leftovers(win, prefix="", extra_cleaners=()):
             else:
                 option_stuck = 0
                 if dismisser.try_dismiss(win, items, img_np,
-                                         prefix=prefix, img=img):
+                                         prefix=prefix, img=img,
+                                         dialog_known=True):
                     cleaned.append("对话框")
                     last_note = "对话框已推进"
                 else:

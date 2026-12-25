@@ -198,6 +198,30 @@ def test_story_dismiss_blind_frame_guard(monkeypatch):
     assert clicks3 == []
     assert seen["shape"] == ((b - t) * 2, (r - l) * 2, 3)
 
+    # ④ 行走中（像素差分误判/真寻路）盲帧：仍做新帧复核 + 框内 2x 放大
+    #    补识，读出正文行按文字行推进（对话框消费点击，不点屏幕中间）。
+    #    2026-12-25 名望领取前残留对话框教训：位置条背景动画让站定帧差
+    #    恒超阈值，旧顺序先走 walking 分支，放大补识进不去 → 反复 8s 超时。
+    gate4, clicks4, frame4 = _dismiss_env(monkeypatch)
+    gate4._walking = lambda *a, **k: True
+    line_rect = [l + 10, t + 45, l + 210, t + 65]
+    zoom_line = [("呃……",
+                  [(line_rect[0] - l) * 2, (line_rect[1] - t) * 2,
+                   (line_rect[2] - l) * 2, (line_rect[3] - t) * 2], 0.97)]
+    monkeypatch.setattr(dialog_common.game_map, "ocr_regions",
+                        lambda img, regions: ([], frame4))
+    monkeypatch.setattr(dialog_common.game_map, "ocr_zoom",
+                        lambda crop: (zoom_line, crop))
+    win4 = _Win(frame4)
+    # 区域 OCR 整区为空（连框外角色名都没读到）也能走放大补识
+    # （dialog_known=True：领取前门/自清理已确认模板在场）
+    assert gate4.try_dismiss(win4, [], frame4, img=frame4,
+                             dialog_known=True) is False  # streak=1
+    assert gate4.try_dismiss(win4, [], frame4, img=frame4,
+                             dialog_known=True) is True
+    assert clicks4 == [("text", ((line_rect[0] + line_rect[2]) // 2,
+                                 (line_rect[1] + line_rect[3]) // 2))]
+
 
 # ---- 连点推进的对话框在场复检（2026-11-11：对话提前结束后的多余
 #      点击会落到世界画面、取消自动寻路） ----
