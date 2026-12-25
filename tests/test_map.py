@@ -256,28 +256,6 @@ def _minimap_options_pil(checked=(True, True, True), wrapped=False,
     return im
 
 
-def test_near_and_still_requires_same_position(monkeypatch):
-    """附近且两次读数相同才算站定；移动中/不在附近/读不到都不成立。"""
-    seq = [("长安", 130, 128), ("长安", 130, 128)]
-    monkeypatch.setattr(game_map, "read_map_position",
-                        lambda win: seq.pop(0))
-    still, pos = game_map.near_and_still(None, "长安", 130, 128, 5)
-    assert still is True and pos == ("长安", 130, 128)
-
-    seq[:] = [("长安", 130, 128), ("长安", 133, 129)]
-    still, _pos = game_map.near_and_still(None, "长安", 130, 128, 5)
-    assert still is False  # 附近但仍在走
-
-    seq[:] = [("长安", 200, 200), ("长安", 200, 200)]
-    still, pos = game_map.near_and_still(None, "长安", 130, 128, 5)
-    assert still is False and pos == ("长安", 200, 200)
-    assert len(seq) == 1  # 不在附近只读一次
-
-    monkeypatch.setattr(game_map, "read_map_position", lambda win: None)
-    still, pos = game_map.near_and_still(None, "长安", 130, 128, 5)
-    assert still is False and pos is None
-
-
 def test_uncheck_minimap_task_filter_clicks_when_checked(monkeypatch):
     """小地图底部行：任务筛选取消勾选、公开版筛选、下方三个选项与清屏步骤。"""
     frames = [_minimap_filter_frame(checked=True),

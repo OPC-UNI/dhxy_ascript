@@ -604,6 +604,105 @@ class DiagnosticsMixin(ControlHost):
             except Exception:
                 pass
 
+    def verify_tianting_claim(self):
+        """诊断页-天庭降妖-验证领取任务按钮：走位到天宫领取点 (151,114)
+        → 点击领取任务模板打开对话框 → 绿色领取选项仅定位不点击（点击
+        即领取/触发队伍不足提示）→ 点击取消选项「妖怪厉害，你另请高明
+        （取消任务）」关闭对话框（该对话框点屏幕中间不推进）。不领取
+        任务、不检查队伍（单人可验证），与修罗/五倍/种族比武领取验证
+        同模式。
+        """
+        if _task_running_here(self._tm):
+            return {"status": "error", "msg": "本窗口任务运行中，请先停止本窗口任务再验证"}
+        if self._verifying:
+            return {"status": "error", "msg": "验证进行中，请稍候"}
+        win = game.find_main_window()
+        if win is None:
+            return {"status": "error", "msg": "未检测到游戏窗口（游戏未启动或已最小化）"}
+        if not _game_window_clickable(win):
+            return {"status": "error", "msg": "游戏窗口被其他窗口遮挡，请将游戏窗口置于前台后再验证"}
+        self._verifying = True
+        threading.Thread(target=self._run_tianting_claim_verify, args=(win,),
+                         daemon=True, name="tianting-claim-verify").start()
+        return {"status": "success",
+                "msg": "验证已开始：走位到天宫领取点 → 领取按钮 → "
+                       "选项仅定位不点击 → 关对话框（不领取）"}
+
+    def _run_tianting_claim_verify(self, win):
+        """天庭降妖领取验证线程体：选项悬停代替点击，结果回推页面与日志窗。"""
+        from ..tasks import tianting  # 延迟导入：避免启动期加载任务模块
+        try:
+            self.add_logs(["[验证] 开始验证天庭降妖领取"
+                           "（选项仅定位不点击，最后关闭对话框）..."])
+            ok, info = tianting.verify_claim_flow(win)
+        except Exception as e:
+            ok, info = False, f"验证异常: {e}"
+        try:
+            self.add_logs([f"[验证] 结果: {info}"])
+        except Exception:
+            pass
+        self._notify_tianting_claim_verify_result(ok, info)
+        self._verifying = False
+
+    def _notify_tianting_claim_verify_result(self, ok, info):
+        """天庭降妖领取验证结果回推页面（诊断页-天庭降妖链路结果文案）。"""
+        if self.webview_instance:
+            try:
+                ok_js = "true" if ok else "false"
+                self.webview_instance.evaluate_js(
+                    f"if(window.onTiantingClaimVerifyResult){{window.onTiantingClaimVerifyResult({ok_js}, {json.dumps(info)});}}")
+            except Exception:
+                pass
+
+    def verify_tianting_wuyi(self):
+        """诊断页-天庭降妖-验证巫医按钮：与自动巫医同一链路（天宫小地图
+        勾「普通」→ 2x OCR 点「超级巫医」→ 到达自动弹出巫医对话框），
+        对话框处理由验证流程自行点击医治选项（主进程没有战斗线程，与
+        任务进程中战斗线程点击等效），模态对话框抢先弹出时跳过小地图
+        点击并在对话框处理后清理「普通」/小地图。
+        """
+        if _task_running_here(self._tm):
+            return {"status": "error", "msg": "本窗口任务运行中，请先停止本窗口任务再验证"}
+        if self._verifying:
+            return {"status": "error", "msg": "验证进行中，请稍候"}
+        win = game.find_main_window()
+        if win is None:
+            return {"status": "error", "msg": "未检测到游戏窗口（游戏未启动或已最小化）"}
+        if not _game_window_clickable(win):
+            return {"status": "error", "msg": "游戏窗口被其他窗口遮挡，请将游戏窗口置于前台后再验证"}
+        self._verifying = True
+        threading.Thread(target=self._run_tianting_wuyi_verify, args=(win,),
+                         daemon=True, name="tianting-wuyi-verify").start()
+        return {"status": "success",
+                "msg": "验证已开始：天宫小地图勾「普通」→ 点「超级巫医」→ "
+                       "到达自动弹巫医对话框 → 点击「全部医治和修复」"}
+
+    def _run_tianting_wuyi_verify(self, win):
+        """天庭降妖巫医验证线程体：跑小地图巫医链路，结果回推页面与日志窗。"""
+        from ..tasks import tianting  # 延迟导入：避免启动期加载任务模块
+        try:
+            self.add_logs(["[验证] 开始验证天庭降妖巫医"
+                           "（小地图「普通」→「超级巫医」→ 对话框处理）..."])
+            ok, info = tianting.verify_wuyi_flow(win)
+        except Exception as e:
+            ok, info = False, f"验证异常: {e}"
+        try:
+            self.add_logs([f"[验证] 结果: {info}"])
+        except Exception:
+            pass
+        self._notify_tianting_wuyi_verify_result(ok, info)
+        self._verifying = False
+
+    def _notify_tianting_wuyi_verify_result(self, ok, info):
+        """天庭降妖巫医验证结果回推页面（诊断页-天庭降妖链路结果文案）。"""
+        if self.webview_instance:
+            try:
+                ok_js = "true" if ok else "false"
+                self.webview_instance.evaluate_js(
+                    f"if(window.onTiantingWuyiVerifyResult){{window.onTiantingWuyiVerifyResult({ok_js}, {json.dumps(info)});}}")
+            except Exception:
+                pass
+
     def verify_wubei_wuyi(self):
         """高级设置-五倍巫医验证按钮：与自动巫医同一链路（条件门槛跳过、
         血蓝状态仅报告），NPC 点击前先移动鼠标定位（无延时）；对话框处理

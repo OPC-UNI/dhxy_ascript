@@ -12,9 +12,11 @@
    1.2 不在洛阳客栈 → 三种进入方式（用户 2026-12-24，按命中顺序）：
        - 方式3 飞行旗：洛阳城小地图识别「客栈」飞行旗模板
          (kezhan_feixingqi.png)，命中则点图标飞进去（含快送/飞行旗
-         对话框选项）；没有飞行旗不盲点坐标
+         对话框选项；快捷传送次数不足时点「收起来」关闭对话框后
+         改走方式2）；没有飞行旗不盲点坐标
        - 方式2 任务筛选点掌柜（准确率最高）：小地图勾「任务」筛选 →
-         点黄色「掌柜」→ 自动进客栈并自动点开领取对话 → 点完取消「任务」
+         点黄色「掌柜」（避开同处的飞行旗）→ 自动进客栈并自动点开领取
+         对话 → 点完取消「任务」
        - 方式1 门口走位进店（同五环进布店）：走到洛阳城 (381,18) →
          降落 → 点屏幕 (750,410) 进入客栈
    1.3 寻路结束后回到 1.1 逻辑（最多 NAV_MAX_ATTEMPTS 轮，防止死循环）
@@ -143,7 +145,7 @@ ZHANGGUI_WALK_STABLE = 2             # 位置连续相同次数（站定判定�
 #   放在客栈处的「客栈」飞行旗模板；命中则点它飞进去，没有飞行旗不再
 #   盲点坐标（原实现先入为主假设一定有飞行旗）。
 # 方式2 任务筛选点掌柜（准确率最高）：小地图勾选底部「任务」筛选显示
-#   黄色任务 NPC「掌柜」（标定像素中心见 LUOYANG_SHOUXIANG_PIXEL），
+#   黄色任务 NPC「掌柜」（LUOYANG_SHOUXIANG_PIXEL 避开同处的飞行旗），
 #   点击即自动寻路进客栈并自动点开掌柜领取对话；点完立即取消「任务」
 #   勾选（勾选残留会吃其它点击，同 300环「普通」筛选规则）。
 # 方式1 走位进店（同五环进布店）：走到洛阳城 (381,18) → 降落 → 点屏幕
@@ -156,7 +158,15 @@ INN_FLAG_CLICK_OFFSET = (-3, 11)            # 模板中心 → 旗面中心：�
                                             # 才是飞行旗图标（点旗面飞进去，2026-12-24）
 LUOYANG_INN_DOOR_POS = (381, 18)            # 方式1：客栈门口坐标（洛阳城）
 INN_ENTER_CLICK_POS = (750, 410)            # 方式1：到门口后点击的入口平面点
-LUOYANG_SHOUXIANG_PIXEL = (883, 605)        # 方式2：洛阳小地图「掌柜」黄字中心
+# 方式2：洛阳小地图「掌柜」黄字点击点（2026-12-25 窗口探针修正）：旧值
+# (883,605) 是「掌柜」标注中心，正好压在「客栈」飞行旗旗杆 x=884（y582-608）
+# 上——有飞行旗时点它会命中飞行旗，重开已用尽的飞行旗对话框（2026-12-25
+# 13:19:17 日志）。实测 1378x831 窗口小地图默认位置：「掌柜」黄字 bbox
+# (871,599)-(894,610)（「掌」x871-881 / 「柜」x886-894），飞行旗（白字
+# 「客栈」x882-911 + 旗面 x885-902 + 旗杆 x884，模板中心 (894,581)）。
+# 点「掌」左侧笔画 (873,605) 避开飞行旗且命中掌柜（实机 2026-12-25：点击后
+# 地图搜索框显示「掌柜 382,21」，人物自动寻路进洛阳客栈并弹出掌柜领取对话）。
+LUOYANG_SHOUXIANG_PIXEL = (873, 605)
 INN_DOOR_WALK_TIMEOUT = 120                 # 方式1：走到客栈门口超时（秒）
 INN_ENTER_ARRIVE_TIMEOUT = 20               # 方式1：点入口后等待进客栈上限（秒）
 FLAG_ENTER_TIMEOUT = 15                     # 方式3：点飞行旗后等待传送上限（秒）
@@ -176,6 +186,15 @@ INN_SPOT = (24, 7)                   # 洛阳客栈内落点（用户 2026-11-21
 INN_SPOT_TOLERANCE = 5               # 客栈内落点判定容差
 FLAG_DIALOG_HINT = "洛阳客栈"         # 飞行旗对话框目的地文案（含客栈名才处理）
 FLAG_DIALOG_OPTION_NEEDLES = ("快送", "使用", "前往", "确定", "洛阳客栈")
+# 飞行旗/孔明灯快捷传送次数用尽（2026-12-25 用户实机）：对话框正文
+# 「孔明灯剩余次数不足，无法使用快捷飞行，请及时补充！」，选项仍是
+# 快送我去/重做路标/删除路标/收起来；点「快送我去」不传送且对话框不关，
+# 必须点「收起来」关闭对话框后改走方式2/1（探针实测：点收起来即关）。
+FLAG_EXHAUSTED_HINTS = ("剩余次数不足", "无法使用快捷飞行")
+FLAG_DIALOG_CLOSE_OPTION = "收起来"
+FAST_TRAVEL_CLICKED = "clicked"       # _try_fast_travel：已点前往选项，等传送
+FAST_TRAVEL_EXHAUSTED = "exhausted"   # _try_fast_travel：次数用尽，已点收起来
+FLAG_EXHAUSTED_INFO = "飞行旗剩余次数不足（已点「收起来」关闭对话框）"
 FAST_DIALOG_TEXT = "你要到洛阳客栈"    # 点击后可能出现的快送对话框文案
 FAST_DIALOG_OPTION = "快送我去"       # 快送对话框绿色选项
 ARRIVE_TIMEOUT = 120                  # 等待寻路完成的超时（秒）
@@ -1100,8 +1119,31 @@ def _click_fast_travel_option(win, items, img_np):
     return _click_green_option_once(win, items, img_np, FAST_DIALOG_OPTION, prefix="客栈")
 
 
+def _flag_exhausted_dialog(items):
+    """飞行旗对话框是否提示快捷传送次数不足（孔明灯/飞行旗用尽）。"""
+    return any(_norm_dialog_present(items, hint)
+               for hint in FLAG_EXHAUSTED_HINTS)
+
+
+def _wait_dialog_closed(win, timeout=1.2):
+    """点「收起来」后轮询等待对话框模板消失（直接信号；超时 False）。
+
+    实测（2026-12-25 窗口探针帧）：飞行旗对话框在场 0.937、点收起来后
+    0.612，阈值 0.79 两侧余量充足。关闭失败绝不当已关闭返回（否则方式2
+    在残留对话框上点掌柜会失效）。
+    """
+    deadline = time.time() + timeout
+    while True:
+        img = win.capture(force_activate=False)
+        if img is not None and dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.2)
+
+
 def _try_fast_travel(win, img):
-    """检测快送/飞行旗对话框并点击前往选项；点击成功返回 True。
+    """检测快送/飞行旗对话框并处理；返回 FAST_TRAVEL_CLICKED / FAST_TRAVEL_EXHAUSTED / None。
 
     快送对话框为居中对话框，区域 OCR（全帧 930ms → 区域 ~100ms）；
     帧由调用方提供（清理前预查与等待循环两处共用）。
@@ -1109,11 +1151,24 @@ def _try_fast_travel(win, img):
     旗图标重叠），弹出「使用飞行旗前往…」类对话框——文案含「洛阳
     客栈」时按「快送/使用/前往/确定/洛阳客栈」顺序点绿色选项，传送
     到达由调用方按客栈地名（含客栈内 24,7 附近）确认。
+    2026-12-25 用户实机：快捷传送次数用尽时对话框正文多一行「孔明灯
+    剩余次数不足，无法使用快捷飞行，请及时补充！」，点「快送我去」不
+    传送且对话框不关→先点「收起来」关闭对话框，返回 FAST_TRAVEL_EXHAUSTED
+    交调用方改走方式2/1（不再空等传送）。
     """
     items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
+    if _flag_exhausted_dialog(items):
+        if _click_green_option_fuzzy(win, items, img_np,
+                                     FLAG_DIALOG_CLOSE_OPTION) \
+                and _wait_dialog_closed(win):
+            log(f"[客栈] {FLAG_EXHAUSTED_INFO}，改走其他方式", "WARN")
+            return FAST_TRAVEL_EXHAUSTED
+        return None
     if _click_fast_travel_option(win, items, img_np):
-        return True
-    return _try_flag_dialog(win, items, img_np)
+        return FAST_TRAVEL_CLICKED
+    if _try_flag_dialog(win, items, img_np):
+        return FAST_TRAVEL_CLICKED
+    return None
 
 
 def _try_flag_dialog(win, items, img_np):
@@ -1234,12 +1289,15 @@ def _wait_inn_after_entry(win, timeout, handle_fast_travel=False):
         if img is not None and is_in_battle_frame(img):
             time.sleep(2.0)
             continue
-        if handle_fast_travel and not clicked and img is not None \
-                and _try_fast_travel(win, img):
-            clicked = True
-            log("[客栈] 已点击快送/飞行旗选项，等待传送", "SYS")
-            time.sleep(2.0)  # 等待传送完成
-            continue
+        if handle_fast_travel and not clicked and img is not None:
+            travel = _try_fast_travel(win, img)
+            if travel == FAST_TRAVEL_EXHAUSTED:
+                return False, FLAG_EXHAUSTED_INFO
+            if travel == FAST_TRAVEL_CLICKED:
+                clicked = True
+                log("[客栈] 已点击快送/飞行旗选项，等待传送", "SYS")
+                time.sleep(2.0)  # 等待传送完成
+                continue
         # 位置识别（寻路等待期间不做 Alt+C 恢复：Alt+C 会打断自动寻路，
         # 失败跳过本轮即可），同时判定是否已到客栈；复用本轮已截帧
         # （截帧与使用之间无点击，帧未过期）
@@ -1268,16 +1326,24 @@ def _enter_inn_by_flag(win, pt):
 
     飞行旗点击可能直接传送（地图自动关闭），也可能弹出「快送/飞行旗」
     对话框需点绿色选项（_try_fast_travel 处理）；两种都按「洛阳客栈」
-    地名（繁简兼容）确认到达。返回 (是否成功, 描述)。
+    地名（繁简兼容）确认到达。快捷传送次数不足时点「收起来」关对话框
+    并返回 (False, FLAG_EXHAUSTED_INFO)——小地图仍在场，调用方可复用
+    走方式2。返回 (是否成功, 描述)。
     """
     human_click(win, pt[0], pt[1])
     log(f"[客栈] 方式3：已点击小地图「客栈」飞行旗 @({pt[0]},{pt[1]})", "SYS")
     time.sleep(1.0)  # 等待传送/对话框响应
     # 先查快送/飞行旗对话框再清理地图：清理的右键回退点可能落在对话框上
-    clicked = False
+    travel = None
     img = win.capture(force_activate=False)
-    if img is not None and _try_fast_travel(win, img):
-        clicked = True
+    if img is not None:
+        travel = _try_fast_travel(win, img)
+    if travel == FAST_TRAVEL_EXHAUSTED:
+        # 已点「收起来」关闭次数不足对话框；点旗只弹对话框不关地图——直接
+        # 返回交 _go_to_inn 复用仍在场的小地图走方式2，不空等传送超时
+        return False, FLAG_EXHAUSTED_INFO
+    clicked = travel == FAST_TRAVEL_CLICKED
+    if clicked:
         log("[客栈] 已点击快送/飞行旗选项，等待传送", "SYS")
         time.sleep(2.0)
     if not clicked:
@@ -1389,8 +1455,13 @@ def _go_to_inn(win):
             if ok:
                 return True, info
             errors.append(f"方式3飞行旗: {info}")
-            close_scene_panels(win, "客栈")
-            ok_map, minfo = game_map.open_mini_map_by_name(win, LUOYANG_CITY)
+            # 飞行旗次数用尽：已点「收起来」关闭对话框，小地图仍在场（点旗
+            # 只弹对话框不关图）→ 直接复用开着的图走方式2，不关图重开
+            if not (info == FLAG_EXHAUSTED_INFO
+                    and game_map.is_mini_map_open(win)):
+                close_scene_panels(win, "客栈")
+                ok_map, minfo = game_map.open_mini_map_by_name(
+                    win, LUOYANG_CITY)
         if ok_map:
             ok, info = _enter_inn_by_zhanggui_label(win)
             if ok:

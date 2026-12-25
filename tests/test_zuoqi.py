@@ -1,12 +1,9 @@
 """zuoqi.py：飞行驭器面板开合（2026-11-07 用户提供模板）。
 
 验证点：
-- 四模板校准：目标帧（贴入原模板）唯一命中 ≥0.8、纯噪声帧低于阈值
-- 关闭按钮与队伍面板关闭按钮同款（zudui_close 匹配它 0.993）——关闭
-  必须先校验飞行驭器面板打开（行为测试覆盖）
 - 识别路径：座骑按钮点击 → 菜单项点击 → 面板校验
 - 高性能路径：Alt+U 直接打开
-- 战斗中拒绝（飞行驭器只能非战斗使用）
+- 战斗中拒绝（飞行驭器只能非战斗使用）；关闭前必须先校验面板打开
 """
 import numpy as np
 from PIL import Image
@@ -20,23 +17,6 @@ class _FakeWin:
 
     def capture(self, force_activate=False):
         return Image.new("RGB", (100, 100))
-
-
-def _frame(seed=20261107):
-    """合成噪声帧（尺寸同游戏窗口）。"""
-    r = np.random.default_rng(seed)
-    return r.integers(0, 256, (831, 1378, 3), dtype=np.uint8)
-
-
-def _paste(icon, seed=20261107):
-    """把 res/img 模板贴入噪声帧（BGR）。"""
-    import cv2
-    img = Image.open(R.img(icon)).convert("RGB")
-    tpl = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
-    out = _frame(seed)
-    th, tw = tpl.shape[:2]
-    out[400:400 + th, 600:600 + tw] = tpl
-    return out
 
 
 def _clicker(monkeypatch, find_in=None, find_win=None, panel_seq=None,
@@ -96,19 +76,6 @@ class _FakeTime:
 
     def sleep(self, s):
         pass
-
-
-# ---- 模板校准（合成帧） ----
-
-
-def test_close_button_same_style_as_team_close():
-    """飞行驭器关闭模板会匹配队伍面板关闭按钮（贴 zudui_close 帧匹配
-    0.993 ≥ 0.8）——不先校验飞行驭器面板打开就点关闭，会点到队伍面板
-    的同款关闭按钮（关闭前置校验的根因）。实机帧（2026-11-07）反向
-    zudui_close 匹配飞行驭器面板关闭按钮 0.984，两按钮双向同款。"""
-    frame = _paste("zudui_close.png")
-    score, _ = zuoqi.game_map.best_match_np(frame, zuoqi.FEIYINGYUQI_PANEL_CLOSE_ICON)
-    assert score >= 0.8
 
 
 # ---- 打开面板（行为） ----

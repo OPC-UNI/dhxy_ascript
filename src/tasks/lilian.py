@@ -56,6 +56,7 @@ from ..core.settings import (load_task_counts, load_lilian_settings,
                              load_lilian_repair_interval,
                              load_lilian_tab_group)
 from ..workflows.team_flow import TeamFlow
+from ..workflows import team_flow
 from ..workflows import return_flow
 from ..workflows import claim_flow
 from ..workflows import wuyi_flow  # 巫医自动医治（地图/坐标参数化）
@@ -368,50 +369,18 @@ def _open_claim_map(win, pos=None):
         map_coord=CLAIM_COORD)
 
 
-def _close_claim_map_before_arrival(win):
-    """点完小地图目标点后关地图（高性能 Alt+1；关不掉回退标准关图）。"""
+def _mark_claim_map_kept_open():
     global _claim_map_kept_open
-    img = win.capture(force_activate=False)
-    if img is None:
-        return False
-    from_map = claim_flow.claim_open_from_map()
-    hp = app_utils.high_perf_on()
-    cross = bool(from_map and from_map != MAP_NAME)
-    if not hp and cross:
-        pos = game_map.read_map_position(win, img=img)
-        if pos is None or pos[0].strip() != from_map:
-            log("[阿三历练] 关图前位置已变/读取失败（传送开始？），"
-                "不点击等地图自关", "INFO")
-            return False
-    bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
-    pt = game_map.match_frame_np(
-        bgr, game_map.MINI_MAP_OPEN_ICON,
-        region=game_map.MINI_MAP_REGION, fallback=False)
-    if pt is not None:
-        if hp:
-            sent, _ = app_utils.press_alt_hotkey(
-                win, "1", "关闭小地图", prefix="[地图] ")
-            if not sent:
-                human_click(win, pt[0], pt[1])
-        else:
-            human_click(win, pt[0], pt[1])
-        time.sleep(0.5)
-        if game_map.is_mini_map_open(win):
-            if _claim_task_filter_on is not False:
-                auto = claim_flow.wait_auto_claim_dialog(
-                    win, CLAIM_OPTION_NEEDLES, timeout=0.0)
-                if auto is not None:
-                    _claim_map_kept_open = True
-                    log("[阿三历练] 任务对话框已自动弹出（模态），保留地图",
-                        "SYS")
-                    return True
-            game_map.close_maps(win)
-            return False
-    world_kwargs = {"quiet": True}
-    if not hp and cross:
-        world_kwargs["guard_map"] = from_map
-    game_map.close_world_map(win, **world_kwargs)
-    return False
+    _claim_map_kept_open = True
+
+
+def _close_claim_map_before_arrival(win):
+    """点完小地图目标点后关地图（共享实现在 workflows/claim_flow.py）。"""
+    return claim_flow.close_claim_map_before_arrival(
+        win, map_name=MAP_NAME, prefix="[阿三历练]",
+        option_needles=CLAIM_OPTION_NEEDLES,
+        filter_state_fn=lambda: _claim_task_filter_on,
+        on_map_kept_open=_mark_claim_map_kept_open)
 
 
 def _walk_to_claim_spot(win, just_returned=False):
@@ -863,34 +832,19 @@ def _handle_fight_dialog(win, items, img_np):
     return True
 
 
-# ---- 条状区暂离检测与组号归队（2026-12-22 用户规则） ----
-# 阿三历练新手任务：战斗结束后死亡队员不一定回轮回司而是留在原地，
-# 队长视角条状区（580,57 - 938,134）出现「暂离」标记（多人暂离=多个）；
-# 发现后检查队伍信息，组号模式切到队员 Tab，同条状区「归队」按钮点击
-# 即归队（可能走过去，有耗时）。战斗结束后 + 领取任务前各查一次。
-STRIP_AWAY_CLEAR_TIMEOUT = 60.0    # 点归队后等队长视角暂离标记减少上限（秒）
-STRIP_AWAY_POLL_INTERVAL = 1.0     # 等待轮询间隔（秒）
-_strip_away_non_group_noted = False  # 非组号提示去重（无暂离标记后复位）
+# ---- 条状区暂离检测与组号归队（2026-12-22 用户规则；共享实现在
+#      workflows/team_flow.py，与天庭降妖共用） ----
+STRIP_AWAY_CLEAR_TIMEOUT = team_flow.STRIP_AWAY_CLEAR_TIMEOUT
+STRIP_AWAY_POLL_INTERVAL = team_flow.STRIP_AWAY_POLL_INTERVAL
 
 
 def _wait_strip_away_cleared(win, expect_max,
                              timeout=STRIP_AWAY_CLEAR_TIMEOUT):
     """等队长视角条状区暂离标记数降到 expect_max 及以下（归队走回耗时）。"""
-    deadline = time.time() + timeout
-    last = None
-    while time.time() < deadline:
-        img = win.capture(force_activate=False)
-        if img is None:
-            time.sleep(STRIP_AWAY_POLL_INTERVAL)
-            continue
-        if is_in_battle_frame(img):
-            return False, "等待归队期间进入战斗，中止等待"
-        last = len(team.scan_strip_zanli(img))
-        if last <= expect_max:
-            return True, f"条状区暂离标记已清除（剩余 {last} 处）"
-        time.sleep(STRIP_AWAY_POLL_INTERVAL)
-    return False, (f"等待 {int(timeout)}s 后条状区仍有 {last} 处暂离标记"
-                   f"（可能仍在走回归队，稍后复查）")
+    return team_flow.wait_strip_away_cleared(
+        win, expect_max, timeout=timeout,
+        interval=STRIP_AWAY_POLL_INTERVAL,
+        is_battle_fn=is_in_battle_frame)
 
 
 def _handle_strip_away(win, img=None, stage=""):
@@ -899,58 +853,10 @@ def _handle_strip_away(win, img=None, stage=""):
     触发点：战斗结束胜利路径（_on_battle_end）与领取任务前（run_loop）。
     返回 (是否检测到暂离, 描述)；异常吞掉只告警，不阻断主流程。
     """
-    global _strip_away_non_group_noted
-    tag = f"[阿三历练][{stage}]" if stage else "[阿三历练]"
-    try:
-        if not team.STRIP_REJOIN_ENABLED:
-            return False, "条状区归队开关关闭"
-        if tab_group.pass_active:
-            return False, "组号 pass 进行中，跳过暂离检查"
-        if img is None:
-            img = win.capture(force_activate=False)
-        if img is None:
-            return False, "截图失败"
-        if is_in_battle_frame(img):
-            return False, "战斗中，跳过暂离检查"
-        hits = team.scan_strip_zanli(img)
-        if not hits:
-            _strip_away_non_group_noted = False
-            return False, "条状区无暂离标记"
-        log(f"{tag} 条状区检测到 {len(hits)} 处队员暂离标记", "WARN")
-        # 检查队伍信息（确认暂离成员；面板读不到时按条状区标记继续）
-        ok, _away, info = team.scan_away_members(win)
-        if ok:
-            log(f"{tag} 队伍信息检查: {info}", "SYS")
-        else:
-            log(f"{tag} 队伍信息检查失败: {info}（按条状区标记继续）", "WARN")
-        if not tab_group.active():
-            if not _strip_away_non_group_noted:
-                _strip_away_non_group_noted = True
-                log(f"{tag} 非组号模式，无法切换队员 Tab 点击归队（请人工处理）",
-                    "WARN")
-            return True, "非组号模式跳过归队"
-        img2 = win.capture(force_activate=False)
-        if img2 is None:
-            log(f"{tag} 队伍信息检查后截图失败，跳过归队", "WARN")
-            return True, "截图失败"
-        if is_in_battle_frame(img2):
-            log(f"{tag} 队伍信息检查期间进入战斗，推迟归队", "WARN")
-            return True, "进入战斗，推迟归队"
-        clicked, pass_info = tab_group.member_strip_rejoin_pass(win)
-        log(f"{tag} 组号条状区归队: {pass_info}",
-            "SYS" if clicked else "WARN")
-        if not clicked:
-            return True, pass_info
-        if not tab_group.ensure_leader_tab(win):
-            log(f"{tag} 切回队长 Tab 失败，跳过归队等待", "WARN")
-            return True, pass_info
-        expect_max = max(0, len(hits) - clicked)
-        cleared, wait_info = _wait_strip_away_cleared(win, expect_max)
-        log(f"{tag} 归队等待: {wait_info}", "SYS" if cleared else "WARN")
-        return True, f"{pass_info}；{wait_info}"
-    except Exception as e:
-        log(f"{tag} 暂离检查异常: {e}", "WARN")
-        return False, f"暂离检查异常: {e}"
+    return team_flow.handle_strip_away(
+        win, prefix="阿三历练", stage=stage, img=img,
+        is_battle_fn=is_in_battle_frame,
+        wait_cleared_fn=_wait_strip_away_cleared)
 
 
 def _on_battle_end(win, img=None):

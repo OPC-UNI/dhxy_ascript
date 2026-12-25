@@ -263,6 +263,62 @@ def in_claim_map(pos, map_name):
     return pos is not None and pos[0].strip() == map_name
 
 
+def close_claim_map_before_arrival(win, *, map_name, prefix, option_needles,
+                                   filter_state_fn=None,
+                                   on_map_kept_open=None):
+    """点完小地图目标点后关地图（高性能 Alt+1；关不掉回退标准关图）。
+
+    返回 True 表示任务对话框已自动弹出（模态）而保留地图——调用方按
+    到达处理，选项点掉后需补关地图；False 表示地图已关闭/未点击（等
+    传送自关）。filter_state_fn() 返回小地图「任务」筛选状态
+    （True/False/None），仅非 False 时才检查自动弹出的领取对话框
+    （未勾选任务筛选不会自动弹框）；on_map_kept_open() 在保留地图时回调。
+    """
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False
+    from_map = claim_open_from_map()
+    hp = app_utils.high_perf_on()
+    cross = bool(from_map and from_map != map_name)
+    if not hp and cross:
+        pos = game_map.read_map_position(win, img=img)
+        if pos is None or pos[0].strip() != from_map:
+            log(f"{prefix} 关图前位置已变/读取失败（传送开始？），"
+                "不点击等地图自关", "INFO")
+            return False
+    bgr = cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+    pt = game_map.match_frame_np(
+        bgr, game_map.MINI_MAP_OPEN_ICON,
+        region=game_map.MINI_MAP_REGION, fallback=False)
+    if pt is not None:
+        if hp:
+            sent, _ = app_utils.press_alt_hotkey(
+                win, "1", "关闭小地图", prefix="[地图] ")
+            if not sent:
+                human_click(win, pt[0], pt[1])
+        else:
+            human_click(win, pt[0], pt[1])
+        time.sleep(0.5)
+        if game_map.is_mini_map_open(win):
+            filter_on = filter_state_fn() if filter_state_fn else None
+            if filter_on is not False:
+                auto = wait_auto_claim_dialog(
+                    win, option_needles, timeout=0.0)
+                if auto is not None:
+                    if on_map_kept_open is not None:
+                        on_map_kept_open()
+                    log(f"{prefix} 任务对话框已自动弹出（模态），保留地图",
+                        "SYS")
+                    return True
+            game_map.close_maps(win)
+            return False
+    world_kwargs = {"quiet": True}
+    if not hp and cross:
+        world_kwargs["guard_map"] = from_map
+    game_map.close_world_map(win, **world_kwargs)
+    return False
+
+
 def near_claim_spot(pos, map_name, spot, tolerance):
     """位置是否在领取点附近；spot 未标定时一律 False。"""
     if spot is None:

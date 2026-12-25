@@ -235,28 +235,6 @@ class _AwangVerifyWin:
         return self._frames.pop(0) if self._frames else None
 
 
-def test_awang_click_result_and_self_click_point(monkeypatch):
-    """位置变化=人物起步（moved）——只是走过去，不算点到（2026-11-30
-    比武场实测：走到位不自动弹对话，须重新定位重点）；走近后遮挡兜底点
-    优先按角色名标签动态锚点换算（2026-12-21 比武场：锚点 (689,649) →
-    (779,595) 落在阿旺立绘内；旧固定锚点 y=380 的 (779,340) 落在屋顶），
-    锚点读不到才退回固定锚点。"""
-    monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
-    monkeypatch.setattr(kezhan, "dialog_frame_score", lambda img: 0.1)
-    reads = iter([("洛阳城", 1, 1), ("洛阳城", 1, 9)])
-    monkeypatch.setattr(kezhan.game_map, "read_map_position",
-                        lambda w, img=None: next(reads))
-    assert kezhan._awang_click_result(
-        _AwangVerifyWin([object(), object()])) == "moved"
-    win = _AwangFrameWin()
-    # 走近阿旺左侧（人物锚点右侧 90px 是阿旺）/ 右侧
-    assert kezhan._awang_self_click_point(
-        win, False, anchor=(689, 649)) == (779, 595)
-    assert kezhan._awang_self_click_point(
-        win, True, anchor=(689, 649)) == (599, 595)
-    assert kezhan._awang_self_click_point(win, False) == (779, 340)
-
-
 # ---- 阿旺名字世界区 OCR（2026-11-19 参考星魂归位场景标签条带扫法） ----
 class _AwangFrameWin:
     class rect:
@@ -282,7 +260,12 @@ def test_check_awang_relocates_then_uses_player_anchor_fallback(monkeypatch):
     """走近后阿旺名字瞬时遮挡的恢复链（2026-12-21 比武场实测）：先重定位
     重试（重试命中即点交互点 (778,586)）；重试仍失败才按角色名标签锚点
     兜底 (779,595)，不再用固定锚点 (779,340)。阿旺名字 OCR 前仍先按
-    Alt+4 隐藏玩家昵称（用户 2026-12-20）。"""
+    Alt+4 隐藏玩家昵称（用户 2026-12-20）。
+    位置变化=人物起步（moved）不算点到（2026-11-30 比武场实测：走到位
+    不自动弹对话，须重新定位重点）；走近后遮挡兜底点优先按角色名标签
+    动态锚点换算（2026-12-21 比武场：锚点 (689,649) → (779,595) 落在
+    阿旺立绘内；旧固定锚点 y=380 的 (779,340) 落在屋顶），读不到才退回
+    固定锚点。"""
     monkeypatch.setattr(kezhan.time, "sleep", lambda s: None)
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
     monkeypatch.setattr(kezhan, "dialog_frame_score", lambda img: 0.1)
@@ -339,6 +322,20 @@ def test_check_awang_relocates_then_uses_player_anchor_fallback(monkeypatch):
     assert ok
     assert clicks == [("secondary", 873, 626), ("primary", 778, 586)]
     assert anchor_calls == [1]  # 未再调用兜底锚点
+
+    # ---- 位置变化=人物起步（moved）与走近遮挡自点锚点（2026-12-21） ----
+    reads = iter([("洛阳城", 1, 1), ("洛阳城", 1, 9)])
+    monkeypatch.setattr(kezhan.game_map, "read_map_position",
+                        lambda w, img=None: next(reads))
+    assert kezhan._awang_click_result(
+        _AwangVerifyWin([object(), object()])) == "moved"
+    awin = _AwangFrameWin()
+    # 走近阿旺左侧（人物锚点右侧 90px 是阿旺）/ 右侧
+    assert kezhan._awang_self_click_point(
+        awin, False, anchor=(689, 649)) == (779, 595)
+    assert kezhan._awang_self_click_point(
+        awin, True, anchor=(689, 649)) == (599, 595)
+    assert kezhan._awang_self_click_point(awin, False) == (779, 340)
 
 
 # ---- 音律小游戏：动态追亮点（2026-11-13 用户规则 + 实机验证） ----
@@ -566,6 +563,138 @@ def test_inn_entry_modes_order_and_priority(monkeypatch):
                         or (False, "失败"))
     ok, _info = kezhan._go_to_inn(object())
     assert ok and events3 == [("by_zhanggui",), ("by_door",)]
+
+
+# ---- 飞行旗次数用尽（2026-12-25 用户实机）----
+# 实测 OCR 行（1378x831，区域 400,270,980,600）；点击点探针标定见
+# kezhan.LUOYANG_SHOUXIANG_PIXEL 注释。
+_EXHAUSTED_FLAG_ITEMS = [
+    ("你要到洛阳客栈(24，9)去吗？", [436, 379, 635, 398], 0.963),
+    ("孔明灯剩余次数不足，无法使用快捷飞行，请及时补充！",
+     [436, 394, 809, 417], 0.999),
+    ("快送我去", [435, 417, 501, 436], 1.0),
+    ("重做路标", [435, 447, 505, 471], 0.999),
+    ("(将路标修改为当前站立的坐标)", [499, 452, 715, 469], 0.961),
+    ("删除路标", [437, 466, 502, 488], 0.999),
+    ("收起来", [435, 482, 486, 504], 0.999),
+]
+_NORMAL_FLAG_ITEMS = [it for it in _EXHAUSTED_FLAG_ITEMS
+                      if "剩余次数不足" not in it[0]]
+
+
+class _FlagFrameWin:
+    """capture 恒返回非空帧的窗口桩（快送/飞行旗判定用）。"""
+    class rect:
+        width = 1378
+        height = 831
+
+    def capture(self, force_activate=False):
+        return object()
+
+
+def test_flag_exhausted_dialog_close_and_zhanggui_click_avoids_flag(monkeypatch):
+    """飞行旗次数用尽与方式2点击点（2026-12-25 用户实机）：
+    - 次数不足对话框点「收起来」关闭，不点「快送我去」；方式3 立即失败
+      不空等传送超时；正常快送对话框仍点「快送我去」；
+    - 点旗只弹对话框不关图：次数不足后 _go_to_inn 复用开着的图走方式2；
+    - 方式2 点击点在「掌柜」黄字左半（x=873 < 旗杆 x=884），不再压中
+      飞行旗（旧值 (883,605) 正中旗杆会重开飞行旗对话框）。"""
+    monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(kezhan.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(kezhan.time, "sleep",
+                        lambda s: clock.__setitem__("t", clock["t"] + s))
+    real_by_zhanggui = kezhan._enter_inn_by_zhanggui_label
+    frame_score = {"v": 0.6}
+    monkeypatch.setattr(kezhan, "dialog_frame_score",
+                        lambda img: frame_score["v"])
+
+    # ---- _try_fast_travel：次数不足先点收起来；正常对话框照旧点快送 ----
+    calls = []
+    monkeypatch.setattr(
+        kezhan.game_map, "ocr_regions",
+        lambda img, regions: (list(_EXHAUSTED_FLAG_ITEMS), None))
+    monkeypatch.setattr(
+        kezhan, "_click_green_option_fuzzy",
+        lambda w, items, np, text: calls.append(("fuzzy", text)) or True)
+    monkeypatch.setattr(
+        kezhan, "_click_green_option_once",
+        lambda w, items, np, text, prefix="":
+        calls.append(("once", text)) or True)
+    assert kezhan._try_fast_travel(_FlagFrameWin(), object()) \
+        == kezhan.FAST_TRAVEL_EXHAUSTED
+    assert calls == [("fuzzy", kezhan.FLAG_DIALOG_CLOSE_OPTION)]
+
+    # 收起来后对话框仍在（关闭超时）→ 不判已关闭，交调用方重试
+    frame_score["v"] = 0.95
+    assert kezhan._try_fast_travel(_FlagFrameWin(), object()) is None
+    frame_score["v"] = 0.6
+
+    calls.clear()
+    monkeypatch.setattr(
+        kezhan.game_map, "ocr_regions",
+        lambda img, regions: (list(_NORMAL_FLAG_ITEMS), None))
+    monkeypatch.setattr(kezhan, "_click_fast_travel_option",
+                        lambda w, items, np: calls.append(("fast",)) or True)
+    monkeypatch.setattr(kezhan, "_try_flag_dialog",
+                        lambda w, items, np: False)
+    assert kezhan._try_fast_travel(_FlagFrameWin(), object()) \
+        == kezhan.FAST_TRAVEL_CLICKED
+    assert calls == [("fast",)]
+
+    # ---- 等待循环中才出现次数不足：同样立即返回 ----
+    monkeypatch.setattr(kezhan, "_try_fast_travel",
+                        lambda w, img: kezhan.FAST_TRAVEL_EXHAUSTED)
+    monkeypatch.setattr(kezhan, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(kezhan.map_nav, "cancel_requested", lambda: False)
+    ok, info = kezhan._wait_inn_after_entry(_FlagFrameWin(), 15,
+                                            handle_fast_travel=True)
+    assert not ok and info == kezhan.FLAG_EXHAUSTED_INFO
+
+    # ---- 方式3：次数不足立即失败（不调等待传送超时） ----
+    wait_called = []
+    monkeypatch.setattr(kezhan, "_wait_inn_after_entry",
+                        lambda *a, **k: wait_called.append(1) or (True, "到达"))
+    monkeypatch.setattr(kezhan, "human_click", lambda w, x, y: None)
+    ok, info = kezhan._enter_inn_by_flag(_FlagFrameWin(), (891, 592))
+    assert not ok and info == kezhan.FLAG_EXHAUSTED_INFO
+    assert wait_called == []
+
+    # ---- _go_to_inn：小地图仍在场 → 复用图直接走方式2，不关图重开 ----
+    events = []
+    monkeypatch.setattr(kezhan, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(kezhan, "_clear_qiyu_popup", lambda w: False)
+    monkeypatch.setattr(kezhan, "close_scene_panels",
+                        lambda *a, **k: events.append("close"))
+    monkeypatch.setattr(kezhan.game_map, "open_mini_map_by_name",
+                        lambda w, name: events.append("open") or (True, "开图"))
+    monkeypatch.setattr(kezhan.game_map, "is_mini_map_open", lambda w: True)
+    monkeypatch.setattr(kezhan, "_find_inn_flag", lambda w, img=None: (891, 592))
+    monkeypatch.setattr(
+        kezhan, "_enter_inn_by_flag",
+        lambda w, pt: events.append("flag")
+        or (False, kezhan.FLAG_EXHAUSTED_INFO))
+    monkeypatch.setattr(kezhan, "_enter_inn_by_zhanggui_label",
+                        lambda w: events.append("zhanggui") or (True, "进入"))
+    ok, _info = kezhan._go_to_inn(object())
+    assert ok and events == ["close", "open", "flag", "zhanggui"]
+
+    # ---- 方式2 点击点避开旗杆（x=884）、落在「掌柜」黄字内 ----
+    monkeypatch.setattr(kezhan, "_enter_inn_by_zhanggui_label",
+                        real_by_zhanggui)
+    monkeypatch.setattr(kezhan.map_nav, "set_minimap_task_filter",
+                        lambda w, checked, log_fn=None: (True, "ok"))
+    monkeypatch.setattr(kezhan, "_claim_dialog_present",
+                        lambda w, img=None: (True, [], None))
+    monkeypatch.setattr(kezhan, "_wait_inn_after_entry",
+                        lambda *a, **k: (True, "到达"))
+    clicks = []
+    monkeypatch.setattr(kezhan, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    ok, _info = kezhan._enter_inn_by_zhanggui_label(object())
+    assert ok and clicks == [(873, 605)]
+    assert 871 <= clicks[0][0] <= 881      # 「掌」黄字 x871-881
+    assert clicks[0][0] < 884               # 旗杆 x=884 左侧
 
 
 def test_claim_stand_walk_and_zhanggui_alt4_ocr(monkeypatch):

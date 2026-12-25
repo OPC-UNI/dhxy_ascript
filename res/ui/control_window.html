@@ -2782,6 +2782,103 @@
                     </label>
                 </div>
             </div>
+            <div class="task-card" data-mode="天庭降妖">
+                <div class="task-card-main">
+                    <span class="task-order"></span>
+                    <span class="task-name">天庭降妖</span>
+                        <button class="task-expand" data-mode="天庭降妖" title="天庭降妖专属设置">▾</button>
+                    <div class="task-count">
+                        <button class="th-btn" onclick="count('天庭降妖', -1)">−</button>
+                        <span class="th-val" id="cnt-天庭降妖">90</span>
+                        <button class="th-btn" onclick="count('天庭降妖', 1)">＋</button>
+                    </div>
+                </div>
+                <!-- 天庭降妖设置手风琴：按生效对象分组（队长 / 队员 / 队长执行 / 组号） -->
+                <div class="task-accordion">
+                    <div class="group-title">天庭降妖设置</div>
+                    <div class="set-sect"><span>队长</span><span class="sect-hint">检查队伍 / 补人喊话 / 请离 / 人数要求</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="tianting-check-team">
+                        <span class="switch-track"></span>
+                        <span>检查队伍</span>
+                    </label>
+                    <label class="switch-row">
+                        <input type="checkbox" id="tianting-auto-create-team">
+                        <span class="switch-track"></span>
+                        <span>自动创建队伍</span>
+                    </label>
+                    <div class="group-row">
+                        <span class="group-label">最少人数</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="tiantingMin(-1)">−</button>
+                            <span class="th-val" id="tianting-min">3</span>
+                            <button class="th-btn" onclick="tiantingMin(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="tianting-shout">
+                        <span class="switch-track"></span>
+                        <span>缺人自动喊话</span>
+                    </label>
+                    <div class="group-row shout-row">
+                        <span class="group-label">喊话内容</span>
+                        <input type="text" id="tianting-shout-text" class="shout-input"
+                               maxlength="60" placeholder="天庭任务来人，效率队">
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="tianting-auto-kick-away">
+                        <span class="switch-track"></span>
+                        <span>暂离超时自动请离</span>
+                    </label>
+                    <div class="group-row" id="tianting-kick-away-row">
+                        <span class="group-label">超时（分钟）</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="tiantingKickAwayMinutes(-1)">−</button>
+                            <span class="th-val" id="tianting-kick-away-minutes">5</span>
+                            <button class="th-btn" onclick="tiantingKickAwayMinutes(1)">＋</button>
+                        </div>
+                    </div>
+                    <div class="set-sect"><span>队员</span><span class="sect-hint">非队长生效</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="tianting-auto-rejoin">
+                        <span class="switch-track"></span>
+                        <span>自动归队</span>
+                    </label>
+                    <div class="set-sect"><span>队长执行</span><span class="sect-hint">仅队长走 NPC，组号队员自动跟随；非队长开关无效</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="tianting-auto-wuyi">
+                        <span class="switch-track"></span>
+                        <span>自动巫医（天宫小地图「超级巫医」）</span>
+                    </label>
+                    <div class="group-row">
+                        <span class="group-label">巫医间隔</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="tiantingWuyiInterval(-1)">−</button>
+                            <span class="th-val" id="tianting-wuyi-interval">1</span>
+                            <button class="th-btn" onclick="tiantingWuyiInterval(1)">＋</button>
+                        </div>
+                    </div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="tianting-auto-repair">
+                        <span class="switch-track"></span>
+                        <span>自动修理装备</span>
+                    </label>
+                    <div class="group-row" id="tianting-repair-interval-row">
+                        <span class="group-label">修理间隔（场）</span>
+                        <div class="group-ctrl">
+                            <button class="th-btn" onclick="tiantingRepairInterval(-1)">−</button>
+                            <span class="th-val" id="tianting-repair-interval">30</span>
+                            <button class="th-btn" onclick="tiantingRepairInterval(1)">＋</button>
+                        </div>
+                    </div>
+                    <div class="set-sect"><span>组号</span><span class="sect-hint">一窗口多账号</span></div>
+                    <label class="switch-row">
+                        <input type="checkbox" id="tianting-tab-group">
+                        <span class="switch-track"></span>
+                        <span>组号专用（一窗口多账号）</span>
+                    </label>
+                </div>
+            </div>
             <div class="task-card" data-mode="五倍">
                 <div class="task-card-main">
                     <span class="task-order"></span>
@@ -3084,14 +3181,14 @@
             <div class="banner warn" id="group-lock-banner" style="display:none">该窗口任务运行中：组号设置只读，停止该窗口任务后可修改</div>
             <div class="group-box">
                 <div class="group-title">组号设置</div>
-                <div class="group-hint">组号模式（修罗/抓鬼/鬼王/阿三历练/五倍/种族比武任务设置里的「组号专用」开关）要求已开启「检查队伍」。本页枚举当前窗口已登录 Tab 中在队伍内的队员，为每个队员单独设置战斗动作；队长使用通用战斗设置或其账号的组号设置。启动任务时未设置的队员会停止任务并提示先设置。</div>
+                <div class="group-hint">组号模式（修罗/抓鬼/鬼王/阿三历练/天庭降妖/五倍/种族比武任务设置里的「组号专用」开关）要求已开启「检查队伍」。本页枚举当前窗口已登录 Tab 中在队伍内的队员，为每个队员单独设置战斗动作；队长使用通用战斗设置或其账号的组号设置。启动任务时未设置的队员会停止任务并提示先设置。</div>
                 <div class="group-row">
                     <span class="group-label">队伍检查</span>
                     <button class="btn" id="btn-group-check" onclick="groupCheckTeam()">检查当前队伍</button>
                     <span class="group-sub" id="group-check-msg"></span>
                 </div>
                 <div class="group-row" id="group-switch-warn" style="display:none">
-                    <span class="group-sub" style="color:var(--danger-text)">注意：修罗/抓鬼/鬼王/阿三历练/五倍/种族比武「检查队伍」开关未开启，组号模式启动会停止任务。</span>
+                    <span class="group-sub" style="color:var(--danger-text)">注意：修罗/抓鬼/鬼王/阿三历练/天庭降妖/五倍/种族比武「检查队伍」开关未开启，组号模式启动会停止任务。</span>
                 </div>
                 <div class="group-row" id="group-leader-row" style="display:none">
                     <span class="group-label" id="group-leader-name">-</span>
@@ -3635,6 +3732,35 @@
                                 </summary>
                                 <div class="diag-help-body">
                                     <p class="group-hint">与实际流程一致、时序无额外延时，且不改变任务状态：领取=走位到宝象国领取点 → 点击领取入口（领取任务按钮/降魔侍卫）打开对话框 → 选项「除魔卫国，义不容辞」仅定位不点击 → 点拒绝选项「事态严重，我等退散」关闭对话框；回程=定位回城符不点击（回城符模板待提供，缺失时报模板未提供）；巫医=走位到巫医 NPC、定位后点击打开对话框（医治选项由验证流程自行点击，与任务进程中战斗线程点击行为等效）；修理=走位到洛阳城修理 NPC、点击打开对话框（两套弹窗按文案→选项映射，选项由验证流程自行点击）；组号修理=修理完整链路后逐个切换队员 Tab 点击其修理对话框并切回队长（需 ≥2 个已登录 Tab）；白龙马模板=按任务流程实际点击候选（找全部候选→逐一真实点击→误点对话框自动关闭→开打对话出现即停止并停留，请手动关闭对话框）。**五倍识别·…**四行=五倍任务（降魔任务，同一玩法不同叫法）识别与寻路模拟：打开任务栏→识别当前五倍任务→关闭→按识别出的地图/坐标手动寻路（到达即算完成；显形镜依次 A、B；暗雷只提示需重领；任务类型与按钮不符时只提示、不移动人物），寻路共用「中断寻路」。本窗口任务运行中不可验证；多开时其他窗口运行不影响本窗口诊断。</p>
+                                </div>
+                            </details>
+                        </div>
+                        <div class="group-box diag-card" data-cat="task" data-risk="click" data-run="busy">
+                            <div class="diag-card-head">
+                                <div class="diag-card-title-row">
+                                    <span class="diag-card-title">天庭降妖链路</span>
+                                    <span class="diag-card-count"></span>
+                                </div>
+                                <div class="diag-card-badges">
+                                    <span class="diag-badge risk-click">会操作游戏</span>
+                                    <span class="diag-badge run-busy">需停止任务</span>
+                                </div>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-tianting-claim" class="btn" onclick="verifyTiantingClaim()">验证领取任务</button>
+                            <span class="verify-result" id="tianting-claim-verify-result"></span>
+                            </div>
+                            <div class="verify-row">
+                            <button id="btn-verify-tianting-wuyi" class="btn" onclick="verifyTiantingWuyi()">验证巫医</button>
+                            <span class="verify-result" id="tianting-wuyi-verify-result"></span>
+                            </div>
+                            <details class="diag-help">
+                                <summary>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                                    <span>说明</span>
+                                </summary>
+                                <div class="diag-help-body">
+                                    <p class="group-hint">与实际流程一致、时序无额外延时，且都不改变任务状态：领取任务=走位到天宫领取点 (151,114) → 点击「任务」卷轴模板打开领取对话框 → 绿色选项「为民除害，义不容辞」仅定位不点击（点击即领取/触发队伍不足提示）→ 点击取消选项「妖怪厉害，你另请高明（取消任务）」关闭对话框，不领取任务、不检查队伍（单人也可验证）；巫医=天宫打开小地图勾选「普通」→ 2x OCR 画布找「超级巫医」并点击 → 自动寻路到达后自动弹出巫医对话框 → 验证流程自行点击「全部医治和修复」并清理「普通」/小地图（模态对话框抢先弹出时跳过小地图鼠标点击，待对话框处理后再清理）。本窗口任务运行中不可验证（多开时其他窗口运行不影响）。</p>
                                 </div>
                             </details>
                         </div>
@@ -4366,7 +4492,7 @@
     let winRosterExtras = 0;       // 不在名录里的窗口数（未加入多开 / 未登录）
     let rosterOpen = false;        // 窗口名录展开态
     let rosterCursorKey = '';      // 名录键盘/悬停光标行（role:hwnd）
-    const TASK_MODES = ['五环', '客栈', '修罗', '抓鬼', '鬼王', '阿三历练', '五倍', '种族比武', '玄枢轶闻', '名望', '300环', '仅战斗'];
+    const TASK_MODES = ['五环', '客栈', '修罗', '抓鬼', '鬼王', '阿三历练', '天庭降妖', '五倍', '种族比武', '玄枢轶闻', '名望', '300环', '仅战斗'];
     const BATTLE_ONLY = '仅战斗';   // 与其它任务互斥：勾选时禁用其它，勾选其它时禁用本项
     const COUNT_MAX = {'五环': 2, '客栈': 20, '种族比武': 100, '玄枢轶闻': 5, '名望': 5};
     // 印章动效：移动类阶段（左右轻摆走路节奏；其余按战斗/对话/默认分档）
@@ -4567,6 +4693,20 @@
     const lilianRepairIntervalEl = document.getElementById('lilian-repair-interval');
     const lilianRepairIntervalRow = document.getElementById('lilian-repair-interval-row');
     const lilianTabGroup = document.getElementById('lilian-tab-group');
+    const tiantingCheckTeam = document.getElementById('tianting-check-team');
+    const tiantingAutoCreateTeam = document.getElementById('tianting-auto-create-team');
+    const tiantingAutoRejoin = document.getElementById('tianting-auto-rejoin');
+    const tiantingShout = document.getElementById('tianting-shout');
+    const tiantingShoutText = document.getElementById('tianting-shout-text');
+    const tiantingAutoKickAway = document.getElementById('tianting-auto-kick-away');
+    const tiantingKickAwayMinutesEl = document.getElementById('tianting-kick-away-minutes');
+    const tiantingKickAwayRow = document.getElementById('tianting-kick-away-row');
+    const tiantingAutoWuyi = document.getElementById('tianting-auto-wuyi');
+    const tiantingWuyiIntervalEl = document.getElementById('tianting-wuyi-interval');
+    const tiantingAutoRepair = document.getElementById('tianting-auto-repair');
+    const tiantingRepairIntervalEl = document.getElementById('tianting-repair-interval');
+    const tiantingRepairIntervalRow = document.getElementById('tianting-repair-interval-row');
+    const tiantingTabGroup = document.getElementById('tianting-tab-group');
     const wubeiRepairIntervalRow = document.getElementById('wubei-repair-interval-row');
     const wubeiKuimulang = document.getElementById('wubei-kuimulang');
     const wubeiManualNav = document.getElementById('wubei-manual-nav');
@@ -4615,6 +4755,10 @@
     const wubeiClaimVerifyResultEl = document.getElementById('wubei-claim-verify-result');
     const btnVerifyZhongzuClaim = document.getElementById('btn-verify-zhongzu-claim');
     const zhongzuClaimVerifyResultEl = document.getElementById('zhongzu-claim-verify-result');
+    const btnVerifyTiantingClaim = document.getElementById('btn-verify-tianting-claim');
+    const tiantingClaimVerifyResultEl = document.getElementById('tianting-claim-verify-result');
+    const btnVerifyTiantingWuyi = document.getElementById('btn-verify-tianting-wuyi');
+    const tiantingWuyiVerifyResultEl = document.getElementById('tianting-wuyi-verify-result');
     const btnVerifyWubeiReturn = document.getElementById('btn-verify-wubei-return');
     const wubeiReturnVerifyResultEl = document.getElementById('wubei-return-verify-result');
     const btnVerifyWubeiWuyi = document.getElementById('btn-verify-wubei-wuyi');
@@ -7451,6 +7595,14 @@
         const r = await callPython('save_lilian_min', val);
         if (r && r.status === 'success') el.innerText = r.min_members;
     }
+    async function tiantingMin(delta) {
+        const el = document.getElementById('tianting-min');
+        const cur = parseInt(el.innerText);
+        const val = Math.min(5, Math.max(3, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_tianting_min', val);
+        if (r && r.status === 'success') el.innerText = r.min_members;
+    }
 
     async function saveXiuluoRaces() {
         const checked = [...xiuluoRaceGrid.querySelectorAll('input:checked')].map(el => el.value);
@@ -7490,8 +7642,11 @@
     function saveGuiwangShoutText() {
         return saveShoutText('save_guiwang_shout_text', guiwangShoutText);
     }
-    function saveGuiwangShoutText() {
+    function saveLilianShoutText() {
         return saveShoutText('save_lilian_shout_text', lilianShoutText);
+    }
+    function saveTiantingShoutText() {
+        return saveShoutText('save_tianting_shout_text', tiantingShoutText);
     }
 
     async function xiuluoWuyiInterval(delta) {
@@ -7680,6 +7835,33 @@
         if (r && r.status === 'success') el.innerText = r.interval;
     }
 
+    async function tiantingKickAwayMinutes(delta) {
+        const el = tiantingKickAwayMinutesEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(60, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_tianting_kick_away_minutes', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
+    async function tiantingWuyiInterval(delta) {
+        const el = tiantingWuyiIntervalEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(90, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_tianting_wuyi_interval', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
+    async function tiantingRepairInterval(delta) {
+        const el = tiantingRepairIntervalEl;
+        const cur = parseInt(el.innerText);
+        const val = Math.min(999, Math.max(1, cur + delta));
+        if (val === cur) return;
+        const r = await callPython('save_tianting_repair_interval', val);
+        if (r && r.status === 'success') el.innerText = r.interval;
+    }
+
     function applyXiuluoKickAwayVisibility() {
         xiuluoKickAwayRow.style.display = xiuluoAutoKickAway.checked ? '' : 'none';
     }
@@ -7732,6 +7914,14 @@
 
     function applyLilianRepairVisibility() {
         lilianRepairIntervalRow.style.display = lilianAutoRepair.checked ? '' : 'none';
+    }
+
+    function applyTiantingKickAwayVisibility() {
+        tiantingKickAwayRow.style.display = tiantingAutoKickAway.checked ? '' : 'none';
+    }
+
+    function applyTiantingRepairVisibility() {
+        tiantingRepairIntervalRow.style.display = tiantingAutoRepair.checked ? '' : 'none';
     }
 
     /* ================= 各开关变更：立即保存 ================= */
@@ -7954,6 +8144,35 @@
     });
     lilianTabGroup.addEventListener('change', () => {
         callPython('save_lilian_tab_group', lilianTabGroup.checked);
+    });
+    tiantingCheckTeam.addEventListener('change', () => {
+        callPython('save_tianting_check_team', tiantingCheckTeam.checked);
+    });
+    tiantingAutoCreateTeam.addEventListener('change', () => {
+        callPython('save_tianting_auto_create_team', tiantingAutoCreateTeam.checked);
+    });
+    tiantingAutoRejoin.addEventListener('change', () => {
+        callPython('save_tianting_auto_rejoin', tiantingAutoRejoin.checked);
+    });
+    tiantingShout.addEventListener('change', () => {
+        callPython('save_tianting_shout_switch', tiantingShout.checked);
+    });
+    tiantingShoutText.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') saveTiantingShoutText();
+    });
+    tiantingAutoKickAway.addEventListener('change', () => {
+        applyTiantingKickAwayVisibility();
+        callPython('save_tianting_auto_kick_away', tiantingAutoKickAway.checked);
+    });
+    tiantingAutoWuyi.addEventListener('change', () => {
+        callPython('save_tianting_auto_wuyi', tiantingAutoWuyi.checked);
+    });
+    tiantingAutoRepair.addEventListener('change', () => {
+        applyTiantingRepairVisibility();
+        callPython('save_tianting_auto_repair', tiantingAutoRepair.checked);
+    });
+    tiantingTabGroup.addEventListener('change', () => {
+        callPython('save_tianting_tab_group', tiantingTabGroup.checked);
     });
     highPerf.addEventListener('change', () => {
         callPython('save_high_perf', highPerf.checked);
@@ -8971,7 +9190,8 @@
                 && info.group_check_team.zhongzu
                 && info.group_check_team.zhuagui
                 && info.group_check_team.guiwang
-                && info.group_check_team.lilian;
+                && info.group_check_team.lilian
+                && info.group_check_team.tianting;
             groupSwitchWarn.style.display = allOn ? 'none' : 'flex';
         }
         xiuluoAutoCreateTeam.checked = !!info.xiuluo_auto_create_team;
@@ -9163,6 +9383,31 @@
             lilianRepairIntervalEl.innerText = info.lilian.repair_interval;
         }
         lilianTabGroup.checked = !!(info.lilian && info.lilian.tab_group);
+        tiantingCheckTeam.checked = !!(info.tianting && info.tianting.check_team);
+        tiantingAutoCreateTeam.checked = !!(info.tianting && info.tianting.auto_create_team);
+        tiantingAutoRejoin.checked = !!(info.tianting && info.tianting.auto_rejoin);
+        if (info.tianting && info.tianting.min_members !== undefined) {
+            document.getElementById('tianting-min').innerText = info.tianting.min_members;
+        }
+        tiantingShout.checked = !!(info.tianting && info.tianting.shout);
+        if (info.tianting && info.tianting.shout_text !== undefined) {
+            tiantingShoutText.value = info.tianting.shout_text;
+        }
+        tiantingAutoKickAway.checked = !!(info.tianting && info.tianting.auto_kick_away);
+        applyTiantingKickAwayVisibility();
+        if (info.tianting && info.tianting.kick_away_minutes !== undefined) {
+            tiantingKickAwayMinutesEl.innerText = info.tianting.kick_away_minutes;
+        }
+        tiantingAutoWuyi.checked = !!(info.tianting && info.tianting.auto_wuyi);
+        if (info.tianting && info.tianting.wuyi_interval) {
+            tiantingWuyiIntervalEl.innerText = info.tianting.wuyi_interval;
+        }
+        tiantingAutoRepair.checked = !!(info.tianting && info.tianting.auto_repair);
+        applyTiantingRepairVisibility();
+        if (info.tianting && info.tianting.repair_interval !== undefined) {
+            tiantingRepairIntervalEl.innerText = info.tianting.repair_interval;
+        }
+        tiantingTabGroup.checked = !!(info.tianting && info.tianting.tab_group);
         xiuluoShout.checked = !!info.xiuluo_shout;
         if (info.xiuluo_shout_text !== undefined) {
             xiuluoShoutText.value = info.xiuluo_shout_text;
@@ -10967,6 +11212,35 @@
         zhongzuClaimVerifyResultEl.innerText = (ok ? '✔ ' : '✘ ') + info;
     };
 
+    // 天庭降妖领取任务验证：走位 → 领取按钮 → 选项仅定位不点击 → 关对话框
+    async function verifyTiantingClaim() {
+        if (verifying) return;
+        verifying = true;
+        btnVerifyTiantingClaim.disabled = true;
+        tiantingClaimVerifyResultEl.style.color = 'var(--text)';
+        tiantingClaimVerifyResultEl.innerText = '验证中...';
+        try {
+            const r = await callPython('verify_tianting_claim');
+            if (!r || r.status !== 'success') {
+                tiantingClaimVerifyResultEl.style.color = 'var(--danger-text)';
+                tiantingClaimVerifyResultEl.innerText = (r && r.msg) || '验证请求失败';
+                verifying = false;
+                btnVerifyTiantingClaim.disabled = false;
+            }
+        } catch (e) {
+            tiantingClaimVerifyResultEl.style.color = 'var(--danger-text)';
+            tiantingClaimVerifyResultEl.innerText = '验证请求异常';
+            verifying = false;
+            btnVerifyTiantingClaim.disabled = false;
+        }
+    }
+    window.onTiantingClaimVerifyResult = function (ok, info) {
+        verifying = false;
+        btnVerifyTiantingClaim.disabled = false;
+        tiantingClaimVerifyResultEl.style.color = ok ? 'var(--accent)' : 'var(--danger-text)';
+        tiantingClaimVerifyResultEl.innerText = (ok ? '✔ ' : '✘ ') + info;
+    };
+
     // 五倍回程验证：与修罗回程验证同模式，结果经 onWubeiReturnVerifyResult 异步回推
     async function verifyWubeiReturn() {
         if (verifying) return;
@@ -11214,6 +11488,35 @@
         btnVerifyWubeiWuyi.disabled = false;
         wubeiWuyiVerifyResultEl.style.color = ok ? 'var(--accent)' : 'var(--danger-text)';
         wubeiWuyiVerifyResultEl.innerText = (ok ? '✔ ' : '✘ ') + info;
+    };
+
+    // 天庭降妖巫医验证：天宫小地图勾「普通」→ 点「超级巫医」→ 对话框处理
+    async function verifyTiantingWuyi() {
+        if (verifying) return;
+        verifying = true;
+        btnVerifyTiantingWuyi.disabled = true;
+        tiantingWuyiVerifyResultEl.style.color = 'var(--text)';
+        tiantingWuyiVerifyResultEl.innerText = '验证中...';
+        try {
+            const r = await callPython('verify_tianting_wuyi');
+            if (!r || r.status !== 'success') {
+                tiantingWuyiVerifyResultEl.style.color = 'var(--danger-text)';
+                tiantingWuyiVerifyResultEl.innerText = (r && r.msg) || '验证请求失败';
+                verifying = false;
+                btnVerifyTiantingWuyi.disabled = false;
+            }
+        } catch (e) {
+            tiantingWuyiVerifyResultEl.style.color = 'var(--danger-text)';
+            tiantingWuyiVerifyResultEl.innerText = '验证请求异常';
+            verifying = false;
+            btnVerifyTiantingWuyi.disabled = false;
+        }
+    }
+    window.onTiantingWuyiVerifyResult = function (ok, info) {
+        verifying = false;
+        btnVerifyTiantingWuyi.disabled = false;
+        tiantingWuyiVerifyResultEl.style.color = ok ? 'var(--accent)' : 'var(--danger-text)';
+        tiantingWuyiVerifyResultEl.innerText = (ok ? '✔ ' : '✘ ') + info;
     };
 
     // 五倍修理验证：洛阳城修理链路（主进程自行点选项），结果经 onWubeiRepairVerifyResult 回推

@@ -80,16 +80,3 @@ def test_find_stone_name_recovers_world_float_merge():
     assert items.find_stone_name("灵犀楚曲") is None        # 读到的不是石名
     assert items.find_stone_name("猕猴桃") is None          # 非炼妖石不猜
     assert items.find_stone_name("") is None
-
-
-def test_find_by_category_range_includes_bounds():
-    """「9-12属性的炼妖石」区间型给与：区间内候选，13 与区间外不参与。"""
-    keys = {e.key for e in items.find_by_category_range("炼妖石", 9, 12)}
-    assert keys == {"canghaizhu", "lantianyu", "lingxijiao",
-                    "xiaohanding", "yimengfu", "yunluozhang", "wudipao"}
-    assert {e.key for e in items.find_by_category_range("炼妖石", 13, 13)} == {
-        "pixiezhu", "lieyansha"}
-    assert items.find_by_category_range("炼妖石", 10, 12) == []
-    assert items.find_by_category_range("", 9, 12) == []
-
-

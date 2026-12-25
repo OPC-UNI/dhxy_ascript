@@ -18,6 +18,7 @@ from ..device import map as game_map
 from ..device import tab_group
 from ..device.battle import (BATTLE_END_POS_AFTER, _end_poll_advance,
                              is_in_battle, is_in_battle_frame, watch_in_battle)
+from . import give_flow  # 悬停读提示框名称（无模板返程道具名称查找）
 
 # 任务储物格按钮双模板（选中/未选中态）与搜索参数
 BOX_TASK_ICON = "box_task.png"
@@ -186,6 +187,85 @@ def find_return_item(win, icon, label, template_exists=None):
     return None, f"任务储物格中未找到{label}"
 
 
+# ---- 无图标模板返程道具：任务储物格从下往上悬停读名（2026-12-25）----
+# 天庭降妖「天庭焰光旗」暂无图标模板：打开背包任务储物格后按 6x4 物品格
+# 从下往上、同行从右往左悬停读提示框名称（最后一行/最后一格最快命中；
+# 用户 2026-12-25：一般在储物格最后一个）。读名口径同背包预检
+# courtyard_craft.BAG_TOOLTIP_MAX_DY=260：背包在屏幕左侧，提示框标题右缘
+# 可低至 ~300，不能按给与面板右缘过滤（min_right=400）；提示框在悬停点
+# 上方 ~140px，纵向 ±260px 过滤掉左侧任务追踪文字。
+RETURN_TOOLTIP_MAX_DY = 260
+
+
+def _grid_points_bottom_up(anchor):
+    """背包 6x4 物品格从下往上、同行从右往左枚举 [(行号, 列号, 点), ...]。"""
+    cols = len(bag.BAG_GRID_DX)
+    rows = len(bag.BAG_GRID_DY)
+    pts = bag.bag_grid_points(anchor)
+    out = []
+    for r in range(rows - 1, -1, -1):
+        for c in range(cols - 1, -1, -1):
+            out.append((r + 1, c + 1, pts[r * cols + c]))
+    return out
+
+
+def find_return_item_by_name(win, keywords, label, prefix=""):
+    """已打开的任务储物格中按名称悬停查找返程道具（无图标模板时用）。
+
+    keywords 为可接受名称/关键词（str 或 tuple，如「天庭焰光旗」及 OCR
+    易混写法），匹配提示框任意文字行。扫描顺序从下往上、同行从右往左，
+    空格按底色跳过（bag_empty_cells），占用格悬停读提示框全部行。
+    返回 (点击点 或 None, 描述)。
+    """
+    if isinstance(keywords, str):
+        keywords = (keywords,)
+    kws = [k for k in keywords if k]
+    if not kws:
+        return None, f"{label}缺少查找关键词"
+    tag = f"{prefix} " if prefix else "[返程] "
+    give_flow.park_cursor(win)
+    anchor = bag.find_bag_box(win)
+    if anchor is None:
+        return None, "未找到背包面板锚点 bag_box，无法定位物品格"
+    img = win.capture(force_activate=False)
+    if img is None:
+        return None, "截图失败"
+    empty = set(bag.bag_empty_cells(img, anchor))
+    tried = 0
+    for row, col, pt in _grid_points_bottom_up(anchor):
+        if pt in empty:
+            continue
+        tried += 1
+        lines = give_flow.read_tooltip_lines(
+            win, pt, min_right=0, max_dy=RETURN_TOOLTIP_MAX_DY)
+        hit = next((line for line in lines
+                    if any(k in (line or "") for k in kws)), None)
+        if hit is not None:
+            give_flow.park_cursor(win)  # 清提示框防遮挡后续关包/面板
+            log(f"{tag}任务储物格从下往上扫描第 {tried} 个占用格"
+                f"（第 {row} 行第 {col} 列）读到「{hit}」，命中{label}",
+                "SYS")
+            return pt, f"任务储物格第 {row} 行第 {col} 列读到「{hit}」"
+    return None, (f"任务储物格从下往上扫描 {tried} 个占用格未找到{label}"
+                  f"（名称关键词 {'/'.join(kws)}）")
+
+
+def use_return_item_by_name(win, keywords, label, target, prefix,
+                            bag_closed_label=None):
+    """按名称找到返程道具并右键使用，返回 (是否成功, 描述)。"""
+    pt, info = find_return_item_by_name(win, keywords, label, prefix=prefix)
+    if pt is None:
+        return False, info
+    if not bag.is_bag_open(win):
+        return False, (f"右键{bag_closed_label or label}前背包已被关闭，"
+                       f"未使用（下轮重试）")
+    human_click(win, pt[0], pt[1], button="secondary")
+    log(f"{prefix} 已右键使用{label} ({pt[0]}, {pt[1]})，返回{target}"
+        f"（{info}）", "SYS")
+    time.sleep(1.0)  # 等待传送生效
+    return True, f"已右键使用{label}"
+
+
 def use_return_item(win, icon, label, target, prefix,
                     bag_closed_label=None, template_exists=None):
     """识别返程道具并右键使用，返回 (是否成功, 描述)。"""
@@ -265,7 +345,7 @@ class ReturnFlow:
                  pos_poll_interval=RETURN_POLL_INTERVAL, post_sleep=0.0,
                  preflight=None, template_exists=None,
                  close_optimized=True, close_failure_detail=True,
-                 bag_closed_label=None):
+                 bag_closed_label=None, item_keywords=None):
         self.prefix = prefix
         self.item_icon = item_icon
         self.item_label = item_label
@@ -282,6 +362,9 @@ class ReturnFlow:
         self.close_optimized = close_optimized
         self.close_failure_detail = close_failure_detail
         self.bag_closed_label = bag_closed_label
+        # 无图标模板返程道具：给名称关键词时改走任务储物格从下往上悬停读名
+        # （item_icon 不参与）；None 保持既有模板匹配路径。
+        self.item_keywords = item_keywords
 
     def run(self, win):
         """执行返程，返回 (是否成功, 描述)。"""
@@ -307,10 +390,16 @@ class ReturnFlow:
                     time.sleep(self.open_box_retry_delay)
             if not ok:
                 return False, info
-            ok, info = use_return_item(
-                win, self.item_icon, self.item_label, self.target_label,
-                self.prefix, bag_closed_label=self.bag_closed_label,
-                template_exists=self.template_exists)
+            if self.item_keywords:
+                ok, info = use_return_item_by_name(
+                    win, self.item_keywords, self.item_label,
+                    self.target_label, self.prefix,
+                    bag_closed_label=self.bag_closed_label)
+            else:
+                ok, info = use_return_item(
+                    win, self.item_icon, self.item_label, self.target_label,
+                    self.prefix, bag_closed_label=self.bag_closed_label,
+                    template_exists=self.template_exists)
             if not ok:
                 # 道具未使用：也关闭背包与地图保持界面干净；下一轮领取
                 # 会走世界地图寻路兜底

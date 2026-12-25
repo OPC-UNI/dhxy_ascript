@@ -107,6 +107,12 @@ from ..core.settings import (
     load_lilian_repair_interval,
     load_lilian_settings, load_lilian_shout_switch, load_lilian_shout_text,
     load_lilian_tab_group, load_lilian_wuyi_interval,
+    load_tianting_auto_create_team, load_tianting_auto_kick_away,
+    load_tianting_auto_rejoin, load_tianting_auto_repair, load_tianting_auto_wuyi,
+    load_tianting_check_team, load_tianting_kick_away_minutes,
+    load_tianting_repair_interval,
+    load_tianting_settings, load_tianting_shout_switch, load_tianting_shout_text,
+    load_tianting_tab_group, load_tianting_wuyi_interval,
     save_group_actions, save_group_last_scan,
     save_ui_always_on_top,
     save_update_auto_check, save_update_last_check, save_update_skipped_version,
@@ -427,6 +433,19 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.save_lilian_auto_repair)
         self.expose(self.save_lilian_repair_interval)
         self.expose(self.save_lilian_tab_group)
+        self.expose(self.save_tianting_check_team)
+        self.expose(self.save_tianting_auto_create_team)
+        self.expose(self.save_tianting_auto_rejoin)
+        self.expose(self.save_tianting_shout_switch)
+        self.expose(self.save_tianting_shout_text)
+        self.expose(self.save_tianting_auto_kick_away)
+        self.expose(self.save_tianting_kick_away_minutes)
+        self.expose(self.save_tianting_min)
+        self.expose(self.save_tianting_auto_wuyi)
+        self.expose(self.save_tianting_wuyi_interval)
+        self.expose(self.save_tianting_auto_repair)
+        self.expose(self.save_tianting_repair_interval)
+        self.expose(self.save_tianting_tab_group)
         self.expose(self.save_xiuluo_shout_switch)
         self.expose(self.save_xiuluo_shout_text)
         self.expose(self.save_debug_overlay)
@@ -457,6 +476,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.verify_wubei_claim)
         self.expose(self.verify_wubei_return)
         self.expose(self.verify_zhongzu_claim)
+        self.expose(self.verify_tianting_claim)
+        self.expose(self.verify_tianting_wuyi)
         self.expose(self.verify_wubei_wuyi)
         self.expose(self.verify_wubei_repair)
         self.expose(self.verify_wubei_tab_repair)
@@ -925,7 +946,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                                      "zhongzu": load_zhongzu_check_team(),
                                      "zhuagui": load_zhuagui_check_team(),
                                      "guiwang": load_guiwang_check_team(),
-                                     "lilian": load_lilian_check_team()},
+                                     "lilian": load_lilian_check_team(),
+                                     "tianting": load_tianting_check_team()},
                 "xiuluo": load_xiuluo_settings(),
                 "wuhuan_vitality_continue": load_wuhuan_vitality_continue(),
                 "kezhan_vitality_continue": load_kezhan_vitality_continue(),
@@ -1022,6 +1044,19 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                             "auto_repair": load_lilian_auto_repair(),
                             "repair_interval": load_lilian_repair_interval(),
                             "tab_group": load_lilian_tab_group()},
+                "tianting": {"check_team": load_tianting_check_team(),
+                             "auto_create_team": load_tianting_auto_create_team(),
+                             "auto_rejoin": load_tianting_auto_rejoin(),
+                             "min_members": load_tianting_settings()["min_members"],
+                             "shout": load_tianting_shout_switch(),
+                             "shout_text": load_tianting_shout_text(),
+                             "auto_kick_away": load_tianting_auto_kick_away(),
+                             "kick_away_minutes": load_tianting_kick_away_minutes(),
+                             "auto_wuyi": load_tianting_auto_wuyi(),
+                             "wuyi_interval": load_tianting_wuyi_interval(),
+                             "auto_repair": load_tianting_auto_repair(),
+                             "repair_interval": load_tianting_repair_interval(),
+                             "tab_group": load_tianting_tab_group()},
                 "xiuluo_shout": load_xiuluo_shout_switch(),
                 "xiuluo_shout_text": load_xiuluo_shout_text(),
                 "battle_only_auto_rejoin": load_battle_only_auto_rejoin(),
@@ -1173,7 +1208,8 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                      or load_zhongzu_tab_group()
                      or load_zhuagui_tab_group()
                      or load_guiwang_tab_group()
-                     or load_lilian_tab_group())
+                     or load_lilian_tab_group()
+                     or load_tianting_tab_group())
         detected = bool(app_utils.role_state_get(_GROUP_DETECTED_KEY, False))
         if not detected and not user_data.is_migrated():
             detected = bool(app_utils.kv_read_fresh(_GROUP_DETECTED_KEY, False))

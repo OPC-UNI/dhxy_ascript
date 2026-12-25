@@ -104,7 +104,7 @@ REJOIN_NAME_RATIO = 0.7     # Tab 标题角色名与面板 OCR 昵称的模糊�
 # ---- 状态（任务进程内共享） ----
 _active = False        # 组号模式是否激活（init_task 置位）
 _mode = ""             # 激活时的任务模式（active() 校验模式仍为激活时模式）
-GROUP_TASK_MODES = ("修罗", "抓鬼", "鬼王", "阿三历练", "五倍", "种族比武")  # 支持组号的任务模式
+GROUP_TASK_MODES = ("修罗", "抓鬼", "鬼王", "阿三历练", "天庭降妖", "五倍", "种族比武")  # 支持组号的任务模式
 _leader_id = None      # 队长账号 ID（任务启动时可见 Tab 子窗口标题解析）
 _tab_count = 0         # 窗口内 Tab 总数
 _logged_count = 0      # 已登录 Tab 数

@@ -1194,7 +1194,7 @@ def sheyaoxiang_skip_nonleader(mode=None):
     mode 缺省时取当前任务模式（多任务顺序执行场景）。"""
     if mode is None:
         mode = current_task_mode()
-    if mode not in ("修罗", "抓鬼", "鬼王", "阿三历练", "五倍", "种族比武"):
+    if mode not in ("修罗", "抓鬼", "鬼王", "阿三历练", "天庭降妖", "五倍", "种族比武"):
         return False
     from ..device import team  # 函数内导入：team 依赖 app_utils，避免循环导入
     return team.known_leader() is False

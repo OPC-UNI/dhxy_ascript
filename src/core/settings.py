@@ -18,8 +18,8 @@ from . import role_settings
 from . import user_data
 
 # ---- 任务模式（UI 多选项，角色设置持久化，记住上次选择） ----
-TASK_MODES = ["五环", "客栈", "修罗", "抓鬼", "鬼王", "阿三历练", "五倍",
-              "种族比武", "玄枢轶闻", "名望", "300环", "仅战斗"]
+TASK_MODES = ["五环", "客栈", "修罗", "抓鬼", "鬼王", "阿三历练", "天庭降妖",
+              "五倍", "种族比武", "玄枢轶闻", "名望", "300环", "仅战斗"]
 _DEFAULT_MODES = ["五环"]  # 首次默认选中五环（与原单选默认一致）
 _MODES_KEY = "task_modes"           # 多选列表（新键）
 _MODE_KEY_OLD = "task_mode"         # 旧单选键（自动迁移）
@@ -488,7 +488,8 @@ def _as_bool(value):
 
 # ---- 任务次数设置（每个任务模式独立，步进 1，下限 0；部分模式有上限） ----
 TASK_COUNT_DEFAULTS = {"五环": 2, "客栈": 20, "修罗": 90, "抓鬼": 90,
-                       "鬼王": 90, "阿三历练": 90, "五倍": 100, "种族比武": 10,
+                       "鬼王": 90, "阿三历练": 90, "天庭降妖": 90,
+                       "五倍": 100, "种族比武": 10,
                        "玄枢轶闻": 5, "名望": 5,
                        "300环": 1, "仅战斗": 0}  # 仅战斗持续运行无次数概念（0=不限；页面无步进器，
                                      # 方案快照 _settings_spec 按 _COUNT_KEYS 展开需要该键）
@@ -2265,6 +2266,200 @@ def save_lilian_tab_group(on):
     role_settings.set_value(_LILIAN_TAB_GROUP_KEY, bool(on))
     return {"status": "success"}
 
+
+# ---- 天庭降妖设置（UI 开关，角色设置持久化；参考阿三历练队伍任务设置，
+#      差异：任务最低 3 人（默认 3）、领取地图天宫 (151,114)、巫医走天宫
+#      小地图「普通」筛选点「超级巫医」） ----
+TIANTING_MIN_DEFAULT = 3
+TIANTING_MIN_RANGE = (3, 5)
+TIANTING_SHOUT_TEXT_DEFAULT = "天庭任务来人，效率队"
+_TIANTING_MIN_KEY = "tianting_min_members"
+_TIANTING_CHECK_TEAM_KEY = "tianting_check_team"
+_TIANTING_AUTO_CREATE_TEAM_KEY = "tianting_auto_create_team"
+_TIANTING_AUTO_REJOIN_KEY = "tianting_auto_rejoin"
+_TIANTING_SHOUT_SWITCH_KEY = "tianting_shout"
+_TIANTING_SHOUT_TEXT_KEY = "tianting_shout_text"
+_TIANTING_AUTO_KICK_AWAY_KEY = "tianting_auto_kick_away"
+_TIANTING_KICK_AWAY_MINUTES_KEY = "tianting_kick_away_minutes"
+_TIANTING_AUTO_WUYI_KEY = "tianting_auto_wuyi"
+_TIANTING_WUYI_INTERVAL_KEY = "tianting_wuyi_interval"
+_TIANTING_AUTO_REPAIR_KEY = "tianting_auto_repair"
+_TIANTING_REPAIR_INTERVAL_KEY = "tianting_repair_interval"
+_TIANTING_TAB_GROUP_KEY = "tianting_tab_group"
+
+
+def load_tianting_settings():
+    """读取天庭降妖设置：最少人数（3~5，默认 3——任务最低 3 人）。"""
+    try:
+        min_members = int(role_settings.get(_TIANTING_MIN_KEY,
+                                            TIANTING_MIN_DEFAULT))
+    except (TypeError, ValueError):
+        min_members = TIANTING_MIN_DEFAULT
+    min_members = min(TIANTING_MIN_RANGE[1],
+                      max(TIANTING_MIN_RANGE[0], min_members))
+    return {"min_members": min_members}
+
+
+def save_tianting_min(value):
+    """保存天庭降妖最少人数（夹取 3~5），返回操作结果。"""
+    value = min(TIANTING_MIN_RANGE[1], max(TIANTING_MIN_RANGE[0], int(value)))
+    role_settings.set_value(_TIANTING_MIN_KEY, value)
+    return {"status": "success", "min_members": value}
+
+
+def load_tianting_check_team():
+    """读取天庭降妖检查队伍开关（首次默认开启）。"""
+    return bool(role_settings.get(_TIANTING_CHECK_TEAM_KEY, True))
+
+
+def save_tianting_check_team(on):
+    """保存天庭降妖检查队伍开关，返回操作结果。"""
+    role_settings.set_value(_TIANTING_CHECK_TEAM_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_tianting_auto_create_team():
+    """读取天庭降妖自动创建队伍开关（首次默认开启）。"""
+    return bool(role_settings.get(_TIANTING_AUTO_CREATE_TEAM_KEY, True))
+
+
+def save_tianting_auto_create_team(on):
+    """保存天庭降妖自动创建队伍开关，返回操作结果。"""
+    role_settings.set_value(_TIANTING_AUTO_CREATE_TEAM_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_tianting_auto_rejoin():
+    """读取天庭降妖自动归队开关（首次默认开启）。"""
+    return bool(role_settings.get(_TIANTING_AUTO_REJOIN_KEY, True))
+
+
+def save_tianting_auto_rejoin(on):
+    """保存天庭降妖自动归队开关，返回操作结果。"""
+    role_settings.set_value(_TIANTING_AUTO_REJOIN_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_tianting_shout_switch():
+    """读取天庭降妖缺人自动喊话开关（首次默认开启）。"""
+    return bool(role_settings.get(_TIANTING_SHOUT_SWITCH_KEY, True))
+
+
+def save_tianting_shout_switch(on):
+    """保存天庭降妖缺人自动喊话开关，返回操作结果。"""
+    role_settings.set_value(_TIANTING_SHOUT_SWITCH_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_tianting_shout_text():
+    """读取天庭降妖喊话内容（默认「天庭任务来人，效率队」）。"""
+    return _norm_shout_text(role_settings.get(_TIANTING_SHOUT_TEXT_KEY, None),
+                            TIANTING_SHOUT_TEXT_DEFAULT)
+
+
+def save_tianting_shout_text(text):
+    """保存天庭降妖喊话内容（去空白/截断，空恢复默认），返回生效内容。"""
+    value = _norm_shout_text(text, TIANTING_SHOUT_TEXT_DEFAULT)
+    role_settings.set_value(_TIANTING_SHOUT_TEXT_KEY, value)
+    return {"status": "success", "text": value}
+
+
+def load_tianting_auto_kick_away():
+    """读取天庭降妖暂离超时自动请离开关（首次默认开启）。"""
+    return bool(role_settings.get(_TIANTING_AUTO_KICK_AWAY_KEY, True))
+
+
+def save_tianting_auto_kick_away(on):
+    """保存天庭降妖暂离超时自动请离开关，返回操作结果。"""
+    role_settings.set_value(_TIANTING_AUTO_KICK_AWAY_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_tianting_kick_away_minutes():
+    """读取天庭降妖暂离超时（分钟，首次默认 5）。"""
+    return _load_kick_away_minutes(_TIANTING_KICK_AWAY_MINUTES_KEY)
+
+
+def save_tianting_kick_away_minutes(value):
+    """保存天庭降妖暂离超时（1~60 分钟），返回操作结果。"""
+    return _save_kick_away_minutes(_TIANTING_KICK_AWAY_MINUTES_KEY, value)
+
+
+def load_tianting_auto_wuyi():
+    """读取天庭降妖自动巫医开关（首次默认开启）。"""
+    return bool(role_settings.get(_TIANTING_AUTO_WUYI_KEY, True))
+
+
+def save_tianting_auto_wuyi(on):
+    """保存天庭降妖自动巫医开关，返回操作结果。"""
+    role_settings.set_value(_TIANTING_AUTO_WUYI_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_tianting_wuyi_interval():
+    """读取天庭降妖自动巫医间隔（轮，首次默认 1——每轮 6 次接取/战斗，
+    每轮巫医一次与阿三历练每 5 场同档；可按需调大）。"""
+    try:
+        value = int(role_settings.get(_TIANTING_WUYI_INTERVAL_KEY, 1))
+    except (TypeError, ValueError):
+        value = 1
+    return max(_WUYI_INTERVAL_MIN, min(_WUYI_INTERVAL_MAX, value))
+
+
+def save_tianting_wuyi_interval(value):
+    """保存天庭降妖自动巫医间隔（1~90 轮），返回操作结果。"""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return {"status": "error", "msg": "INVALID_INTERVAL"}
+    if not (_WUYI_INTERVAL_MIN <= value <= _WUYI_INTERVAL_MAX):
+        return {"status": "error", "msg": "OUT_OF_RANGE"}
+    role_settings.set_value(_TIANTING_WUYI_INTERVAL_KEY, value)
+    return {"status": "success", "interval": value}
+
+
+def load_tianting_auto_repair():
+    """读取天庭降妖自动修理装备开关（首次默认开启）。"""
+    return bool(role_settings.get(_TIANTING_AUTO_REPAIR_KEY, True))
+
+
+def save_tianting_auto_repair(on):
+    """保存天庭降妖自动修理装备开关，返回操作结果。"""
+    role_settings.set_value(_TIANTING_AUTO_REPAIR_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_tianting_repair_interval():
+    """读取天庭降妖自动修理间隔（场战斗，首次默认 30）。"""
+    try:
+        value = int(role_settings.get(_TIANTING_REPAIR_INTERVAL_KEY,
+                                      _REPAIR_INTERVAL_DEFAULT))
+    except (TypeError, ValueError):
+        value = _REPAIR_INTERVAL_DEFAULT
+    return max(_REPAIR_INTERVAL_MIN, min(_REPAIR_INTERVAL_MAX, value))
+
+
+def save_tianting_repair_interval(value):
+    """保存天庭降妖自动修理间隔（1~999 场），返回操作结果。"""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return {"status": "error", "msg": "INVALID_INTERVAL"}
+    if not (_REPAIR_INTERVAL_MIN <= value <= _REPAIR_INTERVAL_MAX):
+        return {"status": "error", "msg": "OUT_OF_RANGE"}
+    role_settings.set_value(_TIANTING_REPAIR_INTERVAL_KEY, value)
+    return {"status": "success", "interval": value}
+
+
+def load_tianting_tab_group():
+    """读取天庭降妖组号专用开关（首次默认开启）。"""
+    return bool(role_settings.get(_TIANTING_TAB_GROUP_KEY, True))
+
+
+def save_tianting_tab_group(on):
+    """保存天庭降妖组号专用开关，返回操作结果。"""
+    role_settings.set_value(_TIANTING_TAB_GROUP_KEY, bool(on))
+    return {"status": "success"}
 
 
 # ---- 战斗设置（人物/召唤兽默认战斗动作，UI 单选项，角色设置持久化） ----

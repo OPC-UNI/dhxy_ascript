@@ -39,6 +39,103 @@ BATTLE_DEFER_INFO = "战斗中，队伍检查顺延到战斗结束后重查"
 APPLY_POLL_INTERVAL = 1.0
 
 
+# ---- 条状区暂离检测与组号归队（阿三历练/天庭降妖共用，2026-12-22） ----
+# 战斗结束后死亡队员不一定回轮回司而是留在原地：队长视角条状区
+# （580,57-938,134）出现「暂离」标记（多人暂离=多个）；发现后检查队伍
+# 信息，组号模式切到队员 Tab，同条状区「归队」按钮点击即归队（可能走
+# 过去，有耗时）。战斗结束后 + 领取任务前各查一次。
+STRIP_AWAY_CLEAR_TIMEOUT = 60.0    # 点归队后等队长视角暂离标记减少上限（秒）
+STRIP_AWAY_POLL_INTERVAL = 1.0     # 等待轮询间隔（秒）
+_strip_away_non_group_noted = {}   # prefix -> bool（非组号提示去重）
+
+
+def wait_strip_away_cleared(win, expect_max, timeout=STRIP_AWAY_CLEAR_TIMEOUT,
+                            interval=STRIP_AWAY_POLL_INTERVAL,
+                            is_battle_fn=None):
+    """等队长视角条状区暂离标记数降到 expect_max 及以下（归队走回耗时）。"""
+    battle_fn = is_battle_fn or is_in_battle_frame
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        img = win.capture(force_activate=False)
+        if img is None:
+            time.sleep(interval)
+            continue
+        if battle_fn(img):
+            return False, "等待归队期间进入战斗，中止等待"
+        last = len(team.scan_strip_zanli(img))
+        if last <= expect_max:
+            return True, f"条状区暂离标记已清除（剩余 {last} 处）"
+        time.sleep(interval)
+    return False, (f"等待 {int(timeout)}s 后条状区仍有 {last} 处暂离标记"
+                   f"（可能仍在走回归队，稍后复查）")
+
+
+def handle_strip_away(win, *, prefix, stage="", img=None,
+                      is_battle_fn=None, wait_cleared_fn=None):
+    """条状区暂离检测 → 队伍信息检查 → 组号切 Tab 点归队 → 等归队生效。
+
+    触发点：战斗结束胜利路径（_on_battle_end）与领取任务前（run_loop）。
+    prefix：任务日志前缀（如「阿三历练」「天庭降妖」）；stage 拼进日志标签。
+    返回 (是否检测到暂离, 描述)；异常吞掉只告警，不阻断主流程。
+    """
+    tag = f"[{prefix}][{stage}]" if stage else f"[{prefix}]"
+    battle_fn = is_battle_fn or is_in_battle_frame
+    wait_fn = wait_cleared_fn or (
+        lambda w, emax: wait_strip_away_cleared(
+            w, emax, is_battle_fn=battle_fn))
+    try:
+        if not team.STRIP_REJOIN_ENABLED:
+            return False, "条状区归队开关关闭"
+        if tab_group.pass_active:
+            return False, "组号 pass 进行中，跳过暂离检查"
+        if img is None:
+            img = win.capture(force_activate=False)
+        if img is None:
+            return False, "截图失败"
+        if battle_fn(img):
+            return False, "战斗中，跳过暂离检查"
+        hits = team.scan_strip_zanli(img)
+        if not hits:
+            _strip_away_non_group_noted[prefix] = False
+            return False, "条状区无暂离标记"
+        log(f"{tag} 条状区检测到 {len(hits)} 处队员暂离标记", "WARN")
+        # 检查队伍信息（确认暂离成员；面板读不到时按条状区标记继续）
+        ok, _away, info = team.scan_away_members(win)
+        if ok:
+            log(f"{tag} 队伍信息检查: {info}", "SYS")
+        else:
+            log(f"{tag} 队伍信息检查失败: {info}（按条状区标记继续）", "WARN")
+        if not tab_group.active():
+            if not _strip_away_non_group_noted.get(prefix, False):
+                _strip_away_non_group_noted[prefix] = True
+                log(f"{tag} 非组号模式，无法切换队员 Tab 点击归队（请人工处理）",
+                    "WARN")
+            return True, "非组号模式跳过归队"
+        img2 = win.capture(force_activate=False)
+        if img2 is None:
+            log(f"{tag} 队伍信息检查后截图失败，跳过归队", "WARN")
+            return True, "截图失败"
+        if battle_fn(img2):
+            log(f"{tag} 队伍信息检查期间进入战斗，推迟归队", "WARN")
+            return True, "进入战斗，推迟归队"
+        clicked, pass_info = tab_group.member_strip_rejoin_pass(win)
+        log(f"{tag} 组号条状区归队: {pass_info}",
+            "SYS" if clicked else "WARN")
+        if not clicked:
+            return True, pass_info
+        if not tab_group.ensure_leader_tab(win):
+            log(f"{tag} 切回队长 Tab 失败，跳过归队等待", "WARN")
+            return True, pass_info
+        expect_max = max(0, len(hits) - clicked)
+        cleared, wait_info = wait_fn(win, expect_max)
+        log(f"{tag} 归队等待: {wait_info}", "SYS" if cleared else "WARN")
+        return True, f"{pass_info}；{wait_info}"
+    except Exception as e:
+        log(f"{tag} 暂离检查异常: {e}", "WARN")
+        return False, f"暂离检查异常: {e}"
+
+
 class TeamWaitGiveUp(Exception):
     """队长缺人等待命中切换条件（超时/到点）：放弃本次运行该任务。
 
