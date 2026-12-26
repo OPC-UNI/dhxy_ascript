@@ -494,7 +494,7 @@ class TrackGate:
         self.walk_skip = walk_skip  # 行走期跳过周期 OCR（见类文档）
         self._walk_gated = False    # 上轮按「行走中」复用（站定首帧强制刷新）
 
-    def ocr(self, img, skip_when_absent=False, walking=None):
+    def ocr(self, img, skip_when_absent=False, walking=None, force=False):
         """面板 OCR 三态门：节奏上限 → 像素相等 → 全量 OCR。
 
         1. 距上次 OCR 不足 min_interval：一律复用（世界像素变化/面板
@@ -516,6 +516,11 @@ class TrackGate:
         None 无法判断）。仅 walk_skip=True 时生效：行走中不做周期
         OCR（复用缓存，保留 MAX_SKIP 安全帧），站定首帧强制刷新。
         默认 None 不启用（领取校验等调用方与旧行为一致）。
+
+        force：跳过节奏上限/像素相等门强制全量 OCR——仅给战斗结束
+        后的任务切换短窗口用（战斗结束瞬间追踪文案更新常晚于首帧，
+        默认 2s 节奏上限把新签名检出拖到 4~5s，2026-12-26 抓鬼实测；
+        调用方限定短窗口，窗口外恢复常规门控）。
         """
         img_np = np.asarray(img)
         region = track_content_region(img_np)
@@ -534,12 +539,11 @@ class TrackGate:
         gb = min(img_np.shape[0], gt + TRACK_GATE_H)
         crop = img_np[gt:gb, gl:gr]
         now = time.time()
-        force = False
         if self.walk_skip and self.crop is not None:
             if walking is True:
                 # 行走中：不做周期面板 OCR（倒计时行逐秒刷新会击穿像素
                 # 门，行走中任务文案不会变）；保留 MAX_SKIP 安全帧。
-                if self._walk_gated \
+                if self._walk_gated and not force \
                         and now - self.ocr_at < TRACK_GATE_MAX_SKIP:
                     return self.items
                 self._walk_gated = True
@@ -951,6 +955,31 @@ def title_key(text):
     return text.translate(_TITLE_OCR_CONFUSIONS)
 
 
+# 标题匹配排除前缀：其他任务追踪项也会含任务名字样，如新手任务标题
+# 「完成抓鬼任务[新手任务]」/内容行「完成抓鬼任务」（用户 2026-12-26
+# 实机截图）——不是抓鬼任务本身进入追踪。
+_TITLE_DONE_PREFIX = "完成"
+
+
+def title_hit(text, title):
+    """任务标题命中：形近字归一后子串匹配，排除「完成<标题>」。
+
+    标题前紧邻「完成」（容忍空白/标点）的命中不算；真正的任务标题行
+    以任务名开头或带徽标前缀，不会以「完成」收尾。
+    """
+    tkey = title_key(title)
+    if not tkey:
+        return False
+    key = title_key(text)
+    start = key.find(tkey)
+    while start != -1:
+        prefix = key[:start].rstrip(" \t　:：，,。.·")
+        if not prefix.endswith(_TITLE_DONE_PREFIX):
+            return True
+        start = key.find(tkey, start + 1)
+    return False
+
+
 def has_task_in(items, img_np, title, fallback_texts=()):
     """在 OCR 结果中判断追踪面板是否存在指定任务（判定规则见 has_task）。
 
@@ -963,9 +992,8 @@ def has_task_in(items, img_np, title, fallback_texts=()):
     标题/兜底串比较走 title_key 形近字归一（轶↔铁，见上）。
     """
     xmax = panel_row_xmax(img_np)
-    tkey = title_key(title)
     for txt, rect, score in items:
-        if tkey in title_key(txt) and score >= 0.55 and rect[0] < xmax:
+        if title_hit(txt, title) and score >= 0.55 and rect[0] < xmax:
             if not is_green_text(img_np, rect):
                 return True
     for ft in fallback_texts:
@@ -1042,12 +1070,11 @@ def find_task(tasks, title):
     比较走 title_key 形近字归一（轶↔铁）：标题行被区域引擎读成
     「玄枢铁闻」时仍能命中（2026-11-10 玄枢轶闻实测）。
     """
-    tkey = title_key(title)
     for t in tasks:
-        if tkey in title_key(t["title"]):
+        if title_hit(t["title"], title):
             return t
     for t in tasks:
-        if tkey in title_key(t["text"]):
+        if title_hit(t["text"], title):
             return t
     return None
 
@@ -1232,15 +1259,14 @@ def track_task(win, title, text=None, green_index=0, retries=4, retry_interval=1
         # 把 NPC 收尾台词当面板绿字点击 (261,260)（正确 (91,268)），
         # 点击无效任务卡死至人工重启——居中对话框文案不得抢锚点
         anchor_idx = None
-        tkey = title_key(title)  # 标题形近字归一（轶↔铁，见 title_key）
         for i, (txt, rect, score) in enumerate(items):
-            if _is_title_line(txt) and tkey in title_key(txt) and score >= 0.55 \
+            if _is_title_line(txt) and title_hit(txt, title) and score >= 0.55 \
                     and col_lo <= rect[0] < col_hi:
                 anchor_idx = i
                 break
         if anchor_idx is None:
             for i, (txt, rect, score) in enumerate(items):
-                if tkey in title_key(txt) and score >= 0.55 and col_lo <= rect[0] < col_hi \
+                if title_hit(txt, title) and score >= 0.55 and col_lo <= rect[0] < col_hi \
                         and len(txt.strip()) <= 20:
                     anchor_idx = i
                     break
@@ -1252,7 +1278,7 @@ def track_task(win, title, text=None, green_index=0, retries=4, retry_interval=1
             # （如「【玄枢轶闻】」，x≥200）同为标题形态，不限列即
             # 劫持锚点（2026-11-08 玄枢轶闻点错教训的锚点侧通道）
             for i, (txt, rect, score) in enumerate(items):
-                if _is_title_line(txt) and tkey in title_key(txt) and score >= 0.55 \
+                if _is_title_line(txt) and title_hit(txt, title) and score >= 0.55 \
                         and col_lo <= rect[0] < col_hi:
                     anchor_idx = i
                     break

@@ -119,6 +119,11 @@ FOLLOW_POLL_INTERVAL = 0.5          # 任务信息变化轮询间隔（秒）；
                                     # 静止帧轮询几乎零成本，动画帧周期由 OCR 主导
 CONFIRM_POLL_INTERVAL = 0.2         # 变化确认轮询间隔（秒）；OCR 本身约 1.2s，
                                     # 确认轮询只需极短间隔留出渲染稳定余量
+# 战斗结束后的面板 OCR 强刷窗口（秒）：战斗结束瞬间任务追踪文案更新常
+# 晚于首个非战斗帧（胜利过渡），默认 2s 节奏上限会把「旧签名→新签名」
+# 检出拖到 4~5s（2026-12-26 抓鬼实测战斗结束→点击追踪 5s）。短窗口内
+# 每轮询强制刷新一次，检出变化即结束；窗口外恢复常规门控。
+POST_BATTLE_OCR_BURST = 3.5
 # 外循环单轮耗时看门狗（2026-12-05 五环 87s 日志空洞诊断）：外循环每轮
 # 从开头记时到「点击任务绿字 / 本轮结束」，总耗时 ≥ SLOW_ROUND_SECONDS
 # 记一条 WARN 并附最耗时阶段（截屏/OCR/对话/点击）——同步窗口调用
@@ -451,7 +456,7 @@ def _close_gone_occluders(win, tag=""):
 
 def _confirm_task_gone(win, title, fallback_texts=(), first_img=None,
                        polls=TASK_GONE_CONFIRM_POLLS, check_occluders=True,
-                       low_contrast_recheck=False):
+                       low_contrast_recheck=False, first_items=None):
     """确认任务确实从追踪面板消失（连续轮询未见且无战斗遮挡）。
 
     OCR 偶发漏读（标题误读、面板瞬时遮挡）会误判任务消失——五环实测
@@ -477,6 +482,11 @@ def _confirm_task_gone(win, title, fallback_texts=(), first_img=None,
 
     first_img：调用方本轮已截取的帧（PIL）——战斗结束转换帧上的首个
     确认轮询跳过截图直接 OCR（返程链路上省一次截窗 ~0.3s）。
+
+    first_items：调用方已对本帧追踪面板做过的 OCR 行（PIL 帧同 first_img
+    或本函数自行截取的帧）；首轮确认直接复用该证据、跳过重复区域 OCR
+    （2026-12-26 抓鬼战后首帧面板 OCR 复用：正常轮询已读面板，任务消失
+    确认首轮不再重读 ~0.4s）。
 
     fallback_texts：标题漏检防误判兜底——修罗实测标题行整个被区域
     OCR 漏检（彩色徽标前缀），领取后首次检查即误判「任务消失」，
@@ -579,7 +589,12 @@ def _confirm_task_gone(win, title, fallback_texts=(), first_img=None,
                 log("[任务追踪] 追踪面板不在场，按任务消失判定", "INFO")
         panel_seen = True
         last_absent = gone_absent
-        items, img_np = game_map.ocr_regions(img, (gone_region,))
+        if first_items is not None:
+            items = first_items  # 复用同帧面板 OCR 证据（首轮免重复 OCR）
+            first_items = None
+            img_np = np.asarray(img)
+        else:
+            items, img_np = game_map.ocr_regions(img, (gone_region,))
         if task_tracker.find_task(
                 task_tracker.group_tasks(
                     items, task_tracker.panel_row_xmax(np.asarray(img))),
@@ -1208,6 +1223,8 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                          # 300s 超时后 follow 死于战斗中途，主循环丢失任务完成
                          # 信号——战后不走返程反而误入领取流程走回宝象国；
                          # 战斗是任务推进的外部等待，不应消耗「任务卡死」预算）
+    post_battle_burst_until = 0.0  # 战斗结束后追踪面板 OCR 强刷截止时刻
+                                   # （见 POST_BATTLE_OCR_BURST）
     battle_just_ended = False  # 外层刚刚等待完一场战斗（首个非战斗轮）：
                                # 供 battle_end_handler 判定战斗失败
     rounds = 0
@@ -1435,6 +1452,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             battle_since = None
             battle_just_ended = True  # 本帧为战斗结束后首个非战斗轮
             battle_fail_pending = True  # 战斗结束：等任务推进确认胜负
+            post_battle_burst_until = time.time() + POST_BATTLE_OCR_BURST
         round_timer.lap("战斗判定")  # 含 is_in_battle 的截屏+模板判定
         # 复用最近一次 OCR 结果（内层轮询确认推进时或领取校验命中时），
         # 省一次截图+OCR；该帧同样透传给 track_task 与进度键基线，
@@ -1752,6 +1770,7 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                 deadline += time.time() - battle_since
                 battle_since = None
                 battle_fail_pending = True  # 战斗结束：等任务推进确认胜负
+                post_battle_burst_until = time.time() + POST_BATTLE_OCR_BURST
                 if reclick_watch is not None:
                     # 战斗线程确认结束：战后补点宽限期起点；战斗帧位置
                     # 不可比，站定计时从本帧重建
@@ -1843,17 +1862,20 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     break
                 changed_once = False  # 变化未持续（OCR 抖动），回退正常轮询
                 continue
-            # 战斗结束转换帧：跳过全区域 OCR 直接做任务消失确认——战斗
-            # 帧已由循环头部拦截（战斗线程确认状态一并采信，动画间隙
-            # 不会误走到这里），走到此处即「战斗线程确认结束后的首个
-            # 非战斗帧」；证据在战斗线程结束确认完成后立即收集，返程
-            # 交接省时（实测 2026-10-24 战斗结束→开背包恒 2s，根因为
-            # 全区域 OCR 拖晚确认循环进入，门开时证据才 1 轮、还需补
-            # 1 轮 ~1.9s）
+            # 战斗结束转换帧：不再在此提前做任务消失确认——直接落到下方
+            # 正常轮询。多杀任务（抓鬼 7 杀等）战后任务仍在追踪，同一帧
+            # 即可检出签名变化，省掉一次消失确认 OCR + 0.5s 空转
+            # （2026-12-26 抓鬼战斗结束→点击追踪 5s 优化）；任务消失仍由
+            # 下方 task2 is None 分支走快速消失确认（首轮证据复用本帧
+            # 面板 OCR、战后快路径标志同原逻辑）。战斗帧已由循环头部
+            # 拦截，走到此处即「战斗线程确认结束后的首个非战斗帧」。
+            just_ended = False  # 本帧是否战斗结束后的首个非战斗帧
             if was_battle:
                 was_battle = False
                 last_poll_items = None
                 last_poll_img = None
+                changed_once = False  # 战前残留的变化确认状态作废
+                just_ended = True
                 # 战斗结束回调（默认 None 零开销）：须先于任务消失确认
                 # ——死亡落轮回司时追踪面板可能被游戏收起，直接走消失
                 # 确认会误判本轮完成为胜利（2026-11-11 修罗日志实测）
@@ -1863,25 +1885,6 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                             return False, "战斗结束判定为战斗失败"
                     except Exception as e:
                         log(f"[{prefix}] battle_end_handler 异常: {e}", "WARN")
-                # 战斗结束路径：面板消失即视为任务消失（用户 2026-11-11
-                # 确认：战斗结束后任务追踪会消失，随即应打开背包返程）；
-                # 跳过遮挡检查（返程快路径，对话由 _task_gone_dialog_guard
-                # 兜底，省 ~0.55s）。剧情过渡容忍时不走快路径（面板缺席
-                # 不是完成证据，回正常轮询处理对话）
-                if not _absent_tolerated(img) \
-                        and _confirm_task_gone(
-                            win, title, fallback_keywords, first_img=img,
-                            polls=_gone_polls(), check_occluders=False):
-                    if _task_gone_dialog_guard(win, extra_dialog_handler,
-                        tpl_gate=dialog_tpl_gate,
-                        extra_gate=dialog_extra_gate):
-                        changed_once = False
-                        continue
-                    if not task_seen:
-                        return False, f"任务从未出现在追踪面板（跟踪 {rounds} 次点击，领取可能失败）"
-                    return True, f"任务已从任务追踪中消失（本轮跟踪 {rounds} 次点击）"
-                changed_once = False  # 任务仍在（遭遇战结束）或未决：回正常轮询
-                continue
             # 帧全等复用：与上一轮询帧完全相同时复用其 OCR 结果（RapidOCR
             # 同输入输出确定，逐字等价；静止帧省一次双区域 OCR ~1.2s）。
             # 行走中整帧全等比必不命中（世界像素持续变化），用位置文字区
@@ -1898,14 +1901,22 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             if last_poll_items is not None and not walking \
                     and _frames_equal(img_np_poll, last_poll_img):
                 items, img_np = last_poll_items
+                first_track_items = None
             else:
                 # 面板差分门（见 task_tracker.TrackGate）：移动场景整帧
                 # 比对不适用（上一步行走判定已跳过），面板核心静止即复用
                 # 面板 OCR 结论；对话框区域逐轮 OCR（对话随时可能出现，
                 # 移动世界像素持续变化、差分门不适用）
+                now_poll = time.time()
+                force_refresh = now_poll < post_battle_burst_until
+                if not force_refresh and post_battle_burst_until:
+                    post_battle_burst_until = 0.0
                 track_items = track_gate.ocr(
                     img_np_poll, skip_when_absent=not panel_absent_gone,
-                    walking=walking)
+                    walking=walking, force=force_refresh)
+                first_track_items = (track_items
+                                     if getattr(track_gate, "region", None)
+                                     is not None else None)
                 if dialog_tpl_gate and dialog_ocr_skip(img, win) \
                         and not (dialog_extra_gate is not None
                                  and dialog_extra_gate(img)):
@@ -1983,7 +1994,9 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
                     continue
                 if _confirm_task_gone(win, title, fallback_keywords,
                     first_img=img, polls=_gone_polls(),
-                    low_contrast_recheck=True):
+                    low_contrast_recheck=not just_ended,
+                    check_occluders=not just_ended,
+                    first_items=first_track_items):
                     if _task_gone_dialog_guard(win, extra_dialog_handler,
                         tpl_gate=dialog_tpl_gate,
                         extra_gate=dialog_extra_gate):

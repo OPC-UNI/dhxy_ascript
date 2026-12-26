@@ -338,10 +338,6 @@ class SettingsApiMixin(ControlHost):
         """抓鬼设置变更：保存暂离超时（分钟）。"""
         return settings_module.save_zhuagui_kick_away_minutes(value)
 
-    def save_zhuagui_manual_nav(self, on):
-        """抓鬼设置变更：保存兼容无快捷寻路（手动寻路）开关状态。"""
-        return settings_module.save_zhuagui_manual_nav(on)
-
     def save_zhuagui_min(self, value):
         """抓鬼设置变更：保存最少人数。"""
         return settings_module.save_zhuagui_min(value)

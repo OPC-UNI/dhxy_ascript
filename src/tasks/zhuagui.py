@@ -1,4 +1,4 @@
-"""抓鬼任务自动化（模式基本同修罗，2026-12-22 免费版实机验证流程）。
+"""抓鬼任务自动化（模式基本同修罗，2026-12-22 实机验证流程）。
 
 流程：续跑检查 → 地府 (36,54) 点领取模板 zhuagui_lingqu.png
 → 对话框点「我来帮你（支持伙伴助战）」→ 校验「抓鬼任务」进追踪面板
@@ -23,7 +23,7 @@ follow extras 在开打对话框处理之前运行；暗雷动作命中也置位
 战斗失败（落轮回司）→ 队长地图寻路走回地府领取点直接重新领取
 （**无取消任务流程**，用户 2026-12-22 确认），非队长转
 保持模式 + 自动归队。自动巫医走洛阳城共享流程（wuyi_flow）；自动修理
-复用 repair；「兼容无快捷寻路」仅预留开关（手动寻路链路二期实现）。
+复用 repair。
 """
 import re
 import time
@@ -34,6 +34,7 @@ from PIL import Image  # 对话框区域 2x 放大重识别（开打选项 OCR �
 
 from ..core.app_utils import (human_click, log, move_away, norm_text)
 from ..core import app_utils
+from ..core import user_data
 from ..device import task_tracker
 from ..device import map as game_map
 from ..device import team
@@ -52,9 +53,9 @@ from ..core.settings import (load_task_counts, load_zhuagui_settings,
                              load_zhuagui_wuyi_interval,
                              load_zhuagui_auto_repair,
                              load_zhuagui_repair_interval,
-                             load_zhuagui_tab_group,
-                             load_zhuagui_manual_nav)
+                             load_zhuagui_tab_group)
 from ..workflows.team_flow import TeamFlow
+from ..workflows import team_flow
 from ..workflows import return_flow
 from ..workflows import claim_flow
 from ..workflows import wuyi_flow  # 洛阳城巫医自动医治（跨任务共享）
@@ -67,8 +68,8 @@ from ..device.dialog_common import (PositionStillness,
                             _norm_dialog_present,
                             dialog_frame_score)
 
-# 任务模式与追踪面板标题（2026-12-22 实机：追踪标题「抓鬼任务[日常任务]」，
-# 经典版为「抓鬼任务[常规玩法]」——匹配串只取任务名，两版本都命中）
+# 任务模式与追踪面板标题（2026-12-22 实机：追踪标题「抓鬼任务[常规玩法]」
+# ——匹配串只取任务名）
 TASK_MODE = "抓鬼"
 TASK_TITLE = "抓鬼任务"
 # has_task 兜底匹配串：标题整行被区域 OCR 漏检时用内容链接行
@@ -102,6 +103,24 @@ CLAIM_DIALOG_OPTION = "我来帮你（支持伙伴助战）"  # 2026-12-22 实�
 CLAIM_OPTION_TAIL = "我来帮你"                  # 换行/漏字兜底
 CLAIM_OPTION_NEEDLES = (norm_text(CLAIM_DIALOG_OPTION),
                         norm_text(CLAIM_OPTION_TAIL))
+# 经典版钟馗菜单（2026-12-26 用户实机截图）：有未领奖励时点击领取模板
+# 弹出「能者很多…做的不错！加油！」对话框，选项为
+# 「领取奖励（请预留2个道具栏空位）/ 驱邪捉鬼 / 我只是路过」——先点
+# 领取奖励，接受/继续任务选项「驱邪捉鬼」等价「我来帮你」
+CLAIM_REWARD_OPTION = "领取奖励"
+CLAIM_REWARD_NEEDLES = (norm_text(CLAIM_REWARD_OPTION),)
+CLAIM_ACCEPT_MENU_OPTION = "驱邪捉鬼"
+CLAIM_ACCEPT_MENU_NEEDLES = (norm_text(CLAIM_ACCEPT_MENU_OPTION),)
+# 队员暂离未归队确认对话框（2026-12-26 用户实机截图）：
+# 「少侠还有队员暂离未归队，是否等待其归队后再领取任务？」选项
+# 继续领取 / 等待队员归队 —— 点「等待队员归队」并执行组员归队
+CLAIM_AWAY_TEXT = "少侠还有队员暂离未归队"
+CLAIM_AWAY_OPTION = "等待队员归队"
+CLAIM_AWAY_NEEDLES = (norm_text(CLAIM_AWAY_OPTION),)
+# 入口对话框出现判定/选项仍场复查用：任意已知领取页绿色选项
+CLAIM_ANY_OPTION_NEEDLES = (CLAIM_OPTION_NEEDLES + CLAIM_REWARD_NEEDLES
+                            + CLAIM_ACCEPT_MENU_NEEDLES
+                            + CLAIM_AWAY_NEEDLES)
 CLAIM_OPTION_CACHE_KEY = "zhuagui_claim_option"
 CLAIM_ARRIVE_TIMEOUT = 90
 CLAIM_NEAR_BTN_GRACE = 3.0
@@ -121,6 +140,14 @@ TEAM_CONFIRM_TEXT = ""
 TEAM_CONFIRM_ACCEPT = "确定"
 TEAM_CONFIRM_DECLINE = "我再想想"
 _CLAIM_COUNT_RE = re.compile(re.escape("今日已完成次数") + r"\s*[:：]?\s*(\d+)")
+# 追踪面板本轮进度行「目前次数：[x/7]」（经典版）：
+# 启动续跑已有任务时对账击杀进度用（OCR 可能丢括号/斜杠，见解析兜底）
+_TRACK_COUNT_RE = re.compile(
+    r"目前次数[^\d]{0,4}(\d+)\s*[/／]\s*(\d+)")
+# 本轮进度基线持久化（按角色 state.json，与 task_progress 同库）：
+# {date, base_done}——领取新任务/续跑对账时写入，轮完成清空。用于
+# 启动续跑已有任务（如 3/7）时只补未计入的击杀、不重复计数。
+_ZHUAGUI_ROUND_KEY = "zhuagui_round_state"
 
 # ---- 领取前队伍检查 ----
 TEAM_CHECK_RETRY_INTERVAL = 10
@@ -152,8 +179,166 @@ _returned_last_round = False
 _claim_arrived_by_walk = False
 _claim_task_filter_on = None
 _claim_map_kept_open = False
+_claim_away_last_at = 0.0        # 领取暂离确认对话框最近处理时间（防重复点击/归队）
+_progress_max = None            # 进度上限（run_loop 设置；击杀进度显示用）
 _arrival_still = PositionStillness()
 _lunhuisi_retry_count = 3
+
+# 抓鬼一轮 7 杀（用户 2026-12-25 确认；2026-12-26 进度口径：任务次数
+# 设置按「击杀数」计——一轮杀 7 次进度 +7，不再按整轮 +1）
+KILLS_PER_ROUND = 7
+
+
+def _record_kill_progress(win):
+    """抓鬼击杀进度 +1（一次战斗胜利=1 杀；任务次数按击杀数口径）。
+
+    计数来源选择战斗次数（而非任务追踪「目前次数」）：战斗结束回调
+    _on_battle_end 非战败路径每场调用一次（零额外截图/OCR），击杀后
+    立即持久化今日进度并同步悬浮层进度与统计轮次（与 300环 record_rounds
+    同口径：进度单位与统计轮次一致），跨重启/中途失败不丢已杀次数。
+    返回更新后的今日进度；记录异常不阻断战斗流程。
+    """
+    try:
+        cur = app_utils.task_progress_done(win, TASK_MODE) + 1
+        app_utils.task_progress_add(win, TASK_MODE, cur)
+        try:
+            debug_overlay.record_rounds(1)
+        except Exception:
+            pass
+        total = _progress_max if _progress_max else "∞"
+        debug_overlay.set_progress(f"{cur}/{total}")
+        log(f"[抓鬼] 击杀进度 +1（今日 {cur}/{total}）", "INFO")
+        return cur
+    except Exception as e:
+        log(f"[抓鬼] 击杀进度记录异常: {e}", "WARN")
+        try:
+            return app_utils.task_progress_done(win, TASK_MODE)
+        except Exception:
+            return 0
+
+
+def _zhuagui_role(win):
+    """当前角色 ID（state.json 分角色键；失败返回 None=默认角色）。"""
+    try:
+        return user_data.role_id_from_char_key(app_utils.char_key(win))
+    except Exception:
+        return None
+
+
+def _round_state_get(win):
+    """读取当天抓鬼本轮进度基线 base_done；无记录/跨天返回 None。"""
+    today = time.strftime("%Y-%m-%d")
+    try:
+        entry = user_data.get_state(
+            _ZHUAGUI_ROUND_KEY, _zhuagui_role(win), None)
+    except Exception:
+        entry = None
+    if not isinstance(entry, dict) or entry.get("date") != today:
+        return None
+    try:
+        return int(entry.get("base_done"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _round_state_set(win, base_done):
+    """记录/清空当天抓鬼本轮进度基线（base_done=None 清空）。"""
+    today = time.strftime("%Y-%m-%d")
+    entry = None if base_done is None \
+        else {"date": today, "base_done": int(base_done)}
+    try:
+        user_data.set_state(_ZHUAGUI_ROUND_KEY, entry, _zhuagui_role(win))
+    except Exception as e:
+        log(f"[抓鬼] 轮次进度基线持久化失败: {e}", "WARN")
+
+
+def _parse_tracker_progress(items):
+    """从追踪面板 OCR 行解析「目前次数：[x/7]」→ (x, total) 或 None。"""
+    for txt, _rect, score in (items or []):
+        if score is not None and score < 0.55:
+            continue
+        plain = re.sub(r"\s+", "", txt or "")
+        if "目前次数" not in plain:
+            continue
+        m = _TRACK_COUNT_RE.search(plain)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+        # OCR 丢标点：目前次数：[3/7] 读成「目前次数37」/「目前次数3」等
+        tail = plain.split("目前次数", 1)[1]
+        digits = re.sub(r"\D", "", tail)
+        if len(digits) >= 2 and digits[-1] == "7" \
+                and digits[-2] in "1234567":
+            return int(digits[-2]), 7
+        if len(digits) == 1 and digits in "1234567":
+            return int(digits), 7
+    return None
+
+
+def _read_tracker_progress(win):
+    """读取当前追踪面板「目前次数：[x/7]」；区域 OCR 失败回退 2x 任务块。"""
+    img = win.capture(force_activate=False)
+    if img is None:
+        return None
+    try:
+        items, _ = task_tracker.ocr_track(img)
+    except Exception:
+        items = []
+    prog = _parse_tracker_progress(items)
+    if prog is not None:
+        return prog
+    try:
+        zitems = task_tracker.ocr_task_block_zoom(np.asarray(img))
+        return _parse_tracker_progress(zitems)
+    except Exception:
+        return None
+
+
+def _reconcile_existing_task_progress(win):
+    """启动续跑已有抓鬼任务：按追踪「目前次数：[x/7]」对账击杀进度。
+
+    启动时已有任务（如已在 3/7 = 本轮已杀 2 只）：战斗计数只统计本
+    进程后续战斗，会漏计启动前已完成的击杀——以追踪面板本轮进度为准：
+    - 持久化有本轮基线 base_done（本脚本领取/上次对账写入）：本轮应有
+      done = base_done + (x-1)，仅在持久化 done 落后时补差（落盘丢失
+      自愈、已计过不重复计）；
+    - 无基线（首次启动已有任务，非本脚本领取）：把本轮已杀 x-1 补进
+      今日进度并记录 base_done；
+    - done 超前（基线过期/跨轮残留）：按 base_done = done - (x-1) 重锚，
+      不再补记。
+    返回 (x, total, 补记数) 或 None（未读到进度行）。
+    """
+    prog = _read_tracker_progress(win)
+    if prog is None:
+        log("[抓鬼] 已有任务但未读到「目前次数：[x/7]」，跳过击杀进度对账",
+            "WARN")
+        return None
+    x, total = prog
+    kills = max(0, x - 1)
+    done = app_utils.task_progress_done(win, TASK_MODE)
+    base = _round_state_get(win)
+    if base is None:
+        base = done
+        added = kills
+    else:
+        target = base + kills
+        if target > done:
+            added = target - done
+        else:
+            added = 0
+            if target < done:
+                base = done - kills  # done 超前：重锚基线
+    if added:
+        done += added
+        app_utils.task_progress_add(win, TASK_MODE, done)
+        total_text = _progress_max if _progress_max else "∞"
+        try:
+            debug_overlay.set_progress(f"{done}/{total_text}")
+        except Exception:
+            pass
+    _round_state_set(win, base)
+    log(f"[抓鬼] 续跑已有任务：追踪进度 {x}/{total}（本轮已杀 {kills}），"
+        f"今日击杀进度 {done}（补记 {added}）", "SYS")
+    return x, total, added
 
 # ---- 返程（任务储物格 → 三界符右键 → 回地府；共享 return_flow） ----
 RETURN_ICON = "zhuagui_huichengfu.png"
@@ -191,6 +376,103 @@ def _click_claim_option(win, items, img_np, learn=True):
         prefix="[抓鬼]", cache_key=CLAIM_OPTION_CACHE_KEY, learn=learn)
 
 
+def _click_claim_menu_option(win, items, img_np):
+    """经典版钟馗菜单：点击「驱邪捉鬼」（接受/继续任务；不写领取缓存，
+    与「我来帮你」选项位置/文案不同，禁跨弹窗复用缓存）。"""
+    return claim_flow.click_claim_option(
+        win, items, img_np, needles=CLAIM_ACCEPT_MENU_NEEDLES,
+        prefix="[抓鬼]", cache_key=None)
+
+
+def _click_claim_reward(win, items, img_np):
+    """经典版钟馗菜单：点击「领取奖励（请预留2个道具栏空位）」。"""
+    return claim_flow.click_claim_option(
+        win, items, img_np, needles=CLAIM_REWARD_NEEDLES,
+        prefix="[抓鬼]", cache_key=None)
+
+
+def _wait_dialog_closed(win, timeout=3.0):
+    """短等当前标准对话框关闭（点选项后消失；模态对话框在场时不能进行
+    切 Tab/开队伍面板等组号操作）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        img = win.capture(force_activate=False)
+        if img is None:
+            time.sleep(0.3)
+            continue
+        if dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _wait_strip_away_cleared(win, expect_max,
+                             timeout=team_flow.STRIP_AWAY_CLEAR_TIMEOUT):
+    return team_flow.wait_strip_away_cleared(
+        win, expect_max, timeout=timeout,
+        interval=team_flow.STRIP_AWAY_POLL_INTERVAL,
+        is_battle_fn=is_in_battle_frame)
+
+
+def _handle_strip_away(win, img=None, stage=""):
+    """条状区暂离检测 → 队伍信息检查 → 组号切 Tab 点归队 → 等归队生效。
+
+    触发点：战斗结束胜利路径（_on_battle_end）、领取任务前（run_loop）
+    与领取对话框提示队员暂离未归队时。共享实现在 workflows/team_flow.py；
+    返回 (是否检测到暂离, 描述)；异常吞掉只告警，不阻断主流程。
+    """
+    return team_flow.handle_strip_away(
+        win, prefix="抓鬼", stage=stage, img=img,
+        is_battle_fn=is_in_battle_frame,
+        wait_cleared_fn=_wait_strip_away_cleared)
+
+
+def _rejoin_away_members(win, stage="队员暂离"):
+    """组号队员暂离归队：优先条状区归队 pass（_handle_strip_away）；
+    条状区未点到归队按钮时回退队伍面板暂离名单 + 队员 Tab「回归队伍」。"""
+    detected, info = _handle_strip_away(win, stage=stage)
+    if detected:
+        log(f"[抓鬼][{stage}] 条状区暂离归队: {info}", "SYS")
+        if "已点击" in info:
+            return
+    if not tab_group.active():
+        log(f"[抓鬼][{stage}] 未执行组号归队（{info}）", "INFO")
+        return
+    try:
+        ok, away, info2 = team.scan_away_members(win)
+        names = [n for _i, n, _r in (away or []) if n]
+        if not ok or not names:
+            log(f"[抓鬼][{stage}] 队伍暂离检查: {info2}", "INFO")
+            return
+        log(f"[抓鬼][{stage}] 队伍暂离名单: {info2}", "SYS")
+        done, pass_info, _matched = tab_group.member_rejoin_pass(win, names)
+        log(f"[抓鬼][{stage}] 组号归队: {pass_info or f'已归队 {done} 名'}",
+            "SYS" if done else "WARN")
+    except Exception as e:
+        log(f"[抓鬼][{stage}] 暂离归队异常: {e}", "WARN")
+
+
+def _handle_claim_away_dialog(win, items, img_np):
+    """领取提示队员暂离未归队确认对话框：点「等待队员归队」→ 等对话框
+    关闭 → 执行组号队员归队。命中返回 True（调用方中止本轮领取重领）。"""
+    global _claim_away_last_at
+    if not _norm_dialog_present(items, CLAIM_AWAY_TEXT):
+        return False
+    now = time.time()
+    if now - _claim_away_last_at < 5.0:
+        return True  # 刚处理过（归队走回中）：本轮不重复点击/归队
+    _claim_away_last_at = now
+    if not _click_green_option_once(win, items, img_np, CLAIM_AWAY_OPTION,
+                                    prefix="抓鬼"):
+        return False
+    log("[抓鬼] 领取提示队员暂离未归队，已点击「等待队员归队」", "SYS")
+    if not _wait_dialog_closed(win):
+        log("[抓鬼] 点击「等待队员归队」后对话框未关闭，仍继续执行归队",
+            "WARN")
+    _rejoin_away_members(win, stage="领取暂离")
+    return True
+
+
 def _task_block_region(img_np):
     return task_tracker.task_block_region(img_np)
 
@@ -206,7 +488,8 @@ def _task_in_tracker_zoom(img):
         for txt, _, score in items2:
             if score < 0.55:
                 continue
-            if TASK_TITLE in txt or any(ft in txt for ft in TASK_FALLBACK_TEXTS):
+            if task_tracker.title_hit(txt, TASK_TITLE) \
+                    or any(ft in txt for ft in TASK_FALLBACK_TEXTS):
                 return True
     except Exception:
         pass
@@ -453,7 +736,7 @@ def _relocate_to_claim_spot(win):
 
 
 def _wait_claim_entry(win, timeout, allow_auto_dialog=False,
-                      auto_dialog_needles=CLAIM_OPTION_NEEDLES):
+                      auto_dialog_needles=CLAIM_ANY_OPTION_NEEDLES):
     """等待领取入口（任务标记模板）出现，返回 (pt, 来源) 或 (None, None)。"""
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -489,7 +772,7 @@ def _entry_dialog_guard(win, items, img_np):
 def _click_entry_ensuring_dialog(win, allow_auto_dialog=False):
     """点击领取入口（任务标记）并确保对话框出现（共享重试骨架）。"""
     return claim_flow.click_entry_ensuring_dialog(
-        win, log_tag="[抓鬼]", option_needles=CLAIM_OPTION_NEEDLES,
+        win, log_tag="[抓鬼]", option_needles=CLAIM_ANY_OPTION_NEEDLES,
         option_cache_key=CLAIM_OPTION_CACHE_KEY,
         allow_auto_dialog=allow_auto_dialog,
         wait_entry_fn=_wait_claim_entry,
@@ -519,9 +802,12 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
                 ignore_existing=False):
     """在地府领取点附近领取抓鬼任务（前提：已走到领取点附近）。
 
-    点击领取模板 → 对话框点「我来帮你（支持伙伴助战）」→ 校验
-    「抓鬼任务」进入追踪面板。领取后 3 条系统提示框自动消失不阻断流程；
-    实机未见「今日已完成次数」文案（保留解析兼容）。返回 (ok, 描述, 校验帧)。
+    点击领取模板 → 对话框选项分流（2026-12-26 经典版实机补充）：
+    - 「我来帮你（支持伙伴助战）」或经典版钟馗菜单「驱邪捉鬼」→ 接受；
+    - 有未领奖励时对话框为「领取奖励（请预留2个道具栏空位）/ 驱邪捉鬼 /
+      我只是路过」→ 先点「领取奖励」，再处理后续选项/重新点击入口；
+    - 「少侠还有队员暂离未归队…」→ 点「等待队员归队」并执行组员归队。
+    接受后校验「抓鬼任务」进入追踪面板。返回 (ok, 描述, 校验帧)。
     """
     global _claim_map_kept_open
     img0 = win.capture(force_activate=False)
@@ -542,7 +828,7 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
         and _claim_task_filter_on is not False
     seen = None
     if auto_dialog_ok:
-        seen = claim_flow.wait_auto_claim_dialog(win, CLAIM_OPTION_NEEDLES)
+        seen = claim_flow.wait_auto_claim_dialog(win, CLAIM_ANY_OPTION_NEEDLES)
         if seen is not None:
             log("[抓鬼] 小地图走位到达后任务对话框已自动弹出，"
                 "跳过入口点击直接处理选项", "SYS")
@@ -552,62 +838,75 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
         if not ok:
             return False, info, None
     t_opt = time.time()
-    used_cached = False
-    if seen is None:
-        used_cached = app_utils.high_perf_click(
-            win, CLAIM_OPTION_CACHE_KEY, "领取选项", prefix="[抓鬼] ")
-    if not used_cached:
-        claimed = False
-        if seen is not None:
-            items, img_np = seen
-            claimed = _click_claim_option(win, items, img_np)
-            if claimed:
-                t_opt = time.time()
-        polls = 0
-        deadline = time.time() + CLAIM_DIALOG_TIMEOUT
-        while not claimed and time.time() < deadline:
+    claimed = False
+    reward_clicked = False
+    polls = 0
+    deadline = time.time() + CLAIM_DIALOG_TIMEOUT
+    pending = seen
+    while not claimed and time.time() < deadline:
+        img = None
+        if pending is not None:
+            items, img_np = pending
+            pending = None
+        else:
             img = win.capture(force_activate=False)
             if img is None:
                 time.sleep(0.3)
                 continue
             items, img_np = game_map.ocr_regions(
                 img, (task_tracker.DIALOG_REGION,))
-            confirm = _handle_team_confirm(win, items, img_np)
-            if confirm == "declined":
-                if allow_fill:
-                    log("[抓鬼] 领取被拒：队伍人数不足，进入监控补人循环",
-                        "WARN")
-                    _monitor_team_and_fill(
-                        win, create_if_missing=create_team_if_missing)
-                    return False, "队伍已补齐（监控循环判定），下轮重试领取", None
-                return False, ("队伍人数不足，已点「我再想想」"
-                               "（检查队伍开关关闭，不补人）"), None
-            if _handle_team_warning(win, items, img_np):
-                if allow_fill:
-                    log("[抓鬼] 领取被拒：队伍人数不足，进入监控补人循环",
-                        "WARN")
-                    _monitor_team_and_fill(
-                        win, create_if_missing=create_team_if_missing)
-                    return False, "队伍已补齐（监控循环判定），下轮重试领取", None
-                return False, "队伍人数不足，提示对话框已关闭", None
-            claimed = _click_claim_option(win, items, img_np)
-            if claimed:
-                t_opt = time.time()
-            polls += 1
-            if not claimed and polls % 4 == 0 \
-                    and task_tracker.has_task(win, TASK_TITLE,
-                                              TASK_FALLBACK_TEXTS):
-                claimed = True
+        confirm = _handle_team_confirm(win, items, img_np)
+        if confirm == "declined":
+            if allow_fill:
+                log("[抓鬼] 领取被拒：队伍人数不足，进入监控补人循环",
+                    "WARN")
+                _monitor_team_and_fill(
+                    win, create_if_missing=create_team_if_missing)
+                return False, "队伍已补齐（监控循环判定），下轮重试领取", None
+            return False, ("队伍人数不足，已点「我再想想」"
+                           "（检查队伍开关关闭，不补人）"), None
+        if _handle_team_warning(win, items, img_np):
+            if allow_fill:
+                log("[抓鬼] 领取被拒：队伍人数不足，进入监控补人循环",
+                    "WARN")
+                _monitor_team_and_fill(
+                    win, create_if_missing=create_team_if_missing)
+                return False, "队伍已补齐（监控循环判定），下轮重试领取", None
+            return False, "队伍人数不足，提示对话框已关闭", None
+        if _handle_claim_away_dialog(win, items, img_np):
+            return False, ("队员暂离未归队：已点「等待队员归队」并执行"
+                           "组员归队，重新领取"), None
+        if not reward_clicked and _click_claim_reward(win, items, img_np):
+            reward_clicked = True
+            t_opt = time.time()
+            log("[抓鬼] 点击领取模板出现奖励菜单，已点击「领取奖励」", "SYS")
+            deadline = time.time() + CLAIM_DIALOG_TIMEOUT
             time.sleep(0.3)
-        if not claimed:
-            return False, "领取对话框处理失败", None
+            continue
+        claimed = _click_claim_option(win, items, img_np)
+        if not claimed and _click_claim_menu_option(win, items, img_np):
+            claimed = True
+            log("[抓鬼] 经典版钟馗菜单：已点击「驱邪捉鬼」", "SYS")
+        if claimed:
+            t_opt = time.time()
+        polls += 1
+        if not claimed and polls % 4 == 0 \
+                and task_tracker.has_task(win, TASK_TITLE,
+                                          TASK_FALLBACK_TEXTS):
+            claimed = True
+        if not claimed and reward_clicked and img is not None \
+                and dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
+            # 领奖后 NPC 对话关闭：下一轮重新点击领取入口走完整领取
+            return False, "已点击「领取奖励」，领取对话框已关闭，重试领取", None
+        time.sleep(0.3)
+    if not claimed:
+        return False, "领取对话框处理失败", None
     _close_kept_claim_map(win)
     deadline = time.time() + (CLAIM_VERIFY_WAIT_STALE if pre_sig is not None
                               else CLAIM_VERIFY_WAIT)
     count = None
     found_frame = None
     polls = 0
-    option_seen = False
     track_gate = task_tracker.TrackGate(min_interval=0.0)
     while time.time() < deadline:
         img = win.capture(force_activate=False)
@@ -615,7 +914,7 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
             time.sleep(1.0)
             continue
         polls += 1
-        need_dialog = polls <= 2 or used_cached
+        need_dialog = polls <= 2
         if not need_dialog and dialog_frame_score(img) >= DIALOG_FRAME_THRESHOLD:
             need_dialog = True
         track_items = track_gate.ocr(img, skip_when_absent=True)
@@ -660,16 +959,9 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
                     win, create_if_missing=create_team_if_missing)
                 return False, "队伍已补齐（监控循环判定），下轮重试领取", None
             return False, "队伍人数不足，提示对话框已关闭", None
-        if used_cached:
-            if _find_claim_option(items, img_np) is not None:
-                option_seen = True
-                app_utils.fixed_pos_clear(CLAIM_OPTION_CACHE_KEY)
-                log("[抓鬼] 缓存坐标未点中领取选项（选项仍在），"
-                    "清除缓存改识别补点", "WARN")
-                _click_claim_option(win, items, img_np, learn=False)
-                used_cached = False
-            elif option_seen:
-                used_cached = False
+        if _handle_claim_away_dialog(win, items, img_np):
+            return False, ("队员暂离未归队：已点「等待队员归队」并执行"
+                           "组员归队，重新领取"), None
         if polls >= 2 \
                 and not task_tracker.has_task_in(
                     items, img_np, TASK_TITLE, TASK_FALLBACK_TEXTS) \
@@ -685,10 +977,6 @@ def _claim_task(win, allow_fill=False, create_team_if_missing=False,
     if found_frame is not None:
         tail = f"（今日已完成次数：{count}）" if count is not None else ""
         return True, f"抓鬼任务已领取{tail}", found_frame
-    if used_cached:
-        app_utils.fixed_pos_clear(CLAIM_OPTION_CACHE_KEY)
-        log("[抓鬼] 缓存坐标点击后任务未进追踪，已清除领取选项缓存"
-            "（下一轮识别重学）", "WARN")
     ok2, info2 = _relocate_to_claim_spot(win)
     if not ok2:
         log(f"[抓鬼] {info2}", "WARN")
@@ -711,6 +999,13 @@ _fight_fb_last_at = 0.0
 def _click_fight_option_fallback(win, items, img_np):
     """「妖孽，受死吧」选项偶发未被区域 OCR 检出时的 2x 放大兜底。"""
     global _fight_fb_last_at
+    # 任务提示对话框「各位且去<地图>的(x,y)找到<目标>，降服超度它吧」
+    # 不是开打对话（点追踪绿字链接会重放该对话）：2x 放大重识别
+    # 必不命中开打选项却白烧 ~0.95s，直接跳过（2026-12-26 抓鬼）。
+    if any(s >= 0.55 and r[0] >= task_tracker.PANEL_MAX_X
+           and ("降服超度" in t or "各位且去" in t)
+           for t, r, s in (items or [])):
+        return False
     has_story = any(s >= 0.55 and r[0] >= task_tracker.PANEL_MAX_X
                     and r[2] - r[0] >= 120
                     and not task_tracker.is_green_text(img_np, r)
@@ -836,6 +1131,10 @@ def _on_battle_end(win, img=None):
         log(f"[抓鬼] 战斗结束落点在轮回司 "
             f"（{pos[0]}[{pos[1]},{pos[2]}]），判定战斗失败", "WARN")
         return True
+    # 非战败：一次战斗胜利 = 1 杀，击杀进度 +1（任务次数按击杀数口径）
+    _record_kill_progress(win)
+    # 条状区暂离检测与组号归队（战后兜底，领取前还会再查一次）
+    _handle_strip_away(win, img=img, stage="战后")
     return False
 
 
@@ -970,7 +1269,7 @@ def run_loop(win, cycle_interval=1.0):
     global _fight_via_kanda, _battle_failed_reason, _battle_recovery_pending, \
         _team_checked, _task_gone_last_round, \
         _returned_last_round, _shout_text, _rejoin_deferred, \
-        _reclaim_after_failure, _fight_cached_used
+        _reclaim_after_failure, _fight_cached_used, _progress_max
     _fight_via_kanda = False
     _battle_failed_reason = None
     _battle_recovery_pending = False
@@ -982,11 +1281,10 @@ def run_loop(win, cycle_interval=1.0):
     _fight_cached_used = False
     _anlei.reset_anlei_state()  # 暗雷状态机复位（防上一任务/上一轮残留）
     max_rounds = load_task_counts().get(TASK_MODE, 0)
-    log(f"[抓鬼] 任务次数上限: {max_rounds if max_rounds > 0 else '不限'}", "SYS")
+    _progress_max = max_rounds if max_rounds > 0 else None
+    log(f"[抓鬼] 任务次数上限: {max_rounds if max_rounds > 0 else '不限'}"
+        f"（按击杀数计，一轮 {KILLS_PER_ROUND} 杀）", "SYS")
     check_team = load_zhuagui_check_team()
-    manual_nav = load_zhuagui_manual_nav()
-    log(f"[抓鬼] 兼容无快捷寻路: {manual_nav}（抓鬼手动寻路链路二期实现，"
-        "当前仅保留开关）", "SYS")
     auto_wuyi = load_zhuagui_auto_wuyi()
     wuyi_interval = max(1, load_zhuagui_wuyi_interval())
     log(f"[抓鬼] 自动巫医: {'开' if auto_wuyi else '关'}"
@@ -1075,6 +1373,7 @@ def run_loop(win, cycle_interval=1.0):
             log(f"[抓鬼] 组号队长战斗动作: 人物 {acts['char']}，"
                 f"召唤兽 {acts['beast']}", "SYS")
     round_no = 0
+    resumed_checked = False  # 启动续跑已有任务的进度对账只做一次
     while True:
         round_no += 1
         log(f"[抓鬼] ==== 第 {round_no} 轮 ====", "SYS")
@@ -1098,11 +1397,11 @@ def run_loop(win, cycle_interval=1.0):
             if status == "completed":
                 _battle_recovery_pending = False
                 log(f"[抓鬼] {rinfo}", "SYS")
-                done += 1
-                app_utils.task_progress_add(win, TASK_MODE, done)
+                _record_kill_progress(win)  # 战败前该场未计入击杀，补记 1
+                done = app_utils.task_progress_done(win, TASK_MODE)
+                _round_state_set(win, None)  # 本轮结束：清空本轮进度基线
                 total = max_rounds if max_rounds > 0 else "∞"
                 debug_overlay.set_progress(f"{done}/{total}")
-                debug_overlay.record_round()
                 log(f"[抓鬼] 本轮抓鬼任务完成（{done}/{total}）", "SYS")
                 if 0 < max_rounds <= done:
                     return f"已完成 {done} 次抓鬼任务，达到次数上限 {max_rounds}"
@@ -1117,12 +1416,20 @@ def run_loop(win, cycle_interval=1.0):
             task_present = _task_state(win)
         if task_present:
             log("[抓鬼] 任务追踪中已有抓鬼任务，直接跟踪", "SYS")
+            if not resumed_checked:
+                resumed_checked = True
+                # 启动时已有任务（如 3/7）：按追踪面板「目前次数」对账
+                # 本轮已杀击杀，补进今日进度且不重复计数
+                _reconcile_existing_task_progress(win)
             team.record_leader_status(True)
             _team_checked = True
         else:
             if _task_gone_last_round:
                 _task_gone_last_round = False
                 log("[抓鬼] 上一轮已确认任务完成，跳过任务检查，直接领取", "INFO")
+            # 领取前暂离检查（战斗结束检查的兜底，避免暂离遗漏/领任务
+            # 被「队员暂离未归队」对话框拦截；2026-12-26 接入组员归队）
+            _handle_strip_away(win, stage="领取前")
             reclaim_after_failure = _reclaim_after_failure
             _reclaim_after_failure = False
             just_returned = _returned_last_round
@@ -1209,6 +1516,8 @@ def run_loop(win, cycle_interval=1.0):
                 time.sleep(cycle_interval)
                 continue
             log(f"[抓鬼] {info}", "SYS")
+            # 新任务领取成功：记录本轮进度基线（启动续跑对账用）
+            _round_state_set(win, app_utils.task_progress_done(win, TASK_MODE))
             team.record_leader_status(True)
             _team_checked = True
             _fight_via_kanda = False
@@ -1225,6 +1534,7 @@ def run_loop(win, cycle_interval=1.0):
                 ok3, info3 = repair.auto_repair(
                     win, TASK_MODE, prefix="抓鬼")
                 log(f"[抓鬼][修理] {info3}", "SYS" if ok3 else "WARN")
+        round_start_done = app_utils.task_progress_done(win, TASK_MODE)
         ok, info = _follow_to_done(
             win, first_items=None if repair_round else claim_items)
         completed_via_failure = False
@@ -1244,6 +1554,7 @@ def run_loop(win, cycle_interval=1.0):
                 status, rinfo = _recover_battle_failure(win, check_team)
                 if status == "completed":
                     log(f"[抓鬼] {rinfo}", "SYS")
+                    _record_kill_progress(win)  # 战败前该场未计入击杀，补记 1
                     completed_via_failure = True
                 elif status == "reclaim":
                     log(f"[抓鬼] {rinfo}", "SYS")
@@ -1271,11 +1582,19 @@ def run_loop(win, cycle_interval=1.0):
                     time.sleep(cycle_interval)
                     continue
                 _returned_last_round = True
-        done += 1
-        app_utils.task_progress_add(win, TASK_MODE, done)
+        done = app_utils.task_progress_done(win, TASK_MODE)
+        if done <= round_start_done:
+            # 兜底：本轮完成但未经过战斗结束回调（如任务已完成残留态），
+            # 按一轮 7 杀补记
+            done = round_start_done + KILLS_PER_ROUND
+            app_utils.task_progress_add(win, TASK_MODE, done)
+            try:
+                debug_overlay.record_rounds(KILLS_PER_ROUND)
+            except Exception:
+                pass
         total = max_rounds if max_rounds > 0 else "∞"
+        _round_state_set(win, None)  # 本轮结束：清空本轮进度基线
         debug_overlay.set_progress(f"{done}/{total}")
-        debug_overlay.record_round()
         log(f"[抓鬼] 本轮抓鬼任务完成（{done}/{total}）", "SYS")
         if 0 < max_rounds <= done:
             return f"已完成 {done} 次抓鬼任务，达到次数上限 {max_rounds}"

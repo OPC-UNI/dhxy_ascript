@@ -14,6 +14,9 @@ from PIL import Image
 from src.device.dialog_common import SCREEN_CENTER_POS
 from src.tasks import lilian
 
+_REAL_IS_GREEN_TEXT = lilian.task_tracker.is_green_text
+_REAL_GREEN_OPTION_ROW_PRESENT = lilian.green_option_row_present
+
 
 class _Win:
     def capture(self, force_activate=False):
@@ -99,6 +102,24 @@ def test_claim_option_reject_success_dest_and_dismiss(monkeypatch):
     clicks.clear()
     assert lilian._dismiss_claim_success_dialog(_Win(), succ, img) is True
     assert clicks == [] and picked == ["阿三历练"]
+    # 框外整行绿字世界浮字（队友/NPC 名，对话区 OCR 会一并读入）不算选项：
+    # 仍点屏幕中间关闭并记日志（2026-12-26 阿三历练第 1~3 轮空转超时回归）
+    monkeypatch.setattr(lilian.task_tracker, "is_green_text",
+                        _REAL_IS_GREEN_TEXT)
+    monkeypatch.setattr(lilian, "green_option_row_present",
+                        _REAL_GREEN_OPTION_ROW_PRESENT)
+    arr = np.zeros((831, 1378, 3), np.uint8)
+    arr[380:400, 438:780] = (255, 255, 255)   # 框内正文行（白字）
+    arr[520:545, 600:680] = (0, 255, 0)       # 框外整行绿字浮字（y>框底）
+    mixed = [("巫医", [600, 520, 680, 545], 0.99),
+             ("各位且去大唐边境的（476，92），找", [438, 380, 780, 400], 0.99)]
+    called = []
+    monkeypatch.setattr(
+        lilian, "click_first_green_option",
+        lambda *a, **k: called.append(1) or (False, ""))
+    clicks.clear()
+    assert lilian._dismiss_claim_success_dialog(_Win(), mixed, arr) is True
+    assert clicks == [SCREEN_CENTER_POS] and called == []
     # 队伍平均等级过高提示：命中点屏关闭；成功提示不命中
     reject = [("您队伍的平均等级太高，把这个机会让给低等",
                [538, 422, 841, 442], 1.0),

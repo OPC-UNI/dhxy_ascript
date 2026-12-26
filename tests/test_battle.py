@@ -188,22 +188,12 @@ def _battle_frame():
     return np.zeros((831, 1378, 3), dtype=np.uint8)
 
 
-def test_cancel_auto_frame_never_clicks_unlocated_cancel(monkeypatch):
-    """自动模板达标但取消模板未达可点击阈值：不盲点弱匹配坐标。"""
-    clicks, _logs = _cancel_auto_env(monkeypatch, {
-        battle.AUTO_CANCEL_ICON: (0.40, (145, 780)),
-        battle.AUTO_ICON: (1.000, (1341, 678)),
-        battle.AUTO2_ICON: (0.435, (166, 40)),
-    })
-    assert battle._cancel_auto_frame(object(), _battle_frame()) is False
-    assert clicks == []
-
-
 def test_cancel_auto_frame_green_link_overrides_weak_gray(monkeypatch):
     """2026-11-28 捕捉环实机回归：取消自动灰模板=0.845，差 0.005 未达
     0.85 点击门（自动面板半透明、后景随战斗场景漂移，灰模板实测
     0.687~0.883），但面板「取消」绿字链接覆盖率 1.000——绿字路径须
-    点击取消，否则自动战斗抢走捕捉操作（21:04:56 实机）。"""
+    点击取消，否则自动战斗抢走捕捉操作（21:04:56 实机）。
+    自动模板达标但取消链接/模板都未达可点击阈值：不盲点弱匹配坐标。"""
     clicks, logs = _cancel_auto_env(monkeypatch, {
         battle.AUTO_CANCEL_ICON: (0.845, (76, 780)),
         battle.AUTO_ICON: (1.000, (1341, 678)),
@@ -212,6 +202,13 @@ def test_cancel_auto_frame_green_link_overrides_weak_gray(monkeypatch):
     assert battle._cancel_auto_frame(object(), _battle_frame()) is True
     assert clicks == [(76, 780)]
     assert any("取消链接覆盖率" in m for _lv, m in logs)
+    clicks, _logs = _cancel_auto_env(monkeypatch, {
+        battle.AUTO_CANCEL_ICON: (0.40, (145, 780)),
+        battle.AUTO_ICON: (1.000, (1341, 678)),
+        battle.AUTO2_ICON: (0.435, (166, 40)),
+    })
+    assert battle._cancel_auto_frame(object(), _battle_frame()) is False
+    assert clicks == []
 
 
 def test_cancel_auto_frame_band_green_vegetation_rejected(monkeypatch):
@@ -287,6 +284,36 @@ def test_perform_member_actions_no_bar_never_cancels(monkeypatch):
         _FakeMemberWin(), {"char": "攻击", "beast": "攻击"})
     assert status == "等不到操作条（未改动自动状态）"
     assert calls == [("wait_bar", True)]  # 只等操作条，未取消、未点自动
+
+
+def test_handle_battle_noop_actions_keeps_auto(monkeypatch):
+    """战斗动作均设为「无」：进入第 1 回合不取消自动战斗，已在自动中
+    直接保持并返回 auto_ok（用户 2026-12-26 规则）。"""
+    import time as time_mod
+    calls = []
+    monkeypatch.setattr(battle.tab_group, "leader_battle_actions",
+                        lambda: {"char": "无", "beast": "无"})
+    monkeypatch.setattr(battle, "_wait_icon",
+                        lambda win, icon, timeout, want_found=True: True)
+    monkeypatch.setattr(battle, "is_in_battle", lambda win: True)
+    monkeypatch.setattr(battle, "_cancel_auto_frame",
+                        lambda w, img: calls.append("cancel") or True)
+    monkeypatch.setattr(battle, "_cancel_auto",
+                        lambda w: calls.append("cancel") or True)
+    monkeypatch.setattr(battle, "_auto_panel_visible", lambda img: True)
+    monkeypatch.setattr(battle, "_do_action",
+                        lambda *a, **k: calls.append("action") or False)
+    monkeypatch.setattr(battle, "_click_auto_button",
+                        lambda *a, **k: calls.append("auto") or True)
+    monkeypatch.setattr(battle, "log", lambda *a, **k: None)
+    monkeypatch.setattr(time_mod, "sleep", lambda s: None)
+
+    class _W:
+        def capture(self, *a, **k):
+            return _battle_frame()
+
+    assert battle.handle_battle(_W()) == "auto_ok"
+    assert calls == []  # 不取消自动、不做动作、不重复点自动
 
 
 # ---- 后续场次进场调度：自动面板探测，未自动才重做操作（2026-11-29） ----

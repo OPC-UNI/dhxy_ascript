@@ -92,7 +92,7 @@ from ..core.settings import (
     load_zhuagui_auto_create_team, load_zhuagui_auto_kick_away,
     load_zhuagui_auto_rejoin, load_zhuagui_auto_repair, load_zhuagui_auto_wuyi,
     load_zhuagui_check_team, load_zhuagui_kick_away_minutes,
-    load_zhuagui_manual_nav, load_zhuagui_repair_interval,
+    load_zhuagui_repair_interval,
     load_zhuagui_settings, load_zhuagui_shout_switch, load_zhuagui_shout_text,
     load_zhuagui_tab_group, load_zhuagui_wuyi_interval,
     load_guiwang_auto_create_team, load_guiwang_auto_kick_away,
@@ -405,7 +405,6 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.save_zhuagui_auto_repair)
         self.expose(self.save_zhuagui_repair_interval)
         self.expose(self.save_zhuagui_tab_group)
-        self.expose(self.save_zhuagui_manual_nav)
         self.expose(self.save_guiwang_check_team)
         self.expose(self.save_guiwang_auto_create_team)
         self.expose(self.save_guiwang_auto_rejoin)
@@ -1015,8 +1014,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                             "wuyi_interval": load_zhuagui_wuyi_interval(),
                             "auto_repair": load_zhuagui_auto_repair(),
                             "repair_interval": load_zhuagui_repair_interval(),
-                            "tab_group": load_zhuagui_tab_group(),
-                            "manual_nav": load_zhuagui_manual_nav()},
+                            "tab_group": load_zhuagui_tab_group()},
                 "guiwang": {"check_team": load_guiwang_check_team(),
                             "auto_create_team": load_guiwang_auto_create_team(),
                             "auto_rejoin": load_guiwang_auto_rejoin(),

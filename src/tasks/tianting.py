@@ -78,6 +78,7 @@ from ..workflows import anlei_flow as _anlei  # 暗雷任务到达→降落→�
 from ..device import tab_group
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
                                     SCREEN_CENTER_POS,
+                                    _dialog_box_items,
                                     _norm_dialog_present,
                                     click_first_green_option,
                                     dialog_frame_score,
@@ -273,16 +274,21 @@ def _claim_result_dialog_present(items):
 def _dismiss_claim_result_dialog(win, items, img_np):
     """关闭领取结果对话链当前页：有绿字选项点第一个绿字，否则点屏幕
     中间。领取选项本身仍在（对话未切换）时不点绿字选项，防把领取选项
-    再点一遍，改点屏幕中间推进（同阿三历练）。"""
+    再点一遍，改点屏幕中间推进（同阿三历练）。绿字选项判定只用对话框
+    框内行，框外世界浮字（队友/NPC 名整行绿字）不算选项（同阿三历练
+    2026-12-26 空转教训）。"""
     region_items = [it for it in (items or []) if it[2] >= 0.55
                     and it[1][0] >= task_tracker.PANEL_MAX_X]
-    if green_option_row_present(img_np, region_items) \
+    box_items = _dialog_box_items(region_items)
+    if green_option_row_present(img_np, box_items) \
             and _find_claim_option(items, img_np) is None:
         ok, txt = click_first_green_option(win, items, img_np,
                                            prefix="天庭降妖")
         if ok:
             log(f"[天庭降妖] 已点击领取结果提示选项「{txt}」", "SYS")
-        return ok
+            return True
+        log("[天庭降妖] 领取结果提示框内绿字选项无框内可点行，"
+            "改点屏幕中间关闭", "WARN")
     human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1])
     move_away(win)
     log("[天庭降妖] 已点击屏幕中间关闭领取结果对话框", "SYS")

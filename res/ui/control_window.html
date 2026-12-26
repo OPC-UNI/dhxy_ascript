@@ -2545,11 +2545,6 @@
                     </label>
                     <div class="set-sect"><span>队长执行</span><span class="sect-hint">仅队长走 NPC，组号队员自动跟随；非队长开关无效</span></div>
                     <label class="switch-row">
-                        <input type="checkbox" id="zhuagui-manual-nav">
-                        <span class="switch-track"></span>
-                        <span>兼容无快捷寻路（手动寻路）</span>
-                    </label>
-                    <label class="switch-row">
                         <input type="checkbox" id="zhuagui-auto-wuyi">
                         <span class="switch-track"></span>
                         <span>自动巫医</span>
@@ -4657,7 +4652,6 @@
     const zhuaguiAutoKickAway = document.getElementById('zhuagui-auto-kick-away');
     const zhuaguiKickAwayMinutesEl = document.getElementById('zhuagui-kick-away-minutes');
     const zhuaguiKickAwayRow = document.getElementById('zhuagui-kick-away-row');
-    const zhuaguiManualNav = document.getElementById('zhuagui-manual-nav');
     const zhuaguiAutoWuyi = document.getElementById('zhuagui-auto-wuyi');
     const zhuaguiWuyiIntervalEl = document.getElementById('zhuagui-wuyi-interval');
     const zhuaguiAutoRepair = document.getElementById('zhuagui-auto-repair');
@@ -8071,9 +8065,6 @@
         applyZhuaguiKickAwayVisibility();
         callPython('save_zhuagui_auto_kick_away', zhuaguiAutoKickAway.checked);
     });
-    zhuaguiManualNav.addEventListener('change', () => {
-        callPython('save_zhuagui_manual_nav', zhuaguiManualNav.checked);
-    });
     zhuaguiAutoWuyi.addEventListener('change', () => {
         callPython('save_zhuagui_auto_wuyi', zhuaguiAutoWuyi.checked);
     });
@@ -9321,7 +9312,6 @@
         if (info.zhuagui && info.zhuagui.kick_away_minutes !== undefined) {
             zhuaguiKickAwayMinutesEl.innerText = info.zhuagui.kick_away_minutes;
         }
-        zhuaguiManualNav.checked = !!(info.zhuagui && info.zhuagui.manual_nav);
         zhuaguiAutoWuyi.checked = !!(info.zhuagui && info.zhuagui.auto_wuyi);
         if (info.zhuagui && info.zhuagui.wuyi_interval) {
             zhuaguiWuyiIntervalEl.innerText = info.zhuagui.wuyi_interval;

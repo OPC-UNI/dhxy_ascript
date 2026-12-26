@@ -1661,7 +1661,7 @@ def save_zhongzu_tab_group(on):
 
 # ---- 抓鬼设置（UI 开关，角色设置持久化；与修罗同款队伍任务，差异：
 #      无必须种族/无自动抢盒子；最少人数 3~5 默认 5；自动巫医走洛阳城
-#      共享流程；兼容无快捷寻路仅预留开关——手动寻路链路二期实现） ----
+#      共享流程） ----
 ZHUAGUI_MIN_DEFAULT = 5
 ZHUAGUI_MIN_RANGE = (3, 5)
 ZHUAGUI_SHOUT_TEXT_DEFAULT = "百次抓鬼来人，效率队"
@@ -1678,7 +1678,6 @@ _ZHUAGUI_WUYI_INTERVAL_KEY = "zhuagui_wuyi_interval"
 _ZHUAGUI_AUTO_REPAIR_KEY = "zhuagui_auto_repair"
 _ZHUAGUI_REPAIR_INTERVAL_KEY = "zhuagui_repair_interval"
 _ZHUAGUI_TAB_GROUP_KEY = "zhuagui_tab_group"
-_ZHUAGUI_MANUAL_NAV_KEY = "zhuagui_manual_nav"
 
 
 def load_zhuagui_settings():
@@ -1851,17 +1850,6 @@ def load_zhuagui_tab_group():
 def save_zhuagui_tab_group(on):
     """保存抓鬼组号专用开关，返回操作结果。"""
     role_settings.set_value(_ZHUAGUI_TAB_GROUP_KEY, bool(on))
-    return {"status": "success"}
-
-
-def load_zhuagui_manual_nav():
-    """读取抓鬼兼容无快捷寻路开关（首次默认开启；手动寻路链路二期实现）。"""
-    return bool(role_settings.get(_ZHUAGUI_MANUAL_NAV_KEY, True))
-
-
-def save_zhuagui_manual_nav(on):
-    """保存抓鬼兼容无快捷寻路开关，返回操作结果。"""
-    role_settings.set_value(_ZHUAGUI_MANUAL_NAV_KEY, bool(on))
     return {"status": "success"}
 
 

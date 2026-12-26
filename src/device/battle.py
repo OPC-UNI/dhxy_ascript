@@ -702,6 +702,17 @@ def _wait_auto_button(win, timeout):
     return False
 
 
+def _actions_noop(actions):
+    """配置战斗动作是否为空操作（人物与召唤兽均为「无」）。
+
+    空操作时不取消自动战斗（用户 2026-12-26 规则：战斗动作设置为无
+    就不要取消自动战斗）；与 tab_group._is_noop_actions 同口径。
+    """
+    if not isinstance(actions, dict):
+        return False
+    return actions.get("char") == "无" and actions.get("beast") == "无"
+
+
 def _cancel_auto(win):
     """进入第 1 回合时若已处于自动战斗，先点击取消自动恢复手动。
 
@@ -1093,6 +1104,7 @@ def handle_battle(win):
     """
     actions = tab_group.leader_battle_actions()  # 队长解析：账号组号设置优先，
                                                  # 无则通用战斗设置（单号模式恒通用）
+    noop_actions = _actions_noop(actions)
     auto_engaged = False
     rounds = 0
     round_1 = True
@@ -1110,10 +1122,20 @@ def handle_battle(win):
             round1_frame = win.capture(force_activate=False,
                                        format=WindowCaptureFormat.OPENCV)
             if round1_frame is None:
-                _cancel_auto(win)
+                if not noop_actions:
+                    _cancel_auto(win)
                 round_1 = is_round_1(win)
             else:
-                canceled = _cancel_auto_frame(win, round1_frame)
+                if noop_actions:
+                    canceled = False
+                    # 战斗动作均为「无」：不取消自动战斗；已在自动中直接
+                    # 保持自动结束本场处理（用户 2026-12-26 规则）
+                    if _auto_panel_visible(round1_frame):
+                        log("[战斗] 战斗动作均为无，保持自动战斗（不取消自动）",
+                            "SYS")
+                        return "auto_ok"
+                else:
+                    canceled = _cancel_auto_frame(win, round1_frame)
                 round_1 = _is_round_1_frame(round1_frame)
                 if canceled:
                     round1_frame = None  # 取消自动后操作条已变化，帧失效

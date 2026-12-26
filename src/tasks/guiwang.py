@@ -63,6 +63,7 @@ from ..workflows import follow  # 手动寻路行走期插队（摄妖香续用 
 from ..device import tab_group
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
                             SCREEN_CENTER_POS,
+                            _dialog_box_items,
                             _norm_dialog_present,
                             click_first_green_option,
                             dialog_frame_score,
@@ -289,14 +290,19 @@ def _parse_dest_from_items(items):
 
 def _dismiss_claim_success_dialog(win, items, img_np):
     """关闭领取成功对话链当前页（成功提示页或收尾页「这就去」）：无绿字
-    选项点屏幕中间；有选项点第一个绿字。"""
+    选项点屏幕中间；有选项点第一个绿字。绿字选项判定只用对话框框内行，
+    框外世界浮字（队友/NPC 名整行绿字）不算选项（同阿三历练 2026-12-26
+    空转教训）。"""
     region_items = [it for it in items if it[2] >= 0.55
                     and it[1][0] >= task_tracker.PANEL_MAX_X]
-    if green_option_row_present(img_np, region_items):
+    box_items = _dialog_box_items(region_items)
+    if green_option_row_present(img_np, box_items):
         ok, txt = click_first_green_option(win, items, img_np, prefix="鬼王")
         if ok:
             log(f"[鬼王] 已点击领取成功提示选项「{txt}」", "SYS")
-        return ok
+            return True
+        log("[鬼王] 领取成功提示框内绿字选项无框内可点行，"
+            "改点屏幕中间关闭", "WARN")
     human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1])
     move_away(win)
     log("[鬼王] 已点击屏幕中间关闭领取成功提示对话框", "SYS")

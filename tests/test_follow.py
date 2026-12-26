@@ -570,13 +570,134 @@ def test_battle_across_deadline_waits_and_completes(monkeypatch):
 
 
 
-def test_handle_dialogs_passes_story_dismiss_click(monkeypatch):
-    """剧情对话点屏算本帧已处理：try_dismiss 返回值透传（看门狗复位用）。"""
-    class _Gate:
-        def try_dismiss(self, *a, **k):
-            return True
+def test_battle_end_transition_detects_next_target_without_gone_round(monkeypatch):
+    """战斗结束当帧直接走正常轮询：多杀任务（抓鬼 7 杀）战后任务仍在
+    追踪，同一帧检出签名变化（不再先做消失确认 OCR + 空转一轮）；
+    战斗结束后短窗口强制面板 OCR，绕过 2s 节奏上限（2026-12-26 实测
+    战斗结束→点击追踪 5s）。"""
+    from src.device import dialog_common
+    clock = _Clock()
+    monkeypatch.setattr(fw, "time", clock)
+    monkeypatch.setattr(dialog_common, "time", clock)
+    monkeypatch.setattr(fw, "log", lambda *a, **k: None)
+    monkeypatch.setattr(fw, "_maybe_sheyaoxiang", lambda win: None)
+    monkeypatch.setattr(fw, "_handle_dialogs", lambda *a, **k: False)
+    monkeypatch.setattr(fw, "dialog_ocr_skip", lambda img, win=None: True)
+    monkeypatch.setattr(fw.tab_group, "pass_active", False)
+    monkeypatch.setattr(fw.tab_group, "active", lambda: False)
+    monkeypatch.setattr(fw.tab_group, "on_leader_screen", lambda win: True)
+    state = {"battle_until": None, "update_at": None, "gone": False,
+             "clicks": [], "confirms": [], "force": [], "gate_calls": []}
+    monkeypatch.setattr(fw, "battle_watch_in_battle",
+                        lambda: state["battle_until"] is not None
+                        and clock.t < state["battle_until"])
+    monkeypatch.setattr(fw, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(fw, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(fw.game_map, "ocr_region",
+                        lambda img, region:
+                        ([], np.zeros((831, 1378, 3), np.uint8)))
+    monkeypatch.setattr(fw.task_tracker, "ocr_follow",
+                        lambda img: ([], np.zeros((831, 1378, 3), np.uint8)))
+    monkeypatch.setattr(fw.task_tracker, "group_tasks",
+                        lambda items, xmax=0: list(items))
+    monkeypatch.setattr(fw.task_tracker, "panel_row_xmax",
+                        lambda img_np: 400)
+    task = {"title": "抓鬼任务[常规玩法]",
+            "lines": [("x", [10, 240, 120, 260], 0.9)], "text": "抓鬼"}
+    monkeypatch.setattr(fw.task_tracker, "find_task",
+                        lambda tasks, title: None if state["gone"] else task)
 
-    handled = fw._handle_dialogs(
-        None, [], np.zeros((831, 1378, 3), np.uint8), None,
-        prefix="测试", story_gate=_Gate())
-    assert handled is True
+    class _Gate:
+        region = (0, 227, 240, 557)
+
+        def __init__(self, *a, **k):
+            pass
+
+        def ocr(self, img, force=False, **kwargs):
+            state["gate_calls"].append(clock.t)
+            state["force"].append(force)
+            return []
+
+        def paste_track(self, img, img_np):
+            pass
+
+    monkeypatch.setattr(fw.task_tracker, "TrackGate", _Gate)
+
+    def _sig(items, img_np):
+        if state["update_at"] is not None \
+                and clock.t >= state["update_at"]:
+            return "新目标亥时三刻山鬼"
+        return "已点击目标辰时三刻野鬼"
+
+    real_confirm = fw._confirm_task_gone
+
+    def _confirm(*_a, **k):
+        state["confirms"].append(clock.t)
+        return state["gone"]
+
+    monkeypatch.setattr(fw, "_confirm_task_gone", _confirm)
+    monkeypatch.setattr(fw, "_task_gone_dialog_guard",
+                        lambda *a, **k: False)
+
+    def _track(win, title, **k):
+        state["clicks"].append(clock.t)
+        if len(state["clicks"]) == 1:
+            state["battle_until"] = clock.t + 20.0
+            state["update_at"] = state["battle_until"] + 0.6
+        else:
+            state["gone"] = True
+        return True, "已点击"
+
+    monkeypatch.setattr(fw.task_tracker, "track_task", _track)
+    seq = {"n": 0}
+
+    class _AnimWin:
+        def capture(self, force_activate=False):
+            seq["n"] += 1
+            arr = np.zeros((831, 1378, 3), np.uint8)
+            arr[0, 0] = seq["n"] % 250  # 世界动画：帧不全等
+            return arr
+
+    ok, info = fw.follow_task(
+        _AnimWin(), "抓鬼任务", timeout=60.0, prefix="抓鬼",
+        dialog_option_map={}, dialog_option_index_map={},
+        known_green_options=(), skip_texts={},
+        story_dialog_dismiss=False, dialog_tpl_gate=False,
+        stall_recheck=False, signature_key=_sig, signature_ratio=0.9,
+        task_gone_polls=2)
+    assert ok is True and "任务已从任务追踪中消失" in info
+    assert len(state["clicks"]) == 2
+    battle_end = state["battle_until"]
+    # 战后首帧直接正常轮询（多杀下一目标），不先做消失确认
+    assert all(t >= state["clicks"][1] for t in state["confirms"])
+    # 战斗结束 → 点击新目标：旧逻辑 ≥4s（消失确认 OCR + 0.5s 空转 +
+    # 2s 节奏上限）；现在 ≤2s（首帧旧签名 + 强制刷新一帧 + 确认）
+    assert state["clicks"][1] - battle_end <= 2.0
+    assert any(state["force"])  # 战后窗口内面板 OCR 走强制刷新
+
+    # 消失确认首轮复用同帧面板 OCR 证据（first_items=...）：不再重复区域
+    # OCR；任务行仍在则立刻判仍在，无任务行则计入首轮消失证据
+    monkeypatch.setattr(fw, "_task_gone_region",
+                        lambda img_np: (0, 0, 100, 100))
+    monkeypatch.setattr(fw, "battle_watch_in_battle", lambda: False)
+    monkeypatch.setattr(fw, "is_in_battle_frame", lambda img: False)
+    calls = []
+    monkeypatch.setattr(fw.game_map, "ocr_regions",
+                        lambda img, regions: calls.append(regions) or ([], None))
+    find_task = {"fn": lambda tasks, title: None}
+    monkeypatch.setattr(fw.task_tracker, "find_task",
+                        lambda tasks, title: find_task["fn"](tasks, title))
+    find_task["fn"] = lambda tasks, title: task if any(
+        "抓鬼任务" in t for t, _r, _s in tasks) else None
+    win = _Win()
+    seen = [("抓鬼任务[常规玩法]", [10, 240, 120, 260], 0.9)]
+    assert real_confirm(
+        win, "抓鬼任务", first_img=win.capture(), polls=1,
+        check_occluders=False, first_items=seen) is False
+    assert calls == []
+    find_task["fn"] = lambda tasks, title: None
+    assert real_confirm(
+        win, "抓鬼任务", first_img=win.capture(), polls=1,
+        check_occluders=False,
+        first_items=[("无关行", [10, 240, 120, 260], 0.9)]) is True
+    assert calls == []

@@ -63,6 +63,7 @@ from ..workflows import wuyi_flow  # 巫医自动医治（地图/坐标参数化
 from ..device import tab_group
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
                             SCREEN_CENTER_POS,
+                            _dialog_box_items,
                             _norm_dialog_present,
                             click_first_green_option,
                             dialog_frame_score,
@@ -313,15 +314,24 @@ def _dismiss_claim_success_dialog(win, items, img_np):
 
     若领取选项本身仍在（对话未切换、选项列表尚未消失），不点绿字选项——
     防把「好了好了，我帮你做事…」再点一遍，改点屏幕中间推进。
+
+    绿字选项判定只用对话框框内（DIALOG_BOX_REGION）行：对话区 OCR 会把
+    框外世界浮字（队友名/NPC 名等整行绿字）一并读进 region_items，
+    旧实现误判有选项 → click_first_green_option 只认框内行找不到候选
+    → 返回 False 不点屏不记日志，成功提示关闭空转到超时（2026-12-26
+    阿三历练第 1~3 轮实测）。
     """
     region_items = [it for it in (items or []) if it[2] >= 0.55
                     and it[1][0] >= task_tracker.PANEL_MAX_X]
-    if green_option_row_present(img_np, region_items) \
+    box_items = _dialog_box_items(region_items)
+    if green_option_row_present(img_np, box_items) \
             and _find_claim_option(items, img_np) is None:
         ok, txt = click_first_green_option(win, items, img_np, prefix="阿三历练")
         if ok:
             log(f"[阿三历练] 已点击领取成功提示选项「{txt}」", "SYS")
-        return ok
+            return True
+        log("[阿三历练] 领取成功提示框内绿字选项无框内可点行，"
+            "改点屏幕中间关闭", "WARN")
     human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1])
     move_away(win)
     log("[阿三历练] 已点击屏幕中间关闭领取提示对话框", "SYS")

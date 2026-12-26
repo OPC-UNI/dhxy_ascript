@@ -14,11 +14,27 @@ def _item(txt, x=10, y=240, score=0.95):
     return (txt, [x, y, x + 100, y + 30], score)
 
 
-def test_group_tasks_ignores_dialog_region_lines():
-    """x≥PANEL_MAX_X 的行（对话框区）不参与任务内容采集。"""
-    items = [_item("客栈[客栈任务]"), _item("对话选项", x=500)]
-    tasks = task_tracker.group_tasks(items)
-    assert tasks[0]["lines"] == []
+def test_title_match_excludes_done_prefix_from_other_tasks():
+    """追踪面板里的「完成抓鬼任务[新手任务]」（新手任务）不是抓鬼任务
+    （2026-12-26 实机截图）：has_task_in/find_task 标题匹配排除
+    「完成<标题>」，真抓鬼标题「抓鬼任务[日常任务]」仍命中。"""
+    img_np = np.zeros((800, 1400, 3), dtype=np.uint8)
+    newbie = [_item("完成抓鬼任务[新手任务]"),
+              _item("完成7次捉鬼，便可以找钟馗领取奖励啦", y=270)]
+    assert not task_tracker.has_task_in(newbie, img_np, "抓鬼任务")
+    assert task_tracker.find_task(
+        task_tracker.group_tasks(newbie), "抓鬼任务") is None
+    # 其他任务内容行含「完成抓鬼任务」同样不算
+    other_items = [_item("帮派任务[帮派任务]"), _item("完成抓鬼任务", y=270)]
+    assert not task_tracker.has_task_in(other_items, img_np, "抓鬼任务")
+    assert task_tracker.find_task(
+        task_tracker.group_tasks(other_items), "抓鬼任务") is None
+    # 真任务标题（带方括号徽标后缀）正常命中，不被排除规则误伤
+    real = [_item("抓鬼任务[日常任务]"),
+            _item("请前往大唐境内，捉拿恶鬼", y=270)]
+    assert task_tracker.has_task_in(real, img_np, "抓鬼任务")
+    assert task_tracker.find_task(
+        task_tracker.group_tasks(real), "抓鬼任务") is not None
 
 
 # ---- 标题形近字归一（轶↔铁，2026-11-10 玄枢轶闻领取校验实测） ----
@@ -142,7 +158,9 @@ def test_zoom_cache_reuses_by_panel_pixels_across_frames(monkeypatch):
 
 def test_gate_rate_cap_and_uncapped_claim_mode(monkeypatch):
     """节奏上限：2s 内像素变化也复用（世界像素/面板动画不击穿门）；
-    领取校验用门（min_interval=0）：像素变化立即重开，检测不延迟。"""
+    领取校验用门（min_interval=0）：像素变化立即重开，检测不延迟；
+    force=True（战斗结束强刷窗口）跳过节奏/像素门强制重 OCR；
+    walk_skip：行走中不做周期 OCR，像素变也不重开（2026-12-04）。"""
     calls = {"n": 0}
     fake_now = [time.time()]
 
@@ -165,38 +183,20 @@ def test_gate_rate_cap_and_uncapped_claim_mode(monkeypatch):
     fake_now[0] += 0.5
     gate2.ocr(_make_frame(20))  # 不限频：像素变化 → 立即新 OCR
     assert calls["n"] == 4
-
-
-def _walk_gate_ocrs(monkeypatch):
-    """walk_skip 门的 OCR 计数与假时钟（行走门测试共用）。"""
-    calls = {"n": 0}
-    fake_now = [time.time()]
-
-    def fake(img, region=None):
-        calls["n"] += 1
-        return list(FAKE), np.zeros_like(np.asarray(img))
-
-    monkeypatch.setattr(game_map, "ocr_region", fake)
-    monkeypatch.setattr(time, "time", lambda: fake_now[0])
-    return calls, fake_now
-
-
-def test_gate_walk_skip_no_periodic_ocr(monkeypatch):
-    """行走中不做周期面板 OCR：像素变（倒计时逐秒刷新）也不重开。
-
-    2026-12-04 用户方案：五环追踪面板倒计时行逐秒变化击穿像素门，
-    行走期实际退化成 2s 一次面板 OCR 空转（224ms/次）。
-    """
-    calls, now = _walk_gate_ocrs(monkeypatch)
-    gate = task_tracker.TrackGate(walk_skip=True)
-    gate.ocr(_make_frame(10), walking=True)   # 首调 OCR
-    assert calls["n"] == 1
-    now[0] += 0.5
-    items = gate.ocr(_make_frame(20), walking=True)  # 行走中：复用
-    assert calls["n"] == 1 and items == FAKE
-    now[0] += 3.5                             # 仍未到 5s 安全帧
-    gate.ocr(_make_frame(30), walking=True)
-    assert calls["n"] == 1
+    gate3 = task_tracker.TrackGate()
+    gate3.ocr(_make_frame(10))
+    fake_now[0] += 0.5
+    gate3.ocr(_make_frame(10), force=True)  # 强刷：同像素也在节奏内重读
+    assert calls["n"] == 6
+    gate4 = task_tracker.TrackGate(walk_skip=True)
+    gate4.ocr(_make_frame(10), walking=True)
+    assert calls["n"] == 7
+    fake_now[0] += 0.5
+    assert gate4.ocr(_make_frame(20), walking=True) == FAKE  # 行走中复用
+    assert calls["n"] == 7
+    fake_now[0] += 3.5  # 仍未到 5s 安全帧
+    gate4.ocr(_make_frame(30), walking=True)
+    assert calls["n"] == 7
 
 
 # ---- 领取校验：新任务渲染判定（旧任务遗留面板时防误确认） ----

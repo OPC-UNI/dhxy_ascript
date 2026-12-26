@@ -47,6 +47,55 @@ def _fight_items():
             ("我认错人了", [444, 458, 517, 479], 0.99)]
 
 
+def test_resume_existing_task_progress_reconcile(monkeypatch):
+    """启动时已有抓鬼任务（如已在 3/7）：按追踪「目前次数：[x/7]」对账
+    击杀进度——首次（无基线）补记本轮已杀 2 只；重启（有基线）不重复
+    计；落盘丢失补差；done 超前重锚基线。追踪行 OCR 丢标点也能解析。"""
+    zg = zhuagui
+    monkeypatch.setattr(zg, "log", lambda *a, **k: None)
+    monkeypatch.setattr(zg.debug_overlay, "set_progress", lambda *a, **k: None)
+    # OCR 解析：带/丢标点
+    assert zg._parse_tracker_progress(
+        [("目前次数：[3/7]", [0, 0, 10, 10], 0.99)]) == (3, 7)
+    assert zg._parse_tracker_progress(
+        [("目前次数37", [0, 0, 10, 10], 0.99)]) == (3, 7)
+    state = {"done": 0, "base": None, "prog": (3, 7)}
+    monkeypatch.setattr(zg.app_utils, "task_progress_done",
+                        lambda w, mode: state["done"])
+    monkeypatch.setattr(zg.app_utils, "task_progress_add",
+                        lambda w, mode, d: state.update(done=int(d)))
+    monkeypatch.setattr(zg, "_read_tracker_progress",
+                        lambda w: state["prog"])
+    monkeypatch.setattr(zg, "_round_state_get", lambda w: state["base"])
+    monkeypatch.setattr(
+        zg, "_round_state_set",
+        lambda w, base: state.update(base=(None if base is None
+                                           else int(base))))
+
+    class _W:
+        pass
+
+    # 首次启动已有任务 3/7：本轮已杀 2 只未计过 → 补记 2，基线 0
+    assert zg._reconcile_existing_task_progress(_W()) == (3, 7, 2)
+    assert state["done"] == 2 and state["base"] == 0
+    # 重启（已有基线、进度已含 2 杀）：不重复补记
+    assert zg._reconcile_existing_task_progress(_W()) == (3, 7, 0)
+    assert state["done"] == 2 and state["base"] == 0
+    # 落盘丢写（done 落后于基线+已杀）：只补差额
+    state["done"] = 1
+    assert zg._reconcile_existing_task_progress(_W()) == (3, 7, 1)
+    assert state["done"] == 2
+    # done 超前（基线过期）：不补记，按 done-已杀重锚基线
+    state["done"] = 5
+    state["prog"] = (2, 7)
+    assert zg._reconcile_existing_task_progress(_W()) == (2, 7, 0)
+    assert state["done"] == 5 and state["base"] == 4
+    # 未读到进度行：跳过对账不改进度
+    state["prog"] = None
+    assert zg._reconcile_existing_task_progress(_W()) is None
+    assert state["done"] == 5
+
+
 def test_handle_fight_dialog_clicks_dialog_option_only(monkeypatch):
     """开打对话框：命中绿色「妖孽，受死吧」→ 点击并标记本轮开打进入；
     追踪面板左区（x<PANEL_MAX_X）同文案不点（防误点任务链接）。"""
@@ -74,18 +123,163 @@ def test_handle_fight_dialog_clicks_dialog_option_only(monkeypatch):
     tracker_items = [("妖孽，受死吧", [20, 260, 140, 280], 0.99)]
     assert zhuagui._handle_fight_dialog(_Win(), tracker_items, img_np) is False
     assert clicks == []
+    # 任务提示对话框「各位且去…降服超度它吧」（点追踪链接重放）不是开打
+    # 对话：不触发 2x 放大兜底（2026-12-26 抓鬼，2x OCR 白烧 ~0.95s）
+    zoom_calls = []
+    monkeypatch.setattr(zhuagui.game_map, "ocr_zoom",
+                        lambda crop: zoom_calls.append(1) or ([], None))
+    monkeypatch.setattr(zhuagui, "_fight_fb_last_at", 0.0)
+    monkeypatch.setattr(zhuagui.task_tracker, "is_green_text",
+                        lambda img, rect: False)
+    instr = [("各位且去五指山的(185，45)找到酉时二刻仔细鬼，降服超度它吧",
+              [434, 380, 872, 404], 0.99)]
+    assert zhuagui._handle_fight_dialog(_FrameWin(), instr, img_np) is False
+    assert zoom_calls == []
 
 
-def test_on_battle_end_and_multi_kill_round(monkeypatch):
+def test_claim_dialog_reward_menu_and_away_retry(monkeypatch):
+    """领取对话框两种特殊页面（2026-12-26 经典版实机）：
+    1) 有未领奖励时点击领取模板出现「领取奖励/驱邪捉鬼/我只是路过」
+       菜单 → 先点「领取奖励」，再点「驱邪捉鬼」接受任务；
+    2) 「少侠还有队员暂离未归队…」→ 点「等待队员归队」→ 执行组员归队
+       → 中止本轮领取重新领取。"""
+    zg = zhuagui
+    monkeypatch.setattr(zg, "log", lambda *a, **k: None)
+    monkeypatch.setattr(zg, "_handle_team_confirm", lambda *a, **k: None)
+    monkeypatch.setattr(zg, "_handle_team_warning", lambda *a, **k: False)
+    monkeypatch.setattr(zg, "_close_kept_claim_map", lambda w: None)
+    monkeypatch.setattr(zg, "_relocate_to_claim_spot", lambda w: (False, "no"))
+    monkeypatch.setattr(zg, "dialog_frame_score", lambda img: 0.99)
+    monkeypatch.setattr(zg.task_tracker, "ocr_track", lambda img: ([], None))
+    monkeypatch.setattr(zg.task_tracker, "has_task", lambda *a, **k: False)
+    monkeypatch.setattr(zg.task_tracker, "has_new_task_in",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(zg.tab_group, "pass_active", False)
+    monkeypatch.setattr(zg, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(zg, "_claim_away_last_at", 0.0)
+
+    class _Gate:
+        def __init__(self, *a, **k):
+            pass
+
+        def ocr(self, img, **k):
+            return []
+
+        def paste_track(self, img, img_np):
+            pass
+
+    monkeypatch.setattr(zg.task_tracker, "TrackGate", _Gate)
+
+    class _W:
+        def capture(self, force_activate=False):
+            return object()
+
+    clicks = []
+    frames = [
+        [("能者很多，但能守约的却未必很多！做的不错！加油！",
+          [437, 382, 792, 400], 0.99),
+         ("领取奖励（请预留2个道具栏空位）", [437, 402, 664, 420], 0.99),
+         ("驱邪捉鬼", [435, 417, 501, 438], 0.99),
+         ("我只是路过", [434, 433, 513, 457], 0.99)],
+        [("驱邪捉鬼", [435, 417, 501, 438], 0.99),
+         ("我只是路过", [434, 433, 513, 457], 0.99)],
+    ]
+    state = {"i": 0}
+    empty = np.zeros((831, 1378, 3), np.uint8)
+
+    def _ocr_region(img, region):
+        items = frames[min(state["i"], len(frames) - 1)]
+        state["i"] += 1
+        return items, empty
+
+    monkeypatch.setattr(zg.game_map, "ocr_regions", _ocr_region)
+    monkeypatch.setattr(zg.game_map, "ocr_region", _ocr_region)
+
+    def _has(items, needle):
+        return any(needle in t for t, _r, _s in items)
+
+    def _click(kind, needle):
+        def _fn(w, items, img_np):
+            if not _has(items, needle):
+                return False
+            clicks.append(kind)
+            return True
+        return _fn
+
+    monkeypatch.setattr(zg, "_click_claim_reward",
+                        _click("reward", zg.CLAIM_REWARD_OPTION))
+    monkeypatch.setattr(zg, "_click_claim_option",
+                        _click("accept", "我来帮你"))
+    monkeypatch.setattr(zg, "_click_claim_menu_option",
+                        _click("menu", zg.CLAIM_ACCEPT_MENU_OPTION))
+    real_away = zg._handle_claim_away_dialog
+    monkeypatch.setattr(zg, "_handle_claim_away_dialog", lambda *a, **k: False)
+    monkeypatch.setattr(
+        zg, "_click_entry_ensuring_dialog",
+        lambda w, allow_auto_dialog=False:
+        (True, "ok", None, None, (frames[0], empty)))
+    monkeypatch.setattr(zg.time, "sleep", lambda s: None)
+    ok, info, _frame = zg._claim_task(_W())
+    assert ok is True and clicks == ["reward", "menu"]
+
+    # 接受后出现队员暂离确认对话框：点等待队员归队 + 归队 → 返回重领
+    monkeypatch.setattr(zg, "_handle_claim_away_dialog", real_away)
+    away_opt = []
+    rejoin = []
+    monkeypatch.setattr(
+        zg, "_click_green_option_once",
+        lambda w, items, img_np, text, prefix="":
+        away_opt.append(text) or True)
+    monkeypatch.setattr(zg, "_wait_dialog_closed", lambda w: True)
+    monkeypatch.setattr(
+        zg, "_rejoin_away_members",
+        lambda w, stage="": rejoin.append(stage) or None)
+    accept_frame = [("我来帮你（支持伙伴助战）", [435, 400, 700, 422], 0.99)]
+    away_items = [("少侠还有队员暂离未归队，是否等待其归队后再领取任务？",
+                   [436, 380, 827, 401], 0.99),
+                  ("继续领取", [435, 400, 500, 422], 0.99),
+                  ("等待队员归队", [433, 416, 529, 438], 0.95)]
+    monkeypatch.setattr(zg.task_tracker, "has_new_task_in",
+                        lambda *a, **k: False)
+    monkeypatch.setattr(zg.task_tracker, "has_task_in",
+                        lambda *a, **k: False)
+    monkeypatch.setattr(
+        zg, "_click_entry_ensuring_dialog",
+        lambda w, allow_auto_dialog=False:
+        (True, "ok", None, None, (accept_frame, empty)))
+    monkeypatch.setattr(
+        zg, "_click_claim_option",
+        lambda w, items, img_np: any("我来帮你" in t for t, _r, _s in items))
+    monkeypatch.setattr(
+        zg.game_map, "ocr_region", lambda img, region: (away_items, empty))
+    ok2, info2, _f2 = zg._claim_task(_W())
+    assert ok2 is False and "队员暂离未归队" in info2
+    assert away_opt == ["等待队员归队"]
+    assert rejoin == ["领取暂离"]
     """一轮 7 杀：杀完一场任务追踪更新到下一处目标（任务仍在面板）
     不是战败；落轮回司才判失败。follow 注入 2 轮消失确认 + 战斗失败回调。"""
     monkeypatch.setattr(zhuagui, "log", lambda *a, **k: None)
     monkeypatch.setattr(zhuagui, "_fight_via_kanda", True)
+    strip_calls = []
+    monkeypatch.setattr(
+        zhuagui, "_handle_strip_away",
+        lambda w, img=None, stage="": strip_calls.append(stage) or (False, ""))
+    prog = {"done": 0, "recorded": []}
+    monkeypatch.setattr(zhuagui.app_utils, "task_progress_done",
+                        lambda w, mode: prog["done"])
+    monkeypatch.setattr(zhuagui.app_utils, "task_progress_add",
+                        lambda w, mode, d: prog.update(done=int(d)))
+    monkeypatch.setattr(zhuagui.debug_overlay, "record_rounds",
+                        lambda n=1: prog["recorded"].append(n))
+    monkeypatch.setattr(zhuagui.debug_overlay, "set_progress",
+                        lambda *a, **k: None)
     monkeypatch.setattr(zhuagui.game_map, "read_map_position",
                         lambda w, img=None: ("轮回司", 38, 20))
     img = np.zeros((10, 10, 3), np.uint8)
     assert zhuagui._on_battle_end(_Win(), img) is True
     assert zhuagui._battle_failed_reason == "dead"
+    assert strip_calls == []  # 战败路径不查暂离（回领取点后领取前兜底）
+    assert prog["done"] == 0  # 战败不计击杀进度
     clock = type("Clock", (), {
         "t": 0.0,
         "sleep": lambda self, s: setattr(self, "t", self.t + s)})()
@@ -93,9 +287,15 @@ def test_on_battle_end_and_multi_kill_round(monkeypatch):
     monkeypatch.setattr(zhuagui, "_battle_failed_reason", None)
     monkeypatch.setattr(zhuagui.game_map, "read_map_position",
                         lambda w, img=None: ("大唐境内", 370, 129))
-    # 第 1-6 杀结束：任务仍在追踪（下一处目标）→ 不判战败
+    # 第 1-6 杀结束：任务仍在追踪（下一处目标）→ 不判战败；非战败路径
+    # 追加条状区暂离检查与组号归队，并按击杀数记 1 次进度（一轮 7 杀
+    # = 7 次，任务次数设置按击杀数口径）
     assert zhuagui._on_battle_end(_Win(), img) is False
     assert zhuagui._battle_failed_reason is None
+    assert strip_calls == ["战后"]
+    assert prog["done"] == 1 and prog["recorded"] == [1]
+    assert zhuagui._on_battle_end(_Win(), img) is False
+    assert prog["done"] == 2 and prog["recorded"] == [1, 1]
     # follow 多杀参数：2 轮消失确认（防两场间面板瞬时为空误判完成）
     captured = {}
     monkeypatch.setattr(
