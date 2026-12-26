@@ -364,8 +364,12 @@ def _run_clear_pending(monkeypatch, frames, tpl_seq, qingkong_pt=(330, 458)):
     return hit, info, calls
 
 
-def test_classify_leader_pending_apply_is_leader(monkeypatch):
-    """面板打不开但 item2 在场：确定性队长，不得按「队长无法判定」停任务。"""
+def test_pending_apply_is_leader_paths(monkeypatch):
+    """申请待处理态（zudui_item2 只有队长会收到）即确定性队长：
+    (a) 面板打不开但 item2 在场：leader，不得按「队长无法判定」停任务；
+    (b) check_team_min 菜单打不开时重查 2 帧命中证据 → wait 确定性队长
+        （2026-11-07 日志 22:17 教训：item2 动效抖动首帧漏检、菜单路径帧
+        命中）。"""
     monkeypatch.setattr(team, "_is_panel_open", lambda win: False)
     monkeypatch.setattr(team, "open_team_panel",
                         lambda win, **kw: (False, "组队菜单未打开"))
@@ -375,16 +379,6 @@ def test_classify_leader_pending_apply_is_leader(monkeypatch):
                         if icon == team.ZUDUI_ITEM2_ICON else None)
     kind, info = team.classify_leader_with_panel(_SeqWin([_frame()]))
     assert kind == "leader" and "申请待处理态" in info
-
-
-def test_check_team_min_pending_apply_fallback_after_menu_fail(monkeypatch):
-    """open_team_panel 因申请态打不开时重查 2 帧命中证据 → wait 确定性
-    队长，不得返回「队长无法判定」（2026-11-07 日志 22:17 教训：item2
-    动效抖动首帧漏检、菜单路径帧命中）。"""
-    monkeypatch.setattr(team, "_is_panel_open", lambda win: False)
-    monkeypatch.setattr(team, "open_team_panel",
-                        lambda win, **kw: (False, "组队菜单未打开"))
-    monkeypatch.setattr(team, "record_leader_status", lambda is_leader: None)
     calls = {"n": 0}
 
     def pending(img):

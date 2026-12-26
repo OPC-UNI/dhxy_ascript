@@ -159,15 +159,27 @@ def test_fight_dialog_and_battle_failure_signals(monkeypatch):
 
 def test_claim_spot_navigation_uses_special_map_navigation(monkeypatch):
     """阎王书房无小地图/世界地图标签：领取点导航走
-    map_nav.navigate_to_map_coordinate（嵌套特殊地图入口）。"""
+    map_nav.navigate_to_map_coordinate（嵌套特殊地图入口）；手动寻路
+    位移启动回调接组号队员血蓝 pass（摄妖香 → 血蓝，用户 2026-12-26）。"""
     calls = []
+    kws = []
     monkeypatch.setattr(
         guiwang.map_nav, "navigate_to_map_coordinate",
         lambda win, target, x, y, **kw:
-        calls.append((target, x, y)) or (True, "ok"))
+        (calls.append((target, x, y)), kws.append(kw)) and (True, "ok"))
     ok, _info = guiwang._navigate_to_claim_spot(_Win())
     assert ok is True
     assert calls == [("阎王书房", 21, 10)]
+    # on_walk_start：摄妖香续用 → 组号队员血蓝 pass
+    events = []
+    monkeypatch.setattr(
+        guiwang.follow, "maybe_sheyaoxiang",
+        lambda w: events.append("sheyaoxiang"))
+    monkeypatch.setattr(guiwang.tab_group, "active", lambda: True)
+    monkeypatch.setattr(guiwang.tab_group, "member_bars_pass",
+                        lambda w: events.append("bars"))
+    kws[0]["on_walk_start"]()
+    assert events == ["sheyaoxiang", "bars"]
     monkeypatch.setattr(guiwang.map_nav, "navigate_to_map_coordinate",
                         lambda *a, **k: (False, "未触发传送"))
     ok, info = guiwang._navigate_to_claim_spot(_Win())
@@ -194,6 +206,15 @@ def test_claim_spot_navigation_uses_special_map_navigation(monkeypatch):
     ok, info = guiwang._walk_to_claim_spot(_ImgWin())
     assert ok is True and calls == []
     assert "领取点附近" in info
+    # 无快捷追踪的按目的地坐标手动寻路：同样挂行走起步回调
+    kws.clear()
+    monkeypatch.setattr(
+        guiwang.map_nav, "navigate_to_map_coordinate",
+        lambda win, target, x, y, **kw:
+        (calls.append((target, x, y)), kws.append(kw)) and (False, "无标定"))
+    ok, info = guiwang._manual_nav_round(_Win(), ("蟠桃园", 127, 141))
+    assert ok is False and "无标定" in info
+    assert kws and "on_walk_start" in kws[0]
 
 
 def test_recover_battle_failure_walks_back_and_reclaims(monkeypatch):

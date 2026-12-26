@@ -163,8 +163,11 @@ def _confirm_dialog_items():
             ("是", [500, 380, 530, 402], 0.95)]
 
 
-def test_click_cancel_confirm_ignores_no_option(monkeypatch):
-    """只有「不是」时不点击：子串陷阱（「是」是「不是」的子串）。"""
+def test_click_cancel_confirm_and_done_dialog_dismiss(monkeypatch):
+    """取消流程对话框点击规则：①确认弹窗只有「不是」时不点击（子串陷阱：
+    「是」是「不是」的子串）；②确认点「是」后游戏弹出取消成功对话框
+    「你取消了任务了，看来我要亲自出手」——命中文案点文字行关闭一次，
+    不命中不点屏（2026-12-26 实机：残留遮挡领取入口多耗 ~26s）。"""
     clicked = []
     monkeypatch.setattr(xiuluo, "human_click",
                         lambda w, x, y, **k: clicked.append((x, y)))
@@ -176,6 +179,51 @@ def test_click_cancel_confirm_ignores_no_option(monkeypatch):
              ("不是", [500, 350, 560, 372], 0.95)]
     assert not xiuluo._click_cancel_confirm(_FakeWin(), items, None)
     assert clicked == []
+
+    # ② _cancel_task 校验循环内关闭取消成功对话框
+    clock = _FakeClock()
+    clock.t = 1000.0
+    center_clicks = []
+    ocr_seq = []
+    confirm_items = _confirm_dialog_items()
+    done_items = [("你取消了任务了，看来我要亲自出手",
+                   [430, 400, 760, 422], 0.96)]
+    monkeypatch.setattr(xiuluo, "time", clock)
+    monkeypatch.setattr(xiuluo, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(xiuluo, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(xiuluo, "dialog_frame_score", lambda img: 0.99)
+    monkeypatch.setattr(xiuluo.task_tracker, "has_task", lambda *a, **k: True)
+    monkeypatch.setattr(xiuluo, "_walk_to_claim_spot", lambda w: (True, "ok"))
+    monkeypatch.setattr(xiuluo, "_click_entry_ensuring_dialog",
+                        lambda *a, **k: (True, "ok", None, None, ([], None)))
+    monkeypatch.setattr(xiuluo, "_click_cancel_option", lambda *a: True)
+    monkeypatch.setattr(xiuluo, "_click_cancel_confirm", lambda *a: True)
+    monkeypatch.setattr(xiuluo, "_close_kept_claim_map", lambda w: None)
+    monkeypatch.setattr(xiuluo, "_task_absent_in_frame",
+                        lambda img: (True, None))
+    monkeypatch.setattr(xiuluo.game_map, "ocr_regions",
+                        lambda img, regions: (ocr_seq.pop(0), None)
+                        if ocr_seq else ([], None))
+    monkeypatch.setattr(xiuluo, "_cancel_confirmed_at", None)
+    monkeypatch.setattr(
+        xiuluo, "_click_screen_center_safe",
+        lambda w, img=None, **k: center_clicks.append((img, k.get("pt")))
+        or True)
+
+    # 确认弹窗帧 → 校验首帧（取消成功对话框在场）→ 关闭后下一轮校验
+    ocr_seq[:] = [confirm_items, done_items, done_items]
+    ok, info = xiuluo._cancel_task(_FakeWin())
+    assert ok is True and info == "已取消修罗任务"
+    assert len(center_clicks) == 1  # 只点一次
+    # 点的是对话框文字行中心（不是屏幕中间，防穿透到世界）
+    assert center_clicks[0][1] == (595, 411)
+    # 文案不在场：不点屏
+    center_clicks.clear()
+    ocr_seq[:] = [confirm_items,
+                  [("别的文案", [430, 400, 560, 422], 0.9)], []]
+    ok, info = xiuluo._cancel_task(_FakeWin())
+    assert ok is True and info == "已取消修罗任务"
+    assert center_clicks == []
 
 
 # ---- 取消校验的单帧消失判定（fast_absent 语义） ----

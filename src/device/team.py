@@ -825,6 +825,10 @@ def _find_banner_rect(img):
 
     成员区域以模板匹配框（rect）锚定——FindImages 的 x/y 是中心，
     rect 才是权威边界；面板位置会漂移，绝对坐标不可用。
+    threshold=0.0 取全局最优，无面板帧会在任意位置给垃圾匹配（如屏幕
+    边缘）；锚定出的 5 个成员区域必须完整落在帧内才算真面板锚点，越界
+    按未命中处理（返回 (分数, None)）——2026-12-26 修罗申请待处理态
+    面板未开实测：垃圾匹配锚点越出帧右缘，成员区域空裁剪喂 OCR 除零。
     """
     results = FindImages.find_all_template(R.img(DUIWU_MIANBAN_ICON),
                                            im_source=img,
@@ -832,8 +836,16 @@ def _find_banner_rect(img):
     if not results:
         return 0.0, None
     r = results[0]
-    return float(r.confidence), (int(r.rect[0]), int(r.rect[1]),
-                                 int(r.rect[2]), int(r.rect[3]))
+    score = float(r.confidence)
+    rect = (int(r.rect[0]), int(r.rect[1]),
+            int(r.rect[2]), int(r.rect[3]))
+    regions = _member_regions(rect)
+    w, h = img.size
+    if (min(rg[0] for rg in regions) < 0 or min(rg[1] for rg in regions) < 0
+            or max(rg[2] for rg in regions) > w
+            or max(rg[3] for rg in regions) > h):
+        return score, None
+    return score, rect
 
 
 def _member_regions(banner_rect):
@@ -2139,6 +2151,10 @@ def panel_member_names(img):
         l, t, r, b = rect
         items, _ = game_map.ocr_region(img, (l, t, r + MEMBER_RACE_SPILL, b))
         names.append((i, _member_name(items)))
+    if not any(name is not None for _i, name in names):
+        # 全员未读到（面板未渲染/标志误匹配帧）：按不可读返回 None，
+        # 避免调用方当成「面板可读 0 人」写 group_detected=False 快照
+        return None
     return names
 
 

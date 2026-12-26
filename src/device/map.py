@@ -284,8 +284,18 @@ def ocr_regions(img, regions):
             if _region_engine is None:
                 _region_engine = RapidOCR(params=_REGION_OCR_PARAMS)
     img_np = np.zeros_like(full_np)
+    h, w = full_np.shape[:2]
     items = []
     for l, t, r, b in regions:
+        # 区域裁到帧内：锚定漂移/误匹配可能给出越界或零面积矩形（l≥r、
+        # t≥b 或 r≤0），空裁剪喂 OCR 引擎会除零崩任务线程（2026-12-26
+        # 修罗申请态面板未开、标志模板边缘误匹配实测），空区域直接跳过
+        l = max(0, min(int(l), w))
+        t = max(0, min(int(t), h))
+        r = max(0, min(int(r), w))
+        b = max(0, min(int(b), h))
+        if l >= r or t >= b:
+            continue
         crop = full_np[t:b, l:r]
         img_np[t:b, l:r] = crop
         for txt, rect, score in _engine_items(_region_engine(crop)):

@@ -59,6 +59,7 @@ from ..workflows.team_flow import TeamFlow
 from ..workflows import return_flow
 from ..workflows import claim_flow
 from ..workflows import wuyi_flow  # 洛阳城巫医自动医治（跨任务共享）
+from ..workflows import follow  # 手动寻路行走期插队（摄妖香续用 + 组号队员血蓝 pass）
 from ..device import tab_group
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
                             SCREEN_CENTER_POS,
@@ -351,7 +352,8 @@ def _navigate_to_claim_spot(win):
         "SYS")
     ok, info = map_nav.navigate_to_map_coordinate(
         win, MAP_NAME, CLAIM_SPOT[0], CLAIM_SPOT[1],
-        log_fn=lambda m: log(f"[鬼王] {m}", "INFO"))
+        log_fn=lambda m: log(f"[鬼王] {m}", "INFO"),
+        on_walk_start=lambda: _manual_walk_start(win))
     if not ok:
         return False, f"寻路到{MAP_NAME}领取点失败: {info}"
     log(f"[鬼王] 已到达{MAP_NAME}领取点附近", "SYS")
@@ -827,6 +829,16 @@ def _maybe_tab_bars_pass(win):
     return _team_flow.maybe_tab_bars_pass(win)
 
 
+def _manual_walk_start(win):
+    """手动寻路位移启动后的行走期插队（共享实现在 workflows/follow.py）。
+
+    摄妖香续用 → 组号队员血蓝 pass（用户 2026-12-26：鬼王手动寻路也要
+    给组号补血蓝；与修罗/五倍同一条共享回调，顺序与 follow 点任务追踪
+    后一致）；只在位移已启动、地图已关闭的行走期调用。
+    """
+    follow.manual_walk_start(win, prefix="[鬼王]")
+
+
 def _task_state(win):
     return claim_flow.task_state(win, TASK_TITLE, TASK_FALLBACK_TEXTS)
 
@@ -965,7 +977,8 @@ def _manual_nav_round(win, dest):
     debug_overlay.set_phase("手动寻路")
     ok, info = map_nav.navigate_to_map_coordinate(
         win, map_name, gx, gy,
-        log_fn=lambda m: log(f"[鬼王][手动] {m}", "INFO"))
+        log_fn=lambda m: log(f"[鬼王][手动] {m}", "INFO"),
+        on_walk_start=lambda: _manual_walk_start(win))
     if not ok:
         return False, f"手动寻路失败: {info}"
     deadline = time.time() + MANUAL_FIGHT_DIALOG_TIMEOUT

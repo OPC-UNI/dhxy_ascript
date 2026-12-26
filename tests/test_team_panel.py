@@ -76,6 +76,46 @@ def test_member_name_zero_stage_level_anchor():
     assert team._member_name(no_level) is None
 
 
+def test_edge_banner_false_match_and_empty_ocr_region(monkeypatch):
+    """2026-12-26 修罗申请待处理态（面板未开）崩任务线程回归：标志模板
+    threshold=0 在屏幕边缘给垃圾匹配 → 锚定成员区域落帧外 → 空裁剪喂
+    OCR 除零。几何越界须按未命中返回 None；ocr_regions 越界/零面积区域
+    直接跳过不下发引擎。"""
+    from src.device import map as game_map
+
+    class _Res:
+        def __init__(self, conf, rect):
+            self.confidence = conf
+            self.rect = rect
+
+    # 右缘垃圾匹配（成员区域越出帧右缘）：几何校验拒绝
+    monkeypatch.setattr(team.FindImages, "find_all_template",
+                        lambda *a, **k: [_Res(0.52, [1300, 300, 1332, 445])])
+    score, banner = team._find_banner_rect(_dummy_img())
+    assert banner is None and score == 0.52
+    assert team.panel_member_names(_dummy_img()) is None  # 不触发 OCR
+    # 真实面板锚点（5 区域完整落帧内）：照常返回
+    monkeypatch.setattr(team.FindImages, "find_all_template",
+                        lambda *a, **k: [_Res(0.6, [326, 305, 358, 450])])
+    score, banner = team._find_banner_rect(_dummy_img())
+    assert banner == (326, 305, 358, 450)
+    # ocr_regions：越界/零面积区域跳过，引擎只收到合法裁剪
+    seen = []
+
+    class _Engine:
+        def __call__(self, crop):
+            seen.append(crop.shape)
+            return None
+
+    monkeypatch.setattr(game_map, "_region_engine", _Engine())
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    items, img_np = game_map.ocr_regions(
+        frame, [(1400, 10, 1500, 60), (0, 900, 100, 950), (50, 50, 50, 90),
+                (10, 10, 50, 40)])
+    assert items == [] and img_np.shape == frame.shape
+    assert seen == [(30, 40, 3)]
+
+
 # ---- 面板整体扫描 ----
 
 

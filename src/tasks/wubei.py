@@ -4286,14 +4286,13 @@ def _maybe_tab_bars_pass(win):
 
 
 def _manual_walk_start(win):
-    """手动寻路位移启动后的行走期插队：摄妖香续用 → 组号队员血蓝 pass。
+    """手动寻路位移启动后的行走期插队（共享实现在 workflows/follow.py）。
 
     顺序与 follow 点任务追踪后一致（用户 2026-11-04）：位移已启动、
     地图已关闭的行走期才是背包交互安全窗口；没有这条通道时空闲兜底
     线程可能在开图期间抢开背包误点地图（2026-11-26 修罗实机教训）。
     """
-    follow.maybe_sheyaoxiang(win)
-    _maybe_tab_bars_pass(win)
+    follow.manual_walk_start(win, prefix="[五倍]")
 
 
 def _handle_pre_click(win, items, img_np):

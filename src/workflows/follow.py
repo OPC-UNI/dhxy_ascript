@@ -758,6 +758,26 @@ def maybe_sheyaoxiang(win):
     _maybe_sheyaoxiang(win)
 
 
+def manual_walk_start(win, prefix=""):
+    """手动寻路位移启动后的行走期插队：摄妖香续用 → 组号队员血蓝 pass。
+
+    修罗/五倍/鬼王手动寻路共用的 on_walk_start 回调（用户 2026-12-26：
+    鬼王/抓鬼/天庭手动寻路也要给组号补血蓝）。顺序与 follow 点任务追踪
+    后一致（「点击寻路 → 摄妖香 → 切 Tab 血蓝」，用户 2026-11-04）；
+    只在位移已启动、地图已关闭的行走期调用（背包交互安全窗口，
+    2026-11-26 实机误点地图教训）。组号血蓝 pass 内部自带组号激活门控
+    + 60s 节流 + pass 互斥；异常只记日志，不影响导航。prefix：任务日志
+    前缀（如 "[修罗]"）。
+    """
+    maybe_sheyaoxiang(win)
+    try:
+        if tab_group.active():
+            tab_group.member_bars_pass(win)
+    except Exception as e:  # noqa: BLE001 —— 回调异常不影响导航
+        tag = f"{prefix} " if prefix else ""
+        log(f"{tag}组号队员血蓝 pass 异常: {e}", "WARN")
+
+
 def _handle_dialogs(win, items, img_np, img, title="", prefix="",
                     story_gate=None, green_order=None, green_picker=None,
                     fallback_keywords=None, require_coord=False,

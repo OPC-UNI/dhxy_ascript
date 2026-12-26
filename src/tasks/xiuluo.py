@@ -89,6 +89,7 @@ from ..workflows import return_flow  # 返程流程编排（开箱/回程道具/
 from ..workflows import claim_flow  # 领取共享流程（选项/地图门控/校验探针）
 from ..device import tab_group  # 组号模式（一窗口多 Tab）：初始化/队员 pass/抑制标志
 from ..device.dialog_common import (_dialog_text_present, _norm_dialog_present,
+                            _dialog_text_click_point,
                             _click_green_option_once, _fuzzy_contains,
                             SCREEN_CENTER_POS,
                             dialog_frame_score,
@@ -218,6 +219,15 @@ CANCEL_NO_TASK_TEXT = "你身上都没有任务"      # 游戏原文「你身上
                                              # 已足够唯一：OCR 漏读尾部仍可
                                              # 命中，完整句个别误读也可模糊
                                              # 匹配）
+
+# ---- 取消成功对话框（用户 2026-12-26 实机截图）：确认弹窗点「是」后游戏
+#      弹出普通对话框「你取消了任务了，看来我要亲自出手」（无绿色选项）——
+#      点对话框文字行关闭；不处理会残留遮挡领取入口，下一轮重领报「领取
+#      入口未出现」被迫小地图重走（当日日志实测多耗 ~26s） ----
+CANCEL_DONE_TEXT = "你取消了任务"             # 核心句（游戏原文「你取消了
+                                             # 任务了，看来我要亲自出手」；
+                                             # 句首足够唯一，OCR 漏读尾部/
+                                             # 重复「了」仍可模糊命中）
 
 # ---- 战斗失败恢复（用户 2026-11-14 指定）：作为队长，任务战斗失败 →
 #      回灵兽村取消任务 → 6s 后重新领取；人数不足走既有检查暂离/补人流程 ----
@@ -1973,6 +1983,34 @@ def _task_absent_in_frame(img):
         img, TASK_TITLE, TASK_FALLBACK_TEXTS)
 
 
+def _dismiss_cancel_done_on_frame(win, img, items=None):
+    """单帧检测取消成功对话框并点击文字行关闭（返回是否命中并点击）。
+
+    点确认弹窗「是」后游戏弹出普通对话框「你取消了任务了，看来我要
+    亲自出手」（无选项，用户 2026-12-26 实机截图）。不关闭会残留遮挡
+    领取入口：下一轮重领报「领取入口未出现」被迫小地图重走（当日
+    日志实测多耗 ~26s）。先过对话框模板门（无对话直接返回），命中才
+    OCR 对话区比对文案——文案命中才点；点对话框最宽文字行中心而非
+    屏幕中间（规则 13：点框体正文/行间会穿透到世界），文字行位置
+    未知时不盲点。
+    """
+    if items is None:
+        if dialog_frame_score(img) < DIALOG_FRAME_THRESHOLD:
+            return False
+        items, _ = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
+    if not _norm_dialog_present(items, CANCEL_DONE_TEXT):
+        return False
+    pt = _dialog_text_click_point(items)
+    if pt is None:
+        log("[修罗] 检测到取消成功对话框但未定位到文字行，暂不点击",
+            "WARN")
+        return False
+    _click_screen_center_safe(win, img=img, pt=pt)
+    log("[修罗] 检测到取消成功对话框「你取消了任务了，看来我要亲自"
+        f"出手」，已点击文字行关闭 @({pt[0]},{pt[1]})", "SYS")
+    return True
+
+
 def _cancel_task(win, assume_task=False):
     """取消当前修罗任务（战斗失败恢复/手动寻路失败恢复调用）。
 
@@ -1984,6 +2022,9 @@ def _cancel_task(win, assume_task=False):
     用户 2026-11-21 补充：身上实际没有任务时，点「我想取消任务」后
     游戏提示「你身上都没有任务，不要来烦我。」——点屏幕中间关闭该
     提示，按任务已不存在返回（不判失败），调用方继续正常领取。
+    用户 2026-12-26 补充：确认点「是」后游戏弹出取消成功对话框
+    「你取消了任务了，看来我要亲自出手」——校验循环内检测到即点击
+    文字行关闭一次，防残留遮挡下一轮领取入口。
 
     前置：任务追踪中已有修罗任务（无任务时领取入口不出现，无取消
     对象，且防止把其他对话框选项当取消选项点掉）；战斗中跳过。
@@ -2073,10 +2114,14 @@ def _cancel_task(win, assume_task=False):
     _close_kept_claim_map(win)
     # 5. 校验任务从追踪面板消失：连续 CANCEL_VERIFY_GONE_POLLS 轮确认
     #    （单轮漏检可能是面板重绘/滑动动画；战斗帧不构成消失证据）。
-    #    成功后任务已不存在——调用方下一轮按其常规「无任务」路径处理
+    #    同帧顺手关闭取消成功对话框「你取消了任务了，看来我要亲自
+    #    出手」（用户 2026-12-26 实机）：只点一次，不处理会残留遮挡
+    #    下一轮领取入口。成功后任务已不存在——调用方下一轮按其常规
+    #    「无任务」路径处理
     deadline = time.time() + CANCEL_VERIFY_WAIT
     gone_polls = 0
     last_lines = ""
+    done_dismissed = False
     while time.time() < deadline:
         img = win.capture(force_activate=False)
         if img is None:
@@ -2086,6 +2131,8 @@ def _cancel_task(win, assume_task=False):
             gone_polls = 0
             time.sleep(0.5)
             continue
+        if not done_dismissed and _dismiss_cancel_done_on_frame(win, img):
+            done_dismissed = True
         absent, items = _task_absent_in_frame(img)
         if items:
             last_lines = " / ".join(tx for tx, _, s in items[:6] if s >= 0.55)
@@ -2414,7 +2461,8 @@ def _wait_fight_dialog(win, timeout):
 _WALK_GUARD = WalkGuard()  # 手动回合点屏保护（CLAUDE.md 规则 13）
 
 
-def _click_screen_center_safe(win, img=None, timeout=4.0, button="primary"):
+def _click_screen_center_safe(win, img=None, timeout=4.0, button="primary",
+                              pt=None):
     """点屏幕中间前确认人物站定（寻路中点屏会取消自动寻路）。
 
     到达判据 ±10 格，返回时可能仍在走最后一段；WalkGuard 用地图位置
@@ -2422,6 +2470,8 @@ def _click_screen_center_safe(win, img=None, timeout=4.0, button="primary"):
     帧可查按未寻路放行（与 dialog_common 共享组件的约定一致）。
     button：'primary' 左键（关闭对话框）；'secondary' 右键——Alt+A
     隐藏界面的释放操作（用户 2026-12-03：右键点平面中间才释放）。
+    pt：点击目标（默认屏幕中间）；关闭对话框须传对话框文字行中心
+    （CLAUDE.md 规则 13：点框体正文/行间会穿透到世界）。
     返回是否执行了点击。
     """
     deadline = time.time() + timeout
@@ -2434,8 +2484,8 @@ def _click_screen_center_safe(win, img=None, timeout=4.0, button="primary"):
         if state is not True or time.time() >= deadline:
             break
         time.sleep(0.3)
-    human_click(win, SCREEN_CENTER_POS[0], SCREEN_CENTER_POS[1],
-                button=button)
+    x, y = pt if pt is not None else SCREEN_CENTER_POS
+    human_click(win, x, y, button=button)
     move_away(win)
     return True
 
@@ -3238,15 +3288,14 @@ def _maybe_tab_bars_pass(win):
 
 
 def _manual_walk_start(win):
-    """手动寻路位移启动后的行走期插队：摄妖香续用 → 组号队员血蓝 pass。
+    """手动寻路位移启动后的行走期插队（共享实现在 workflows/follow.py）。
 
     顺序与 follow 点任务追踪后一致（「点击寻路 → 摄妖香 → 切 Tab
     血蓝」，用户 2026-11-04）：手动寻路此前没有摄妖香续用通道，空闲
     兜底线程会在开图期间抢开背包（2026-11-26 实机误点地图走了
     (176,7)）；位移已启动、地图已关闭的行走期才是背包交互安全窗口。
     """
-    follow.maybe_sheyaoxiang(win)
-    _maybe_tab_bars_pass(win)
+    follow.manual_walk_start(win, prefix="[修罗]")
 
 
 def _wait_battle_end(win, timeout=60):
