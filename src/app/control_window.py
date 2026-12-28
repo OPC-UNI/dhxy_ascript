@@ -122,8 +122,8 @@ from ..core.settings import (
 # 测试 patch 时须 patch 对应 mixin 模块或 core.settings；patch 本模块的
 # 同名导入不会再影响这些方法。
 
-# 无边框窗口加载底色：与页面 CSS --bg 保持一致（浅色宣纸 / 深色墨色）
-_WINDOW_BG = {"light": "#F4F1E8", "dark": "#0E1411"}
+# 无边框窗口加载底色：与页面 CSS --bg 保持一致（日间暖白 / 夜间中性石墨）
+_WINDOW_BG = {"light": "#F4F4F2", "dark": "#0E0F10"}
 # 主窗口最小尺寸（逻辑像素）：create_window min_size 与页面边缘缩放共用
 _MIN_WINDOW_SIZE = (600, 480)
 # 页面边缘拖动缩放的 WebView2 快通道函数名（edgechromium.js_bridge_call 拦截）

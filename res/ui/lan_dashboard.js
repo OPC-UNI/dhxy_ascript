@@ -2087,7 +2087,7 @@
             select.innerHTML = optDefs.map(function (o) {
                 return '<option value="' + esc(o.name) + '"' +
                     (o.plan ? ' title="' + esc(o.plan) + '"' : '') + '>' +
-                    esc(o.name) + (o.plan ? ' · ' + esc(o.plan) : '') + '</option>';
+                    esc(o.name) + '</option>';
             }).join('');
         }
         select.classList.toggle('hidden', !canSwitch);
@@ -2651,24 +2651,23 @@
 
     elHoverLive.addEventListener('click', function () { setHoverLive(!S.hoverLive); });
 
-    function cardKeyFromEvent(ev) {
-        var target = ev.target;
+    function thumbKeyFromEl(target) {
         if (!target || !target.closest) return '';
-        var card = target.closest('.win-card');
+        var thumb = target.closest('.thumb');
+        if (!thumb) return '';
+        var card = thumb.closest('.win-card');
         return card ? (card.dataset.key || '') : '';
     }
     elLayout.addEventListener('pointerover', function (ev) {
         if (ev.pointerType && ev.pointerType !== 'mouse') return;
-        var key = cardKeyFromEvent(ev);
+        var key = thumbKeyFromEl(ev.target);
         if (key) setHoverKey(key);
     });
     elLayout.addEventListener('pointerout', function (ev) {
         if (ev.pointerType && ev.pointerType !== 'mouse') return;
-        var key = cardKeyFromEvent(ev);
+        var key = thumbKeyFromEl(ev.target);
         if (!key || S.hoverKey !== key) return;
-        var to = ev.relatedTarget;
-        var toCard = (to && to.closest) ? to.closest('.win-card') : null;
-        if (toCard && toCard.dataset.key === key) return;
+        if (thumbKeyFromEl(ev.relatedTarget) === key) return;
         setHoverKey('');
     });
 

@@ -109,6 +109,25 @@
    移动。」→ 点追踪「X之星宿石」链接寻路 → 选「星魂归位！」→ 点
    「四象禁地」回中心，重复六个（顺序无要求）；六个归位后任务自动完成。
    执行闭环见 minigames/xinghun.py（任务侧只注入共享帧与复位）。
+   三尸为乱（鬼族，2026-12-28 实机全流程）：领取后阴律司判官开场
+   「居然又有人在凡间肆意使用三尸法术」→ 选「谛听大人派我过来帮忙。」
+   → 无选项台词「少侠来的正好…」点屏推进 → 追踪「请前往诡异墓碑，
+   消灭其中的诡异尸虫。」点绿字自动寻路（阎王殿→火云戈壁→平顶山，
+   到平顶山(10,127)）→ 墓碑对话「陈旧的墓碑」→ 选「给他拽出来！」
+   →「鬼手寻踪」小游戏（观看演示记 4 个尸虫显现顺序→按序点击墓碑上
+   4 个位置→确认；实现见 minigames/mingwang_guishou.py）→ 弹「少侠
+   按照诡异尸虫行动的轨迹，抓出了诡异尸虫！」进入战斗（2 只诡尸虫，
+   battle 线程托管）→ 战斗胜利任务完成（今日已完成 +1，卡槽换新任务）。
+   正邪可判（鬼族，2026-12-28 实机全流程）：领取后追踪「<NPC>正在
+   请求少侠的帮助」点绿字寻路到 NPC（长寿村外等处）→ 对话「竟然有人
+   偷袭我…」选「谛听大人派我来帮您。」→ 无选项台词「咳咳，虽然我是
+   被偷袭…」点屏推进 → 追踪「使用追踪符找到偷袭者的位置，并在他附近
+   使用追踪符。」（任务储物格右键追踪符；提示「追踪符有所感应…
+   而在<地图>地图」跨图 / 方向+距离四档小地图移动，引擎复用
+    mowangchongju.handle(profiles=...) 与 mingwang_zhengxie.ZX_PROFILE）
+   → 近身后追踪变「恭喜少侠成功找到偷袭者，击败他…」点绿字「偷袭者」
+   → 战斗（诡秘修罗/莫州修罗/修罗侍从，battle 线程托管）→ 战斗胜利
+   弹出剧情台词后任务完成（今日已完成 +1）。
 5. 领取后（用户 2026-11-10 规则）：接取后出现对话框——对话框模板
    门控命中则点屏幕中间关闭；任务追踪出现「山河名望」→ 复用
    workflows.follow.follow_task 跟踪到任务完成（每轮点击追踪绿字推进）。
@@ -180,12 +199,14 @@ from ..device.dialog_common import (_click_green_option_once,
 # 名望具体子任务的状态机/小游戏闭环在 minigames/mingwang_*.py（2026-12-20）：
 # 模板名、时序常量、内部状态归小游戏模块，本任务文件只负责编排与触发。
 from ..minigames import (mingwang_diaoyu as diaoyu,
+                         mingwang_guishou as guishou,
                          mingwang_jiamo as jiamo,
                          mingwang_lingligao as lingligao,
                          mingwang_shadu as shadu,
                          mingwang_shahai as shahai,
                          mingwang_tiangong as tiangong,
-                         mingwang_wuzhuang as wuzhuang)
+                         mingwang_wuzhuang as wuzhuang,
+                         mingwang_zhengxie as zhengxie)
 from ..minigames.mingwang_common import (TASK_MODE, TASK_TITLE, _seal_frame,
                                          _seal_sig)
 from ..minigames.mingwang_diaoyu import _arm_mingwang_diaoyu_check
@@ -644,6 +665,21 @@ CLAIM_TASKS = (
     # 执行实现在 minigames/xinghun.py
     {"title": "星魂归位", "level": "高级"},
     # 鬼族
+    # 三尸为乱（2026-12-28 实机全流程）：高级卡片；阴律司判官开场选
+    # 「谛听大人派我过来帮忙。」→ 追踪「请前往诡异墓碑，消灭其中的
+    # 诡异尸虫。」点追踪绿字自动寻路到平顶山(10,127) → 墓碑对话选
+    # 「给他拽出来！」→「鬼手寻踪」小游戏（minigames/mingwang_guishou.py：
+    # 观看演示记 4 个尸虫显现顺序→按序点击→确认）→ 战斗（2 只诡尸虫，
+    # battle 线程托管）→ 战斗胜利任务完成（今日已完成计数 +1）。
+    {"title": "三尸为乱", "level": "高级"},
+    # 正邪可判（鬼族，2026-12-28 实机全流程）：高级卡片；领取后追踪
+    # 「<NPC>正在请求少侠的帮助」点绿字寻路到 NPC → 对话选「谛听大人派
+    # 我来帮您。」→ 追踪「使用追踪符找到偷袭者的位置，并在他附近使用
+    # 追踪符。」（用任务储物格追踪符，按提示跨图/方向收敛，引擎复用
+    # mowangchongju.handle(profiles=...) + mingwang_zhengxie.ZX_PROFILE）
+    # → 追踪「恭喜少侠成功找到偷袭者…」点绿字「偷袭者」→ 战斗（诡秘
+    # 修罗/莫州修罗/修罗侍从）→ 战斗胜利任务完成（今日已完成 +1）。
+    {"title": "正邪可判", "level": "高级"},
 )
 
 
@@ -1523,7 +1559,17 @@ DIALOG_OPTION_MAP = {
     "那老牛派你过来":"这是牛魔王遣我送来的传音石。",
     "老牛派过来的":"这是牛魔王遣我送来的传音石。",
     "多么怀念当年俺们七个，还有小白，唉，都是往事了啊，但俺答应过的，俺":"是逆天魔遣我过来帮忙的。",
-    "这天上来的消息应该还挺准的吧，俺也没那么指望吃上，可他们也别想吃上":"是逆天魔遣我过来帮忙的。"
+    "这天上来的消息应该还挺准的吧，俺也没那么指望吃上，可他们也别想吃上":"是逆天魔遣我过来帮忙的。",
+    # 三尸为乱（鬼族，2026-12-28 实机）：阴律司判官开场三选项
+    # （为何不能随意使用三尸法术/谛听大人派我过来帮忙/我只是路过）选
+    # 谛听大人派我过来帮忙；平顶山诡异墓碑对话（陈旧的墓碑，裂缝中
+    # 似乎有些东西在蠕动）选「给他拽出来！」触发鬼手寻踪小游戏
+    "居然又有人在凡间肆意使用三尸法术":"谛听大人派我过来帮忙。",
+    "陈旧的墓碑":"给他拽出来！",
+    # 正邪可判（鬼族，2026-12-28 实机）：被偷袭 NPC（影长叹/阴三川，
+    # 文案一致）开场三选项（究竟发生了什么/谛听大人派我来帮您/我只是
+    # 路过）选「谛听大人派我来帮您。」（注意与三尸为乱「帮忙」用字不同）
+    "竟然有人偷袭我，明明不该有人知道我来了这里。":"谛听大人派我来帮您。"
 }
 
 # ---- 点击屏幕中间推进的对话（同玄枢轶闻/客栈的跳过对话表机制）----
@@ -1545,6 +1591,12 @@ DIALOG_SKIP_TEXTS = {
     "本事不错，俺家主人愿意见你一面": 1,
     "哼，不知道老牛吸取了之前失败的教训": 1,
     "来来来，俺有件要紧事托付给你":3,
+    # 三尸为乱（2026-12-28 实机）：阴律司判官交代台词（无选项，内含
+    # 「诡异墓碑」绿字链接，点屏推进即可，寻路走追踪面板链接）
+    "少侠来的正好，以您的本事": 1,
+    # 正邪可判（2026-12-28 实机）：被偷袭 NPC 交代台词（无选项，点屏
+    # 推进后追踪切换到「使用追踪符…」阶段）
+    "咳咳，虽然我是被偷袭": 1,
 }
 
 
@@ -1575,6 +1627,8 @@ def _click_known_dialog_option(win, items, img_np):
                     _arm_shahai_start()
                 if dtxt == QINGXI_DIALOG_TEXT:
                     _arm_qingxi_start()
+                if dtxt == guishou.GUISHOU_DIALOG_TEXT:
+                    guishou._arm_guishou_check()
                 _arm_mingwang_diaoyu_check(opt)
                 return True
     return False
@@ -1633,6 +1687,8 @@ def _handle_dialog_options(win, items, img_np):
     """
     if shahai._maybe_play_shahai(win):
         return True
+    if guishou._maybe_play_guishou(win):
+        return True
     if diaoyu._maybe_retry_diaoyu_fail(win, items):
         return True
     if wuzhuang._handle_wuzhuang_seal(win, items, img_np):
@@ -1641,10 +1697,9 @@ def _handle_dialog_options(win, items, img_np):
         return True
     if lingligao._handle_lingligao(win, items, img_np):
         return True
-    if _mowang_minigame.handle(win, items, img_np,
-                               frame_fn=_seal_frame,
-                               use_item=_mowang_minigame.use_chuanyinshi,
-                               prefix="[名望] "):
+    if _mowang_minigame.handle(
+            win, items, img_np, frame_fn=_seal_frame, prefix="[名望] ",
+            profiles=(_mowang_minigame.MOWANG_PROFILE, zhengxie.ZX_PROFILE)):
         return True
     if tiangong._maybe_play_tgqy(win):
         return True
@@ -1686,7 +1741,7 @@ def _stall_veto_handler(win, items, img_np, img=None):
         return True
     if shadu._shadu_trigger(sig):
         return True
-    if _mowang_minigame._trigger(sig):
+    if _mowang_minigame._trigger(sig) or zhengxie._trigger(sig):
         return True
     return False
 
@@ -1783,12 +1838,13 @@ def _post_claim_flow(win):
     """
     wuzhuang._reset_seal_state()
     lingligao._reset_pick_state()
-    _mowang_minigame.reset()
+    _mowang_minigame.reset()  # 寻人引导引擎状态（传音石/追踪符共用）
     _xinghun_minigame.reset()  # 星魂归位状态（新任务防上一轮残留）
     tiangong._reset_tgqy_state()
     jiamo._reset_jiamo_state()
     shadu._reset_shadu_state()  # 新任务领取：全图巡查模式/已扫点复位
     diaoyu._reset_diaoyu_fail_state()  # 新任务领取：钓鱼失败重试计数清零
+    guishou._reset_guishou_state()  # 三尸为乱：鬼手寻踪 armed 复位
     dismissed, dinfo = _dismiss_claim_dialog(win)
     log(f"[名望] {dinfo}", "SYS" if dismissed else "INFO")
     ok, info, seen = _resume_tracking(win)

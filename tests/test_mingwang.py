@@ -13,89 +13,16 @@
 2026-12-20 名望回归单文件：具体子任务状态机迁入 src/minigames/mingwang_*.py，
 任务编排（领取/种族/对话表/主循环）在 src/tasks/mingwang.py。
 """
-import time
-from pathlib import Path
-
 import cv2
 import numpy as np
-import pytest
 from PIL import Image
-from ascript.windows.system import R
 
-from src.device import map as game_map
-from src.minigames import (mingwang_diaoyu as _mw_diaoyu,
+from src.minigames import (mingwang_guishou as _mw_guishou,
                            mingwang_jiamo as _mw_jiamo,
                            mingwang_lingligao as _mw_lingligao,
                            mingwang_shadu as _mw_shadu,
-                           mingwang_shahai as _mw_shahai,
-                           mingwang_tiangong as _mw_tiangong,
                            mingwang_wuzhuang as _mw_wuzhuang)
-from src.minigames import moqushendan as moqu
-from src.minigames import mowangchongju as _mw_mowang
-from src.minigames import pochufengyin as _pochu_minigame
-from src.minigames import shahai
 from src.tasks import mingwang
-
-
-@pytest.fixture(autouse=True)
-def _reset_shahai_state(monkeypatch):
-    """沙海迷踪全局状态跨用例隔离（入口/小游戏 armed 时间戳）。"""
-    for name in ("_shahai_armed_at", "_shahai_game_armed_at",
-                 "_shahai_game_last_check"):
-        monkeypatch.setattr(_mw_shahai, name, 0.0)
-
-
-@pytest.fixture(autouse=True)
-def _reset_tgqy_state(monkeypatch):
-    """天宫奇遇全局状态跨用例隔离（状态机/armed 时间戳）。"""
-    for name, value in (
-            ("_tgqy_phase", 0), ("_tgqy_stable", 0),
-            ("_tgqy_last_pos", None), ("_tgqy_need_move", False),
-            ("_tgqy_walk_from", None), ("_tgqy_move_stuck", 0),
-            ("_tgqy_use_at", 0.0), ("_tgqy_use_retries", 0),
-            ("_tgqy_missing", 0), ("_tgqy_bag_close_at", 0.0),
-            ("_tgqy_link_at", 0.0), ("_tgqy_game_armed_at", 0.0),
-            ("_tgqy_game_last_check", 0.0), ("_tgqy_game_retry_at", 0.0)):
-        monkeypatch.setattr(_mw_tiangong, name, value)
-
-# 模板 → 匹配阈值（与 mingwang 常量一致；世界地图标签统一由
-# map.WORLD_MAP_LABELS 提供，阈值同 WORLD_MAP_LABEL_THRESHOLD）
-TEMPLATES = (
-    (mingwang.RENWUSHUXING_ICON, mingwang.ATTR_TEMPLATE_THRESHOLD),
-    (game_map.world_map_label_icon(mingwang.CLAIM_POINTS["魔族"]["map"]), 0.8),
-    (game_map.world_map_label_icon(mingwang.CLAIM_POINTS["仙族"]["map"]), 0.8),
-    (game_map.world_map_label_icon(mingwang.CLAIM_POINTS["鬼族"]["map"]), 0.8),
-    (mingwang.CLAIM_SHANHE_ICON, mingwang.CLAIM_SHANHE_THRESHOLD),
-    (_mw_wuzhuang.SEAL_ITEM_ICON, _mw_wuzhuang.SEAL_ITEM_THRESHOLD),
-    (_mw_lingligao.PICK_ITEM_ICON, _mw_lingligao.PICK_ITEM_THRESHOLD),
-    (_mw_mowang.CHUANYIN_ITEM_ICON, _mw_mowang.CHUANYIN_ITEM_THRESHOLD),
-    (_mw_lingligao.PICK_MINING_TITLE_ICON, _pochu_minigame.POCHU_THRESHOLD),
-    (_pochu_minigame.POCHU_FAIL_ICON,
-     _pochu_minigame.POCHU_FAIL_THRESHOLD),
-    (_mw_diaoyu.DIAOYU_FAIL_CLOSE_ICON, _mw_diaoyu.DIAOYU_FAIL_CLOSE_THRESHOLD),
-    (game_map.world_map_label_icon(_mw_shadu.SHADU_MAP), 0.8),  # 世界地图标签
-    (_mw_shadu.SHADU_NPC_ICON, _mw_shadu.SHADU_NPC_THRESHOLD),
-    (_mw_shahai.SHAHAI_START_ICON, _mw_shahai.SHAHAI_START_THRESHOLD),
-    (_mw_shahai.QINGXI_START_ICON, _mw_shahai.QINGXI_START_THRESHOLD),
-    (_mw_tiangong.TGQY_ITEM_ICON, _mw_tiangong.TGQY_ITEM_THRESHOLD),
-    (mingwang.REFRESH_ICON, mingwang.REFRESH_THRESHOLD),
-    (moqu.MOQUSHENDAN_TITLE_ICON, moqu.MOQUSHENDAN_TITLE_THRESHOLD),
-)
-
-MOZU_ITEMS = [
-    ("男魔角色", [540, 10, 610, 28], 0.95),
-    ("夺命妖", [540, 34, 580, 50], 0.92),
-    ("逆天魔", [540, 100, 580, 116], 0.93),
-    ("女魔角色", [540, 150, 610, 168], 0.94),
-    ("狐美人", [540, 190, 580, 206], 0.9),
-]
-
-XIANZU_ITEMS = [
-    ("智圣仙", [540, 10, 580, 26], 0.94),
-    ("女仙角色", [540, 90, 610, 108], 0.95),
-    ("玄剑娥", [540, 120, 580, 136], 0.9),
-    ("霓裳仙", [540, 180, 580, 196], 0.92),
-]
 
 
 class _FakeWin:
@@ -114,14 +41,6 @@ class _FakeWin:
 def _noise_bgr(seed=20261110):
     r = np.random.default_rng(seed)
     return r.integers(0, 256, (831, 1378, 3), dtype=np.uint8)
-
-
-def _paste_bgr(icon, x=600, y=300, seed=20261110):
-    tpl = cv2.imread(R.img(icon), cv2.IMREAD_COLOR)
-    frame = _noise_bgr(seed)
-    th, tw = tpl.shape[:2]
-    frame[y:y + th, x:x + tw] = tpl
-    return frame
 
 
 def _pil(bgr):
@@ -150,94 +69,6 @@ def test_race_from_items_guizu():
             [(name, [0, 0, 60, 20], 0.95)])
         assert race == "鬼族", name
         assert counts["鬼族"] == 1 and counts["仙族"] == 0
-
-
-# ---- 山河名望任务栏（2026-11-10 实机截图标定的 6 卡 OCR 结果） ----
-LIVE_ANCHOR = (392, 252, 425, 287)  # maodian 匹配框（中心 408,269，33x35）
-
-LIVE_CARD_ITEMS = {
-    (0, 0): [("高級", [399, 298, 422, 338], 0.80),
-             ("蛟魔复仇", [458, 307, 537, 333], 1.0),
-             ("火云戈壁的风沙里，徒留", [404, 347, 575, 369], 1.0),
-             ("永世难解的仇怨。", [404, 363, 524, 386], 1.0),
-             ("接取", [462, 409, 514, 437], 1.0)],
-    (0, 1): [("初级", [599, 299, 623, 337], 1.0),
-             ("朱雀火羽", [662, 308, 735, 332], 1.0),
-             ("神鸟自天火中降生，仅是", [605, 347, 776, 369], 1.0),
-             ("一片羽毛便可焚天灭地。", [606, 363, 770, 385], 1.0),
-             ("接取", [663, 409, 715, 437], 1.0)],
-    (0, 2): [("初级", [802, 299, 824, 338], 0.98),
-             ("溯梦清灵", [862, 308, 937, 332], 0.98),
-             ("你寻寻觅觅的从前，只在", [807, 347, 977, 369], 1.0),
-             ("睡梦中清晰，醒来时便", [806, 364, 977, 386], 1.0),
-             ("已散如云烟。", [807, 380, 896, 404], 1.0),
-             ("接取", [864, 410, 915, 435], 1.0)],
-    (1, 0): [("高級", [399, 459, 422, 499], 0.77),
-             ("沙海迷踪", [460, 470, 535, 493], 1.0),
-             ("陈旧卷轴上的浊息，掩盖", [404, 508, 574, 530], 1.0),
-             ("看沧海桑田间失落的族群", [405, 525, 574, 547], 0.96),
-             ("接取", [463, 571, 513, 596], 1.0)],
-    (1, 1): [("心", [641, 459, 641, 498], 0.64),
-             ("初级", [597, 460, 624, 498], 0.99),
-             ("瑶池论道", [660, 470, 737, 491], 1.0),
-             ("辨玄论道，其中关节不在", [605, 508, 776, 530], 1.0),
-             ("辩，而在于道。", [605, 525, 710, 547], 1.0),
-             ("接取", [663, 570, 714, 598], 1.0)],
-    (1, 2): [("任务栏未解锁", [844, 515, 937, 535], 1.0),
-             ("完成本族高级进阶任务", [816, 541, 968, 560], 1.0)],
-}
-
-
-def _live_rects():
-    return {(r, c): rect for r, c, rect in mingwang._card_rects(LIVE_ANCHOR)}
-
-
-def _live_frame(with_button=True, skip_buttons=()):
-    """实机布局合成帧：贴入锚点与 5 个接取按钮。"""
-    frame = _noise_bgr(seed=20261113)
-    tpl = cv2.imread(R.img(mingwang.PANEL_MAODIAN_ICON), cv2.IMREAD_COLOR)
-    l, t = LIVE_ANCHOR[0], LIVE_ANCHOR[1]
-    frame[t:t + tpl.shape[0], l:l + tpl.shape[1]] = tpl
-    btn = cv2.imread(R.img(mingwang.PANEL_JIEQU_ICON), cv2.IMREAD_COLOR)
-    bh, bw = btn.shape[:2]
-    for cx, cy in ((487, 423), (688, 423), (889, 423), (487, 584), (688, 584)):
-        if not with_button and (cx, cy) == (487, 423):
-            continue
-        if (cx, cy) in skip_buttons:
-            continue
-        frame[cy - bh // 2:cy - bh // 2 + bh,
-              cx - bw // 2:cx - bw // 2 + bw] = btn
-    return frame
-
-
-def _patch_live_cards(monkeypatch):
-    rects = _live_rects()
-
-    def fake_ocr(img, region):
-        for key, rect in rects.items():
-            if tuple(region) == tuple(rect):
-                return LIVE_CARD_ITEMS[key], np.asarray(img)
-        return [], np.asarray(img)
-
-    monkeypatch.setattr(mingwang.game_map, "ocr_region", fake_ocr)
-    monkeypatch.setattr(mingwang.task_tracker, "ocr_track",
-                        lambda img: ([], np.asarray(img)))
-
-
-def test_run_loop_stops_on_daily_full(monkeypatch):
-    """今日任务全部完成 → 主循环结束（不计次、不重试领取）。"""
-    monkeypatch.setattr(mingwang, "load_task_counts", lambda: {"名望": 5})
-    monkeypatch.setattr(mingwang.app_utils, "task_progress_done",
-                        lambda w, m: 0)
-    monkeypatch.setattr(mingwang.app_utils, "task_progress_add",
-                        lambda w, m, d: (_ for _ in ()).throw(
-                            AssertionError("daily_done 不应计数")))
-    monkeypatch.setattr(mingwang, "_load_cached_race", lambda w: "魔族")
-    monkeypatch.setattr(mingwang, "_task_in_tracker", lambda w: False)
-    monkeypatch.setattr(mingwang, "run_cycle",
-                        lambda w, race=None: ("daily_done", "今日任务已全部完成"))
-    info = mingwang.run_loop(object())
-    assert "今日任务已全部完成" in info and "达到次数上限" not in info
 
 
 def test_pending_tracking_counted_after_battle(monkeypatch):
@@ -296,6 +127,21 @@ def test_pending_tracking_counted_after_battle(monkeypatch):
     assert added == [("名望", 5)]
     assert cycle_calls == ["仙族"] and rounds == [1]
 
+    # ③ daily_done：今日任务全部完成 → 主循环结束（不计次、不重试领取）
+    monkeypatch.setattr(mingwang, "load_task_counts", lambda: {"名望": 5})
+    monkeypatch.setattr(mingwang.app_utils, "task_progress_done",
+                        lambda w, m: 0)
+    monkeypatch.setattr(mingwang.app_utils, "task_progress_add",
+                        lambda w, m, d: (_ for _ in ()).throw(
+                            AssertionError("daily_done 不应计数")))
+    monkeypatch.setattr(mingwang, "_load_cached_race", lambda w: "魔族")
+    monkeypatch.setattr(mingwang, "_task_in_tracker", lambda w: False)
+    monkeypatch.setattr(mingwang, "run_cycle",
+                        lambda w, race=None: ("daily_done", "今日任务已全部完成"))
+    info_daily = mingwang.run_loop(object())
+    assert ("今日任务已全部完成" in info_daily
+            and "达到次数上限" not in info_daily)
+
 
 def test_known_dialog_table_skips_xinghun_arrive_when_task_active(monkeypatch):
     """星魂归位任务在场时，通用对话表不得抢点到达确认「星魂归位！」。
@@ -333,31 +179,20 @@ def test_known_dialog_table_skips_xinghun_arrive_when_task_active(monkeypatch):
     assert mingwang._click_known_dialog_option(
         object(), delivery, frame) is True
     assert clicked == ["这是牛魔王遣我送来的传音石。"]
-
-
-def _patch_cards_with(monkeypatch, overrides):
-    """按实机布局返回卡片 OCR；overrides: {(row,col): items} 覆盖指定卡。"""
-    rects = _live_rects()
-
-    def fake_ocr(img, region):
-        for key, rect in rects.items():
-            if tuple(region) == tuple(rect):
-                return overrides.get(key, LIVE_CARD_ITEMS[key]), np.asarray(img)
-        return [], np.asarray(img)
-
-    monkeypatch.setattr(mingwang.game_map, "ocr_region", fake_ocr)
-    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
-
-
-# ---- 沙海迷踪「记住混沌」小游戏：黑点检测 / 阶段识别 / 点两下净化 ----
-@pytest.fixture
-def shahai_fixtures():
-    """用户实测标定截图目录（2.png 有 3 个黑点 / 3.png 无黑点）。"""
-    return Path(__file__).resolve().parent / "fixtures"
-
-
-def _box_frame(color=(200, 200, 200)):
-    return np.full((831, 1378, 3), color, np.uint8)
+    # 正邪可判（2026-12-28 实机）：被偷袭 NPC 开场选「谛听大人派我来帮您。」
+    clicked.clear()
+    ambush = [
+        ("影长叹", [465, 349, 522, 370], 1.0),
+        ("竟然有人偷袭我，明明不该有人知道我来了这里。",
+         [437, 381, 762, 402], 1.0),
+        ("究竟发生了什么，以您的身手怎会受如此重伤？",
+         [435, 401, 751, 420], 0.996),
+        ("谛听大人派我来帮您。", [436, 418, 585, 438], 1.0),
+        ("我只是路过，不关我事。", [436, 434, 597, 454], 0.999),
+    ]
+    assert mingwang._click_known_dialog_option(
+        object(), ambush, frame) is True
+    assert clicked == ["谛听大人派我来帮您。"]
 
 
 # ---- 沙都修罗（高级）：追踪文案触发 → 蟠桃园五路点找 NPC → 点名字上方 ----
@@ -458,10 +293,6 @@ def test_shadu_patrol_pick_sweeps_serpentine_not_global_nearest():
     assert sum(1 for s in steps if s > _mw_shadu.SHADU_PATROL_STEP) <= 1
 
 
-def _shadu_win():
-    return _FakeWin([_pil(_noise_bgr(seed=20261115))])
-
-
 def test_shadu_scan_npc_presses_alt4_only_before_text_ocr(monkeypatch):
     """模板命中不按 Alt+4（玩家名字不会挡住 NPC 本体模板）；模板未命中
     走文字名字 OCR 前才按 Alt+4 隐藏玩家昵称（用户 2026-12-20）。"""
@@ -493,26 +324,6 @@ def test_shadu_scan_npc_presses_alt4_only_before_text_ocr(monkeypatch):
     assert events == [("alt4", "[名望]"), ("locate",)]
 
 
-# ---- 蛟魔探秘钓鱼失败重试（关面板 X → 点任务追踪重走，用户 2026-11-17）----
-def _diaoyu_fail_frame(seed=20261117, x_visible=True):
-    """合成失败结果面板帧：标题/「游戏失败」/X 模板按真机坐标贴入。"""
-    frame = _noise_bgr(seed)
-    icons = [(_mw_diaoyu.MINGWANG_DIAOYU_TITLE_ICON, (592, 459)),
-             (_pochu_minigame.POCHU_FAIL_ICON, (646, 576))]
-    if x_visible:
-        icons.append((_mw_diaoyu.DIAOYU_FAIL_CLOSE_ICON, (991, 469)))
-    for icon, (x, y) in icons:
-        tpl = cv2.imread(R.img(icon), cv2.IMREAD_COLOR)
-        th, tw = tpl.shape[:2]
-        frame[y:y + th, x:x + tw] = tpl
-    return frame
-
-
-def _diaoyu_items():
-    return [("·[日常]蛟魔探秘[山河名望]", [14, 230, 205, 253], 0.98),
-            ("请前往火云湖边，将捣乱者从", [21, 249, 221, 274], 0.99)]
-
-
 # ---- 五庄封印执行：追踪双链接 → 坐标稳定到达 → 任务储物格用唤风符 ----
 SEAL_ITEMS_LIVE = [
     ("[日常]五庄封印[山河名望]", [18, 230, 205, 253], 0.97),
@@ -520,14 +331,6 @@ SEAL_ITEMS_LIVE = [
     ("之位的风暴封印处，使用唤风", [23, 267, 222, 288], 1.0),
     ("符补充封印灵力。", [21, 282, 141, 306], 0.98),
 ]
-
-
-def _seal_frame_with_underlines():
-    """实机布局：火藏/木藏下划线（亮绿横段）画在对应文字下方。"""
-    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
-    for x0, x1, y in ((114, 173, 270), (189, 218, 270), (24, 53, 287)):
-        frame[y:y + 2, x0:x1 + 1] = (0, 255, 0)  # RGB 亮绿
-    return frame
 
 
 def _patch_seal_sm(monkeypatch, pos=("五庄观", 100, 100)):
@@ -641,52 +444,6 @@ def test_lingligao_link_point_targets_stone_not_pickaxe():
     assert not (150 <= x <= 200 and y == 264)    # 不是灵力镐下划线
 
 
-def _patch_pick_sm(monkeypatch):
-    """灵力镐状态机替换：位置可变、用镐/点链接记录、背包/对话框关闭。"""
-    state = {"pos": ("大唐边境", 477, 180), "use": 0, "click": 0}
-    monkeypatch.setattr(_mw_lingligao, "_seal_sig",
-                        lambda items: "山河名望 前往大唐边境，使用灵力镐")
-    monkeypatch.setattr(_mw_lingligao, "_seal_pos",
-                        lambda win, items: state["pos"])
-    monkeypatch.setattr(_mw_lingligao, "_seal_dialog_blocking",
-                        lambda win, items, img: (False, False))
-    monkeypatch.setattr(_mw_lingligao, "_bag_box_on_frame",
-                        lambda win, items: False)
-
-    def _use(win):
-        state["use"] += 1
-        return True, "已使用灵力镐"
-
-    def _click(win, items, img):
-        state["click"] += 1
-        _mw_lingligao._pick_link_at = 0.0
-        return True
-
-    monkeypatch.setattr(_mw_lingligao, "_use_task_item", _use)
-    monkeypatch.setattr(_mw_lingligao, "_click_pick_link", _click)
-    return state
-
-
-def _patch_mining_check(monkeypatch, title_score):
-    _mw_lingligao._reset_pick_state()
-    win = _FakeWin([_pil(_noise_bgr(seed=55))])
-    monkeypatch.setattr(_mw_lingligao, "is_in_battle", lambda w: False)
-    monkeypatch.setattr(mingwang.game_map, "best_match_np",
-                        lambda frame, icon, region=None, **k:
-                        (title_score, (600, 500)) if icon
-                        == _mw_lingligao.PICK_MINING_TITLE_ICON
-                        else (0.0, None))
-    calls = []
-
-    def _play(win_, icon, prefix="名望", label="", **kw):
-        calls.append((icon, label, kw))
-        return True, "开采石头结束"
-
-    monkeypatch.setattr(_pochu_minigame, "play_pochufengyin", _play)
-    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
-    return win, calls
-
-
 # ---- 蛟魔复仇（暗雷战斗）：到达文案地图后降落 ----
 JIAMO_SIG = ("日常蛟魔复仇山河名望仙族兵士逃窜而去请在女儿村仔细搜查"
              "可不能让让他就这么走了暗雷战斗")
@@ -751,14 +508,6 @@ def _jiamo_poll(state, pos=None):
     return _mw_jiamo._handle_jiamo_anlei(object(), [], None)
 
 
-def _jiamo_seed_stable(pos):
-    """预置「位移已见 + 稳定 2 轮」：再一轮同位置即达 JIAMO_ARRIVE_POLLS。"""
-    _mw_jiamo._jiamo_move_seen = True
-    _mw_jiamo._jiamo_walk_from = pos
-    _mw_jiamo._jiamo_stable = _mw_jiamo.JIAMO_ARRIVE_POLLS - 1
-    _mw_jiamo._jiamo_last_pos = pos
-
-
 def test_jiamo_waits_move_before_landing(monkeypatch):
     """先寻路后降落：在目标地图但未见位移 → 不降落；见位移并稳定后才降落。
 
@@ -783,69 +532,56 @@ def test_jiamo_waits_move_before_landing(monkeypatch):
     assert _mw_jiamo._jiamo_phase == 1
 
 
-def _tgqy_link_frame():
-    """追踪行「前往老君丹房门口，使用偷丹」+ 两段亮绿下划线。
-
-    行框 22..221 共 13 字：老君丹房门口=第 2..7 字，偷丹=第 11..12 字。
-    返回 (RGB 帧, items, 两段下划线起止 x)。
-    """
-    img = np.zeros((320, 400, 3), np.uint8)
-
-    def x(char_idx):
-        return int(22 + (221 - 22) * char_idx / 13)
-
-    img[268:270, x(2):x(8)] = (0, 255, 0)    # 老君丹房门口（可导航）
-    img[268:270, x(11):x(13)] = (0, 255, 0)  # 偷丹（物品说明，不可点）
-    items = [("前往老君丹房门口，使用偷丹", [22, 251, 221, 272], 0.96)]
-    return img, items, x(2), x(8), x(11)
-
-
-# ---- 魔取仙丹小游戏：金色亮起判定 / 演示顺序录制 / 按钮三态 ----
-def _moqu_rgb_frame(lit_names=()):
-    """合成 RGB 帧：指定葫芦 ROI 填金色（亮起），其余暗金（未亮）。"""
-    frame = np.zeros((640, 800, 3), np.uint8)
-    for g in moqu.MOQUSHENDAN_GOURDS:
-        l, t, r, b = g["roi"]
-        frame[t:b, l:r] = ((240, 210, 120) if g["name"] in lit_names
-                           else (120, 110, 90))
+# ---- 三尸为乱（鬼族，2026-12-28 实机标定）「鬼手寻踪」小游戏 ----
+def _guishou_rgb_frame(lit_names=()):
+    """合成 RGB 帧：指定尸虫 ROI 填绿色（显现），其余保持暗色。"""
+    frame = np.zeros((831, 1378, 3), np.uint8)
+    for w in _mw_guishou.GUISHOU_WORMS:
+        l, t, r, b = w["roi"]
+        frame[t:b, l:r] = ((0, 200, 150) if w["name"] in lit_names
+                           else (60, 50, 40))
     return frame
 
 
-def _seal_dynamic_env(monkeypatch, colors, pos=("五庄观", 100, 100)):
-    """动态元素状态机测试环境：颜色按关键词桩、点击记录。"""
-    items = [
-        ("[日常]五庄封印[山河名望]", [14, 232, 204, 252], 0.97),
-        ("在五庄观找到金藏之位和土藏", [22, 251, 222, 271], 1.0),
-        ("之位的风暴封印处，使用唤风", [23, 267, 222, 288], 1.0),
-    ]
-    monkeypatch.setattr(_mw_wuzhuang, "_seal_pos", lambda w, it: pos)
-    monkeypatch.setattr(_mw_wuzhuang, "_seal_link_color",
-                        lambda it, img, kws: colors.get(kws[0]) if kws else None)
-    clicked = []
-    monkeypatch.setattr(_mw_wuzhuang, "_click_seal_link",
-                        lambda w, it, img, link_idx=None:
-                        clicked.append(link_idx) or True)
-    return items, clicked
+def test_guishou_demo_order_and_play_flow(monkeypatch):
+    """① 演示：尸虫依次显现并累计保持，按「首次显现」先后记录顺序。
 
+    ② 成功：观看 → 按演示顺序点击四个尸虫 → 确认提交 → 窗口关闭。
+    ③ 失败：提交后窗口未关闭 → 点重播 ↻ 重看演示重试至上限 → 失败返回。
+    """
+    # ① 真实 _record_demo + 合成帧序列（顺序不写死）
+    order = ("右", "下", "左", "上")
+    stages = [()] + [order[:i] for i in range(1, 5)] + [(), ()]
+    frames = [Image.fromarray(_guishou_rgb_frame(st)) for st in stages]
+    seq, info = _mw_guishou._record_demo(_FakeWin(frames))
+    assert seq == list(order) and "右→下→左→上" in info
+    assert all(_mw_guishou.worm_lit_map(_guishou_rgb_frame(order)).values())
+    assert not any(_mw_guishou.worm_lit_map(_guishou_rgb_frame()).values())
 
-# ---- 任务栏刷新（用户 2026-11-21 规则：无已实现任务时刷新卡片）----
-def _cards_with_titles(titles):
-    """按实机卡片矩形构造指定标题的卡片列表（titles: {(row,col): 标题}）。"""
-    rects = _live_rects()
-    return [{"row": r, "col": c, "rect": rects[(r, c)],
-             "level": "高级", "title": title}
-            for (r, c), title in titles.items()]
+    # ② 成功路径：观看 → 按序点击 → 确认，标题未命中（窗口关闭进入战斗）
+    clicks = []
+    monkeypatch.setattr(_mw_guishou, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(_mw_guishou.time, "sleep", lambda s: None)
+    monkeypatch.setattr(_mw_guishou, "log", lambda *a, **k: None)
+    monkeypatch.setattr(_mw_guishou, "_record_demo",
+                        lambda win, prefix="": (seq, "演示顺序"))
+    spot_clicks = [_mw_guishou._worm(n)["click"] for n in seq]
+    btn = _mw_guishou.GUISHOU_BTN_POS
+    win = _FakeWin([Image.fromarray(_guishou_rgb_frame(seq))])
+    labels = iter([("观看", None, ""), ("确认", None, "")])
+    monkeypatch.setattr(_mw_guishou, "_wait_button_label",
+                        lambda w, timeout=0: next(labels))
+    monkeypatch.setattr(_mw_guishou, "_window_closed", lambda w: (True, None))
+    ok, info = _mw_guishou.play_guishou(win)
+    assert ok and "鬼手寻踪通过" in info
+    assert clicks == [btn] + spot_clicks + [btn]
 
-
-def _patch_refresh_state(monkeypatch):
-    """角色状态内存桩（隔离 user_data 文件）。"""
-    store = {}
-    monkeypatch.setattr(
-        mingwang.app_utils, "char_state_get",
-        lambda key, win, default=None: store.get(key, default))
-    monkeypatch.setattr(
-        mingwang.app_utils, "char_state_set",
-        lambda key, win, value: store.__setitem__(key, value))
-    return store
-
-
+    # ③ 失败路径：窗口始终未关闭 → 第 2 次用重播按钮 ↻ 重看 → 3 次后失败
+    clicks.clear()
+    labels = iter([("观看", None, "")] + [("确认", None, "")] * 10)
+    monkeypatch.setattr(_mw_guishou, "_window_closed", lambda w: (False, None))
+    ok2, info2 = _mw_guishou.play_guishou(win)
+    assert ok2 is False and "未通过" in info2
+    assert clicks[0] == btn and clicks[1:5] == spot_clicks
+    assert clicks[5] == btn and clicks[6] == _mw_guishou.GUISHOU_REPLAY_POS

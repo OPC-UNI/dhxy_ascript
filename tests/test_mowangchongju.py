@@ -43,12 +43,23 @@ def test_parse_hint_direction_levels():
     assert mw._parse_hint(
         "传音石几乎崩裂开来，魔王就在附近。") == (
             "dir", (None, "adjacent"))
+    # 正邪可判（追踪符）：同格式提示文案解析一致（2026-12-28 实机）
+    assert mw._parse_hint(
+        "追踪符有所感应，偷袭者应该不在附近，而在万寿山地图。") == (
+            "map", "万寿山")
+    assert mw._parse_hint(
+        "追踪符振动的越发激烈，偷袭者应该就在西北方向不远处。") == (
+            "dir", ("西北", "near"))
+    # 触发词互斥：追踪符文案不得触发传音石（旧「在他附近」是泛词教训）
+    zx_sig = "山河名望 使用追踪符找到偷袭者的位置并在他附近使用追踪符"
+    assert mw._trigger(zx_sig) is False
+    assert mw._trigger(GUIDE_SIG) is True
 
 
 def _patch_actions(monkeypatch, hint=(None, None)):
     """桩：提示、跨图/寻路动作、关地图、道具使用。"""
     st = {"uses": 0, "ok": True, "hint": hint, "go": [], "walk": [],
-          "closed": 0}
+          "closed": 0, "hint_kw": []}
 
     def _use(win):
         st["uses"] += 1
@@ -58,15 +69,19 @@ def _patch_actions(monkeypatch, hint=(None, None)):
         st["closed"] += 1
         return True
 
+    def _read_hint(win, keyword="传音"):
+        st["hint_kw"].append(keyword)
+        return st["hint"]
+
     # 帧桩：无帧（对话框门不命中）
     monkeypatch.setattr(mw, "_frame", lambda win, items, fn: (None, None))
-    monkeypatch.setattr(mw, "_read_hint", lambda win: st["hint"])
+    monkeypatch.setattr(mw, "_read_hint", _read_hint)
     monkeypatch.setattr(mw, "_close_map", _close)
     monkeypatch.setattr(mw, "_go_map",
-                        lambda win, name, prefix:
+                        lambda win, name, prefix, item_name="传音石":
                         st["go"].append(name) or True)
     monkeypatch.setattr(mw, "_walk_step",
-                        lambda win, direction, level, prefix:
+                        lambda win, direction, level, prefix, **k:
                         st["walk"].append((direction, level)) or True)
     return st, _use
 
@@ -84,8 +99,28 @@ def test_dialog_present_defers_use(monkeypatch):
                         lambda frame: mw.DIALOG_FRAME_THRESHOLD + 0.1)
     monkeypatch.setattr(mw, "log", lambda msg, level="INFO": logs.append(msg))
     assert mw.handle(object(), _items(), None, use_item=use) is False
-    assert st["uses"] == 0
+    assert st["uses"] == 0 and st["hint_kw"] == []
     assert any("对话框在场" in line for line in logs)
+    # profiles 分发（2026-12-28 泛化）：追踪符 profile 命中 → 用其道具/
+    # 提示关键字/日志称呼，且不触发传音石分支
+    st2, _use2 = _patch_actions(monkeypatch,
+                                hint=("dir", ("西北", "far")))
+    zx_calls = []
+
+    def _use_zx(win):
+        zx_calls.append("zx")
+        return True, "已使用追踪符"
+
+    prof = {"keywords": ("使用追踪符",), "use_item": _use_zx,
+            "hint_keyword": "追踪", "item_name": "追踪符",
+            "target_name": "偷袭者"}
+    items = [("使用追踪符找到偷袭者的位置，并在他附近使用追踪符。",
+              [20, 248, 220, 272], 0.99)]
+    assert mw.handle(object(), items, None,
+                     profiles=(mw.MOWANG_PROFILE, prof)) is True
+    assert zx_calls == ["zx"] and st2["uses"] == 0
+    assert st2["hint_kw"] == ["追踪"]
+    assert st2["walk"] == [("西北", "far")]
 
 
 def _patch_go_map(monkeypatch, detail_open):

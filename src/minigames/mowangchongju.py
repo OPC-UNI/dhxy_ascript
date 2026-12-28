@@ -34,7 +34,10 @@
 frame_fn, use_item, prefix)`——extras 链每轮询调用一次；`frame_fn`
 提供共享帧（(win, items) → (RGB np, BGR np)，复用同轮询已截帧），
 `use_item` 为任务储物格使用传音石的实现（本模块 `use_chuanyinshi`，
-含对话框门与背包锁）。import 期零副作用；不 import tasks/*。
+含对话框门与背包锁）。2026-12-28 泛化：`handle(..., profiles=(...))`
+按 profile 复用同一套寻人引导引擎（提示解析/跨图/方向步长/行走状态）
+给同格式的其它任务——正邪可判·追踪符见 mingwang_zhengxie.ZX_PROFILE。
+import 期零副作用；不 import tasks/*。
 """
 import re
 import time
@@ -72,7 +75,18 @@ def use_chuanyinshi(win):
 # 追踪触发词：引导阶段文案「使用传音石找到魔王和魔王护卫的位置，
 # 并在他附近使用传音石」——必须排除战后交付文案（「请将传音石交给
 # 魔王三大王」也含「传音石」，但交付由引擎/对话表处理，不再用道具）。
-MOWANG_TASK_KEYWORDS = ("找到魔王", "使用传音", "在他附近")
+# 2026-12-28 泛化：去掉「在他附近」——正邪可判（追踪符）追踪文案
+# 「使用追踪符找到偷袭者的位置，并在他附近使用追踪符。」同样含该词，
+# 会误触发传音石流程；「使用传音/找到魔王」已足够唯一（签名拼接整块）。
+MOWANG_TASK_KEYWORDS = ("找到魔王", "使用传音")
+# 引导引擎 profile（2026-12-28 泛化）：同一套提示解析/跨图/方向步长
+# 也服务正邪可判「追踪符」寻人（见 mingwang_zhengxie.ZX_PROFILE）。
+# 字段：keywords=追踪触发词、use_item=任务储物格用道具、hint_keyword=
+# 中央提示识别的道具关键字、item_name=日志道具名、target_name=目标称呼。
+MOWANG_PROFILE = {
+    "keywords": MOWANG_TASK_KEYWORDS, "use_item": use_chuanyinshi,
+    "hint_keyword": "传音", "item_name": "传音石", "target_name": "魔王",
+}
 MOWANG_ABSENT_RESET = 5        # 触发词连续缺失轮询数 → 状态复位
 MOWANG_USE_RETRY_AFTER = 8.0   # 两次使用之间的最小间隔（秒；提示未读出时的
                                # 重试节奏，正常按到达节奏更快）
@@ -177,9 +191,10 @@ def _sig(items):
                    if s >= 0.55 and r[0] < task_tracker.PANEL_MAX_X)
 
 
-def _trigger(sig):
-    """追踪面板文案是否触发传音石引导（使用传音石找到魔王...）。"""
-    return any(kw in sig for kw in MOWANG_TASK_KEYWORDS)
+def _trigger(sig, keywords=None):
+    """追踪面板文案是否触发引导（默认：使用传音石找到魔王...）。"""
+    kws = MOWANG_TASK_KEYWORDS if keywords is None else keywords
+    return any(kw in sig for kw in kws)
 
 
 def _frame(win, items, frame_fn):
@@ -240,12 +255,13 @@ def _parse_hint(text):
     return None, None
 
 
-def _read_hint(win):
-    """使用传音石后读取中央提示框，返回 (kind, data)。
+def _read_hint(win, keyword="传音"):
+    """使用引导道具后读取中央提示框，返回 (kind, data)。
 
-    轮询 MOWANG_HINT_REGION 直到读到含「传音」的提示行或超时；战斗中
-    提示框不出现（直接进战斗）——命中战斗帧立即返回 ('battle', None)。
-    返回 (None, None) 表示未读到提示（用后被吞/漏帧）。
+    轮询 MOWANG_HINT_REGION 直到读到含 keyword（默认「传音」，正邪可判
+    「追踪」）的提示行或超时；战斗中提示框不出现（直接进战斗）——命中
+    战斗帧立即返回 ('battle', None)。返回 (None, None) 表示未读到提示
+    （用后被吞/漏帧）。
     """
     deadline = time.time() + MOWANG_HINT_TIMEOUT
     while time.time() < deadline:
@@ -255,7 +271,7 @@ def _read_hint(win):
                 return "battle", None
             items, _ = game_map.ocr_region(img, MOWANG_HINT_REGION)
             text = "".join(t for t, _r, s in items if s >= 0.5)
-            if "传音" in text and len(text) >= 6:
+            if keyword in text and len(text) >= 6:
                 kind, data = _parse_hint(text)
                 if kind is not None:
                     return kind, data
@@ -338,8 +354,8 @@ def _walk_click(win, x, y):
     return False
 
 
-def _walk_poll(win, items, frame_fn, prefix):
-    """行走状态轮询：到达/停滞/超时返回 True（可继续用传音石）。
+def _walk_poll(win, items, frame_fn, prefix, item_name="传音石"):
+    """行走状态轮询：到达/停滞/超时返回 True（可继续用引导道具）。
 
     到达 = 位置连续 MOWANG_WALK_ARRIVE_POLLS 次稳定（容差 3px，同
     封印/灵力镐）；停滞 = 位置 MOWANG_WALK_STALL_TIMEOUT 秒无变化；
@@ -353,7 +369,8 @@ def _walk_poll(win, items, frame_fn, prefix):
     now = time.time()
     if pos is None:
         if now - w["at"] > MOWANG_WALK_MAX:
-            log(f"{prefix}传音石：寻路超时且位置不可读，重新取提示", "WARN")
+            log(f"{prefix}{item_name}：寻路超时且位置不可读，重新取提示",
+                "WARN")
             _walk = None
             return True
         return False
@@ -367,17 +384,18 @@ def _walk_poll(win, items, frame_fn, prefix):
         w["last_move_at"] = now
     w["last"] = pos
     if w["stable"] >= MOWANG_WALK_ARRIVE_POLLS:
-        log(f"{prefix}传音石：寻路到达 {pos[0]}[{pos[1]},{pos[2]}]", "INFO")
+        log(f"{prefix}{item_name}：寻路到达 {pos[0]}[{pos[1]},{pos[2]}]",
+            "INFO")
         _walk = None
         return True
     if now - w["last_move_at"] >= MOWANG_WALK_STALL_TIMEOUT:
-        log(f"{prefix}传音石：寻路停滞"
+        log(f"{prefix}{item_name}：寻路停滞"
             f"（{pos[0]}[{pos[1]},{pos[2]}] 已 "
             f"{MOWANG_WALK_STALL_TIMEOUT:.0f}s 未移动），重新取提示", "WARN")
         _walk = None
         return True
     if now - w["at"] > MOWANG_WALK_MAX:
-        log(f"{prefix}传音石：单次寻路超时（{MOWANG_WALK_MAX:.0f}s），"
+        log(f"{prefix}{item_name}：单次寻路超时（{MOWANG_WALK_MAX:.0f}s），"
             f"重新取提示", "WARN")
         _walk = None
         return True
@@ -413,7 +431,7 @@ def _px_per_grid(win, map_name):
     return scale
 
 
-def _takeoff_and_walk(win, direction, level, prefix):
+def _takeoff_and_walk(win, direction, level, prefix, item_name="传音石"):
     """点击目标点未起步（空洞/不可走区域）→ 起飞后重新按提示移动一次。
 
     用户 2026-11-24 规则：魔王重聚按提示点地图目标点，点到空洞坐标时
@@ -425,19 +443,21 @@ def _takeoff_and_walk(win, direction, level, prefix):
     """
     ok, info = zuoqi.ensure_flying(win)
     if not ok:
-        log(f"{prefix}传音石：点击地图未起步，起飞失败（{info}），"
+        log(f"{prefix}{item_name}：点击地图未起步，起飞失败（{info}），"
             f"稍后重试", "WARN")
         return False
-    log(f"{prefix}传音石：点击地图未起步（目标点可能在空洞/不可走区域），"
+    log(f"{prefix}{item_name}：点击地图未起步（目标点可能在空洞/不可走区域），"
         f"已起飞（{info}），重新按提示移动", "SYS")
     closed, cinfo = zuoqi.close_feixingyuqi_panel(win)
     if not closed:
-        log(f"{prefix}传音石：飞行驭器面板关闭失败（{cinfo}），"
+        log(f"{prefix}{item_name}：飞行驭器面板关闭失败（{cinfo}），"
             f"仍尝试继续", "WARN")
-    return _walk_step(win, direction, level, prefix, allow_takeoff=False)
+    return _walk_step(win, direction, level, prefix, allow_takeoff=False,
+                      item_name=item_name)
 
 
-def _walk_step(win, direction, level, prefix, allow_takeoff=True):
+def _walk_step(win, direction, level, prefix, allow_takeoff=True,
+               item_name="传音石"):
     """当前地图详情图按方向/距离点目标点自动寻路。返回是否启动寻路。
 
     2026-11-18 用户规则：方向提示只在目标地图内出现，直接打开当前地图
@@ -451,12 +471,13 @@ def _walk_step(win, direction, level, prefix, allow_takeoff=True):
     粗比例查询读同一帧位置区，标定缺失回退基准比例（等同旧版固定像素）。
     """
     if game_map.is_world_map_open(win):
-        # 使用传音石后世界地图可能自动打开：先关掉，位置区点击才落在 HUD
+        # 使用引导道具后世界地图可能自动打开：先关掉，位置区点击才落在 HUD
         game_map.close_world_map(win, quiet=True)
     if not game_map.is_mini_map_open(win):
         ok, info = game_map.open_mini_map(win)
         if not ok:
-            log(f"{prefix}传音石：打开当前地图小地图失败（{info}）", "WARN")
+            log(f"{prefix}{item_name}：打开当前地图小地图失败（{info}）",
+                "WARN")
             return False
     img = win.capture(force_activate=False)
     dot = _find_dot(img) if img is not None else None
@@ -478,7 +499,7 @@ def _walk_step(win, direction, level, prefix, allow_takeoff=True):
     step = max(6, int(round(MOWANG_STEP_PX[level] * scale_px
                             / MOWANG_SCALE_BASE)))
     if abs(scale_px - MOWANG_SCALE_BASE) > 0.05:
-        log(f"{prefix}传音石：{map_name} 地图比例 {scale_px:.2f}px/格，"
+        log(f"{prefix}{item_name}：{map_name} 地图比例 {scale_px:.2f}px/格，"
             f"{level} 步长 {step}px（≈{step / scale_px:.0f} 格）", "INFO")
     l, t, r, b = MOWANG_MAP_REGION
     x = max(l + MOWANG_MAP_INSET,
@@ -498,12 +519,13 @@ def _walk_step(win, direction, level, prefix, allow_takeoff=True):
         # 地面寻路两次都未起步：目标点在空洞/不可走区域 → 起飞后重走
         # （2026-11-24 用户规则；先关地图，起飞面板打开后再走会挡操作）
         _close_map(win)
-        return _takeoff_and_walk(win, direction, level, prefix)
+        return _takeoff_and_walk(win, direction, level, prefix,
+                                 item_name=item_name)
     _close_map(win)
     return ok
 
 
-def _go_map(win, map_name, prefix):
+def _go_map(win, map_name, prefix, item_name="传音石"):
     """世界地图导航到 map_name：点标签 → 详情图点落点候选 → 关地图。
 
     打开世界地图 → 点标签 → 等详情图出现的整段复用
@@ -513,19 +535,20 @@ def _go_map(win, map_name, prefix):
     标签模板或全部候选失败返回 False（稍后重试）。
     """
     if map_name not in game_map.WORLD_MAP_LABELS:
-        log(f"{prefix}传音石：地图「{map_name}」未收录标签模板"
+        log(f"{prefix}{item_name}：地图「{map_name}」未收录标签模板"
             f"（见 game_map.WORLD_MAP_LABELS），无法自动导航", "WARN")
         return False
     ok, info = game_map.open_mini_map_by_name(win, map_name, prefix=prefix)
     if not ok:
-        log(f"{prefix}传音石：前往「{map_name}」详情图失败（{info}），"
+        log(f"{prefix}{item_name}：前往「{map_name}」详情图失败（{info}），"
             f"稍后重试", "WARN")
         _close_map(win)
         return False
     ok = False
     for x, y in MOWANG_ENTRY_POINTS:
         if _walk_click(win, x, y):
-            log(f"{prefix}传音石：详情图落点 @({x},{y}) 已启动寻路", "INFO")
+            log(f"{prefix}{item_name}：详情图落点 @({x},{y}) 已启动寻路",
+                "INFO")
             ok = True
             break
     _close_map(win)
@@ -533,25 +556,44 @@ def _go_map(win, map_name, prefix):
 
 
 def handle(win, items, img_np, frame_fn=None, use_item=None,
-           prefix="[名望] "):
-    """魔王重聚·传音石引导状态机（follow extras 通道，每轮询一次）。
+           prefix="[名望] ", profiles=None, trigger_keywords=None,
+           hint_keyword="传音", item_name="传音石", target_name="魔王"):
+    """寻人引导状态机（魔王重聚·传音石 / 正邪可判·追踪符；follow extras）。
 
     frame_fn：(win, items) → (RGB np|None, BGR np|None)，共享帧回调
     （复用同轮询截帧）；None 时本模块自行截帧缓存。
-    use_item：(win) → (ok, info)，任务储物格使用传音石（含对话框门/
+    use_item：(win) → (ok, info)，任务储物格使用引导道具（含对话框门/
     背包锁），由任务侧注入。未注入时返回 False（不做任何操作）。
-    触发：追踪文案含「找到魔王/使用传音/在他附近」（引导阶段）→ 使用
-    传音石 → 读中央提示 → 跨图（世界地图点标签 + 点普通地形点自动
-    寻路）或按方向/距离在详情图点目标点寻路；重复直到近身——继续使用
-    即触发「魔王护卫」战斗（战斗由 follow_task/battle 线程托管）。
-    战后交付阶段（「请将传音石交给魔王三大王」）不命中触发词，由
-    follow 引擎绿字点击 + 任务对话表处理，本函数零操作。
-    返回是否已处理。
+    profiles（2026-12-28 泛化）：多个任务 profile 的元组/列表，每项含
+    keywords / use_item / hint_keyword / item_name / target_name（见
+    MOWANG_PROFILE / mingwang_zhengxie.ZX_PROFILE）——按追踪签名命中
+    首个 profile 并覆盖对应参数；都不命中按「触发词缺失」计数复位。
+    传 profiles 时调用方不需要再传 use_item 等单任务参数。
+    trigger_keywords / hint_keyword / item_name / target_name：单任务
+    调用时的覆盖参数（缺省 = 魔王重聚·传音石·魔王）。
+    触发：追踪文案含触发词（引导阶段）→ 使用引导道具 → 读中央提示 →
+    跨图（世界地图点标签 + 点普通地形点自动寻路）或按方向/距离在
+    详情图点目标点寻路；重复直到近身——继续使用即触发战斗（战斗由
+    follow_task/battle 线程托管）。战后交付阶段（「请将传音石交给
+    魔王三大王」）不命中触发词，由 follow 引擎绿字点击 + 任务对话表
+    处理，本函数零操作。返回是否已处理。
     """
     global _missing, _use_at, _uses, _hint_misses, _walk
     global _dialog_log_at
     sig = _sig(items)
-    if not _trigger(sig):
+    triggered = _trigger(sig, trigger_keywords)
+    if profiles is not None:
+        triggered = False
+        for prof in profiles:
+            if not _trigger(sig, prof.get("keywords")):
+                continue
+            triggered = True
+            use_item = prof.get("use_item", use_item)
+            hint_keyword = prof.get("hint_keyword", hint_keyword)
+            item_name = prof.get("item_name", item_name)
+            target_name = prof.get("target_name", target_name)
+            break
+    if not triggered:
         _missing += 1
         if _missing >= MOWANG_ABSENT_RESET:
             reset()
@@ -560,9 +602,9 @@ def handle(win, items, img_np, frame_fn=None, use_item=None,
     if use_item is None:
         return False
     if _walk is not None:
-        if not _walk_poll(win, items, frame_fn, prefix):
+        if not _walk_poll(win, items, frame_fn, prefix, item_name):
             return False  # 行走中：等到达/停滞
-        # 到达/停滞 → 继续本轮使用传音石
+        # 到达/停滞 → 继续本轮使用引导道具
     now = time.time()
     if now - _use_at < MOWANG_USE_RETRY_AFTER:
         return False  # 使用最小间隔未到（首次 _use_at=0 立即执行）
@@ -571,50 +613,53 @@ def handle(win, items, img_np, frame_fn=None, use_item=None,
         # 对话框在场：交给引擎对话处理，稍后再用道具（限频日志，防静默卡死）
         if now - _dialog_log_at >= MOWANG_DIALOG_WAIT_LOG:
             _dialog_log_at = now
-            log(f"{prefix}传音石：对话框在场，等对话推进后再使用", "INFO")
+            log(f"{prefix}{item_name}：对话框在场，等对话推进后再使用", "INFO")
         return False
     if _uses >= MOWANG_USE_MAX:
         if _uses == MOWANG_USE_MAX:
             _uses += 1
-            log(f"{prefix}传音石：使用次数达上限 {MOWANG_USE_MAX}，"
+            log(f"{prefix}{item_name}：使用次数达上限 {MOWANG_USE_MAX}，"
                 f"停止本次引导（等待任务超时/人工处理）", "WARN")
         return False
     ok, info = use_item(win)
     _use_at = time.time()
     if not ok:
-        log(f"{prefix}传音石：{info}，稍后重试", "WARN")
+        log(f"{prefix}{item_name}：{info}，稍后重试", "WARN")
         return False
     _uses += 1
-    kind, data = _read_hint(win)
+    kind, data = _read_hint(win, hint_keyword)
     if kind == "battle":
-        log(f"{prefix}传音石：魔王护卫现身，进入战斗（战斗线程托管）", "SYS")
+        log(f"{prefix}{item_name}：{target_name}现身，进入战斗"
+            f"（战斗线程托管）", "SYS")
         return True
     if kind == "map":
         if data is None:
             _hint_misses += 1
-            log(f"{prefix}传音石：提示目标地图未收录标签模板"
+            log(f"{prefix}{item_name}：提示目标地图未收录标签模板"
                 f"（见 game_map.WORLD_MAP_LABELS），无法自动导航", "WARN")
             _close_map(win)
             return True
         _hint_misses = 0
-        log(f"{prefix}传音石：魔王应在{data}，经世界地图前往", "SYS")
-        if not _go_map(win, data, prefix):
-            log(f"{prefix}传音石：前往{data}未启动寻路，稍后重试", "WARN")
+        log(f"{prefix}{item_name}：{target_name}应在{data}，经世界地图前往",
+            "SYS")
+        if not _go_map(win, data, prefix, item_name):
+            log(f"{prefix}{item_name}：前往{data}未启动寻路，稍后重试", "WARN")
         return True
     if kind == "dir":
         direction, level = data
         _hint_misses = 0
         if direction is None:
-            log(f"{prefix}传音石：魔王就在附近，继续使用传音石", "SYS")
+            log(f"{prefix}{item_name}：{target_name}就在附近，"
+                f"继续使用{item_name}", "SYS")
             _close_map(win)
             return True
-        log(f"{prefix}传音石：魔王在{direction}方（{level}），按提示寻路",
-            "SYS")
-        if not _walk_step(win, direction, level, prefix):
-            log(f"{prefix}传音石：按提示寻路未启动，稍后重试", "WARN")
+        log(f"{prefix}{item_name}：{target_name}在{direction}方（{level}），"
+            f"按提示寻路", "SYS")
+        if not _walk_step(win, direction, level, prefix, item_name=item_name):
+            log(f"{prefix}{item_name}：按提示寻路未启动，稍后重试", "WARN")
         return True
     _hint_misses += 1
-    log(f"{prefix}传音石：未读到提示（连续 {_hint_misses} 次），稍后重试",
-        "WARN")
+    log(f"{prefix}{item_name}：未读到提示（连续 {_hint_misses} 次），"
+        f"稍后重试", "WARN")
     _close_map(win)
     return True

@@ -1451,7 +1451,10 @@ def _wuhuan_link_picker_items(items, img_np):
     的合并行点击：下划线检测在合并框内命中行尾链接下划线。
     无链接标记行时返回 None（外层转 PICK_FAIL）：track_task 等待重试，
     绝不做行级兜底点击——子目标行同为亮绿带下划线、剩余时间行因 OCR
-    框重叠沾绿（实测 3.2%），颜色与下划线都无法区分。
+    框重叠沾绿（实测 3.2%），颜色与下划线都无法区分。下划线落在
+    green_text_center 标准探窗（框右 +60px）之外时（区域快引擎截断
+    链接行，2026-12-28 惯骗实测）按面板右缘放宽再探一次行尾下划线，
+    命中即点下划线上方 2px（见 _wuhuan_wide_underline_point）。
 
     面板左列约束（2026-11-19 实测）：任务变化瞬间游戏在同一帧弹出同文案
     的绿色浮字提示（距面板左列 ≥200px，落在追踪 OCR 区域「区域左缘
@@ -1512,10 +1515,48 @@ def _wuhuan_link_picker_items(items, img_np):
             if r0 > l0 and b0 > t0:
                 img_np[t0:b0, l0:r0] = 0
     for mrect, members in task_tracker.merge_same_line(rows):
-        if any(_LINK_MARK_RE.search(txt)
-               or task_tracker.MAP_COORD_RE.search(txt)
-               for _rect, txt in members):
-            return task_tracker.green_text_center(img_np, mrect)
+        if not any(_LINK_MARK_RE.search(txt)
+                   or task_tracker.MAP_COORD_RE.search(txt)
+                   for _rect, txt in members):
+            continue
+        if not task_tracker.has_underline(img_np, mrect):
+            # 截断读放宽定位（2026-12-28 大唐边境惯骗实测）：区域快引擎
+            # 把链接行截断成「去找大唐边境」（坐标与目标名「(277,37)
+            # 惯骗[」整段漏检，OCR 框只到 x122），行尾下划线（x181-210）
+            # 落在 green_text_center 右探窗 rect[2]+60=182 之外检不到，
+            # 退化为「框内最右绿块中点」点到不可点击的绿色地图文字
+            # (108,265)——人物原地不动，看门狗每 15s 补点同一错点、轮次
+            # 无限重启。标准探窗未命中时按面板右缘放宽再找一次行尾
+            # 下划线，命中即按下划线上方 2px 点击；仍未命中（下划线尚未
+            # 渲染的过渡帧，2026-11-19 浮字劫持用例）保持原回退行为。
+            pt = _wuhuan_wide_underline_point(img_np, mrect, region)
+            if pt is not None:
+                return pt
+        return task_tracker.green_text_center(img_np, mrect)
+    return None
+
+
+def _wuhuan_wide_underline_point(img_np, mrect, region):
+    """链接行下划线放宽定位：标准探窗（框右 +60px）未命中时，向右放宽
+    到面板右缘再找行尾下划线，返回下划线上方 2px 的点击点；无命中返回
+    None（调用方保持 green_text_center 原回退）。
+
+    面板右缘取内容区右界（标题条模板宽，2026-12-05 规则）；区域未知
+    回退 PANEL_MAX_X——不向右越出面板，防世界背景亮绿实线误命中。
+    """
+    l, t, r, b = mrect
+    x0 = max(0, l - 2)
+    if region is not None:
+        x1 = min(img_np.shape[1], max(r + 60, region[2]))
+    else:
+        x1 = min(img_np.shape[1], max(r + 60, task_tracker.PANEL_MAX_X))
+    y0 = max(0, b - 10)
+    y1 = min(img_np.shape[0], b + 9)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    for row_y, start, end in task_tracker.underline_runs(
+            img_np, x0, y0, x1, y1):
+        return (int(start + (end - start + 1) // 2), int(row_y - 2))
     return None
 
 

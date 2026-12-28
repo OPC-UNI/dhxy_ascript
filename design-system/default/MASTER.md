@@ -17,26 +17,54 @@
 
 ### Color Palette
 
+双主题以低饱和中性色阶为骨架，翠绿只作单一品牌强调色；状态色（朱红/暖金/黛蓝）
+降饱和并限制在小面积文字、圆点与细描边，不做大面积彩色填充。组件只引用语义令牌，
+不写裸 hex。
+
+#### 夜间（默认）：中性石墨
+
 | Role | Hex | CSS Variable |
 |------|-----|--------------|
-| Primary | `#0F172A` | `--color-primary` |
-| On Primary | `#FFFFFF` | `--color-on-primary` |
-| Secondary | `#1E293B` | `--color-secondary` |
-| On Secondary | `#FFFFFF` | `--color-on-secondary` |
-| Accent/CTA | `#16A34A` | `--color-accent` |
-| On Accent/CTA | `#0F172A` | `--color-on-accent` |
-| Background | `#020617` | `--color-background` |
-| Foreground | `#F8FAFC` | `--color-foreground` |
-| Card | `#0E1223` | `--color-card` |
-| Card Foreground | `#F8FAFC` | `--color-card-foreground` |
-| Muted | `#1A1E2F` | `--color-muted` |
-| Muted Foreground | `#94A3B8` | `--color-muted-foreground` |
-| Border | `#334155` | `--color-border` |
-| Destructive | `#DC2626` | `--color-destructive` |
-| On Destructive | `#FFFFFF` | `--color-on-destructive` |
-| Ring | `#FFFFFF` | `--color-ring` |
+| Background | `#0E0F10` | `--bg` |
+| Surface / Panel | `#161718` | `--panel` |
+| Surface Elevated | `#1D1E21` | `--panel2` |
+| Card | `#1A1B1D` | `--card-bg` |
+| Border | `#2A2B2E` | `--border` |
+| Border Strong | `#383A3F` | `--border2` |
+| Foreground | `#ECEDEE` | `--text` |
+| Muted Foreground | `#8E929A` | `--text-dim` |
+| Accent (text/icon) | `#57C59A` | `--accent` |
+| Solid Accent | `#1B7A5B` | `--accent-dim` / `--accent-solid` |
+| On Accent | `#FFFFFF` | `--on-accent` |
+| Gold / Attention | `#C9A76B` | `--gold` |
+| Seal Red | `#B04336` | `--seal` |
+| Danger Text | `#E28989` | `--danger-text` |
+| Danger Solid | `#B54343` | `--danger` |
+| Team / Info Blue | `#8AB0DD` | `--team` |
 
-**Color Notes:** Dark terminal + running green + failed red + queued amber
+#### 日间（body.light）：暖白纸感
+
+| Role | Hex | CSS Variable |
+|------|-----|--------------|
+| Background | `#F4F4F2` | `--bg` |
+| Surface / Panel | `#FFFFFF` | `--panel` |
+| Surface Elevated | `#F3F3F1` | `--panel2` |
+| Border | `#E2E2DE` | `--border` |
+| Border Strong | `#CDCEC8` | `--border2` |
+| Foreground | `#17181A` | `--text` |
+| Muted Foreground | `#666A72` | `--text-dim` |
+| Accent (text/icon) | `#0E6B4E` | `--accent` |
+| Solid Accent | `#0E6B4E` | `--accent-dim` / `--accent-solid` |
+| On Accent | `#FFFFFF` | `--on-accent` |
+| Gold / Attention | `#7C5F24` | `--gold` |
+| Seal Red | `#B04336` | `--seal` |
+| Danger Text | `#B23B3B` | `--danger-text` |
+| Danger Solid | `#B23B3B` | `--danger` |
+| Team / Info Blue | `#2C5D96` | `--team` |
+
+**Color Notes:** 夜间中性石墨、日间暖白；翠绿 = 运行/主操作（仅文字/图标/描边与小圆点），
+实心主按钮用深翠绿配白字；朱红/暖金/黛蓝作状态点缀；局域网控制台缩略图上的玻璃胶囊
+固定深色（不随主题）保证图像上方可读性。
 
 ### Typography
 
@@ -167,9 +195,9 @@
 
 ## Style Guidelines
 
-**Style:** Dark Mode (OLED)
+**Style:** Quiet Neutral Dark (Graphite) + Warm Daylight
 
-**Keywords:** Dark theme, low light, high contrast, deep black, midnight blue, eye-friendly, OLED, night mode, power efficient
+**Keywords:** Dark theme, low light, neutral graphite, restrained accent, low saturation, editorial, premium tool, eye-friendly, clean day mode
 
 **Best For:** Night-mode apps, coding platforms, entertainment, eye-strain prevention, OLED devices, low-light
 

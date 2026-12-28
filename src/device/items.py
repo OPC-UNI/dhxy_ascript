@@ -369,6 +369,9 @@ ITEMS = {
     "toudanhulu": ItemDef(
         "toudanhulu", "偷丹葫芦", "mingwang_toudanhulu.png", TASK_BOX,
         "名望天宫奇遇"),
+    "zhuizongfu": ItemDef(
+        "zhuizongfu", "追踪符", "mingwang_zhuizongfu.png", TASK_BOX,
+        "名望正邪可判（使用追踪符找到偷袭者位置）"),
     "xianxingjing": ItemDef(
         "xianxingjing", "显形镜", "wubei_xianxingjing.png", TASK_BOX,
         "五倍宝象迷情（手动寻路右键使用）"),
