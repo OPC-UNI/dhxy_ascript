@@ -513,10 +513,17 @@ def activate_role(previous=None, current=None):
 
 
 def list_schemes():
-    """方案列表与当前活动方案（页面下拉/管理区渲染）。"""
+    """方案列表、当前活动方案与每方案任务摘要（顶栏方案胶囊菜单用）。
+
+    plans：{方案名: [{"mode", "count"}, ...]}，顺序即执行顺序；仅作菜单
+    预览，不改变快照语义（仍是 切换/保存/另存 时回写）。活动方案在页面
+    用实时工作设置显示，其余方案用这里的快照摘要。
+    """
     data = _get_data()
+    names = [k for k in data if k != "active" and isinstance(data[k], dict)]
     return {"active": data["active"],
-            "names": [k for k in data if k != "active" and isinstance(data[k], dict)]}
+            "names": names,
+            "plans": {name: _task_plan_of(data[name]) for name in names}}
 
 
 def active_name(role=None):

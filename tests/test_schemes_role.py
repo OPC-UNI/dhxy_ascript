@@ -39,6 +39,11 @@ def test_apply_writes_role_settings(scheme_env):
     assert info == {"name": "默认",
                     "tasks": [{"mode": "修罗", "count": 90}]}
     assert schemes.task_plans()["默认"] == [{"mode": "修罗", "count": 90}]
+    # 顶栏方案胶囊菜单：列表带每方案任务摘要（顺序即执行顺序）
+    ls = schemes.list_schemes()
+    assert ls["active"] == "默认"
+    assert ls["names"] == ["默认"]
+    assert ls["plans"] == {"默认": [{"mode": "修罗", "count": 90}]}
     # 缺失方案文件时回默认方案（五环 ×2），不主动创建文件
     assert _path(scheme_env, "9999").exists() is False
     assert schemes.active_info("9999") == {

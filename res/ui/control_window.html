@@ -418,11 +418,12 @@
             display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 10px;
             border-radius: 10px; color: var(--text-dim); cursor: pointer; user-select: none;
             position: relative; isolation: isolate;
-            transition: background-color 0.16s, color 0.16s;
+            transition: background-color 0.16s, color 0.16s, box-shadow 0.16s, transform 0.12s;
         }
         .nav-item svg { width: 18px; height: 18px; display: block; flex-shrink: 0; transition: color 0.16s; }
         .nav-item > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .nav-item:hover { color: var(--text); background-color: var(--glass-control-hover); }
+        .nav-item:active:not(.locked) { transform: scale(0.98); }
         .nav-item.active {
             color: var(--text); font-weight: 600; background-color: var(--glass-control);
             box-shadow: 0 1px 2px rgba(16, 40, 68, 0.06), 0 8px 18px -14px rgba(16, 40, 68, 0.28);
@@ -430,7 +431,7 @@
         .nav-item.active svg { color: var(--accent); }
         /* 表镜无色切割 1px 45° 高光棱（Scheme C：静透明，动追光由 .lg-trace + --mx/--my 驱动） */
         .lg-rim { position: relative; }
-        .lg-rim::before, .nav-item.active::before, .btn-primary::before,
+        .lg-rim::before, .nav-item::before, .btn-primary::before,
         .af-arm-btn::before, .af-cancel-btn::before, .btn-sm.btn-primary::before {
             content: ""; position: absolute; inset: 0; border-radius: inherit;
             padding: 1px; pointer-events: none; z-index: 2;
@@ -440,6 +441,10 @@
             mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
             mask-composite: exclude;
         }
+        /* 侧栏选中态的亮棱随背景/阴影同步淡入淡出：常驻伪元素只切透明度，
+           避免切页时「背景淡入、边框瞬间弹出」的错位 */
+        .nav-item::before { opacity: 0; transition: opacity 0.16s; }
+        .nav-item.active::before { opacity: 1; }
         .nav-item:hover, .lg-trace:hover {
             background-image: radial-gradient(92px circle at var(--mx, 50%) var(--my, 20%), rgba(140, 205, 255, 0.20), transparent 72%);
         }
@@ -523,25 +528,6 @@
         .icon-btn:hover { color: var(--text); border-color: var(--border2); background: var(--glass-control-hover); }
         .icon-btn:active { transform: scale(0.95); }
         .icon-btn svg { width: 17px; height: 17px; display: block; }
-        #scheme-select {
-            background: var(--inner-tint); color: var(--text); border: 1px solid var(--border);
-            border-radius: var(--r-inner); padding: 4px 8px; max-width: 140px; height: 30px;
-            font-size: 12px; font-family: var(--font-sans); cursor: pointer;
-            transition: border-color 0.15s, background 0.15s;
-        }
-        #scheme-select:hover:not(:disabled) { border-color: var(--border2); }
-        #scheme-select:focus { border-color: var(--accent); outline: none; }
-        #scheme-select:disabled { opacity: 0.42; cursor: not-allowed; }
-        #scheme-name-input {
-            background: var(--inner-tint); color: var(--text); border: 1px solid var(--border);
-            border-radius: var(--r-inner); padding: 3px 8px; width: 150px; height: 26px;
-            font-size: 12px; font-family: var(--font-sans);
-            transition: border-color 0.15s, background 0.15s;
-        }
-        #scheme-name-input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
-        #scheme-name-input:disabled { opacity: 0.35; cursor: not-allowed; }
-        .scheme-current { color: var(--accent); }
-        .scheme-ctrl { flex-wrap: wrap; justify-content: flex-end; }  /* 长方案名按钮自动换行 */
         .btn-sm {
             min-width: 0; height: 26px; padding: 0 10px 1px; border-radius: var(--r-inner);
             border: 1px solid var(--border); font-size: 12px; font-weight: 500;
@@ -564,12 +550,6 @@
             opacity: 0; transition: opacity 0.18s ease;
         }
         .btn-sm.btn-primary:hover:not(:disabled)::after { opacity: 1; }
-        /* 方案管理图标按钮（保存/另存/删除）：内联 SVG，随文字色 */
-        .icon-btn-sm {
-            min-width: 30px; width: 30px; height: 26px; padding: 0;
-            display: inline-flex; align-items: center; justify-content: center;
-        }
-        .icon-btn-sm svg { width: 14px; height: 14px; display: block; }
         /* 加入群组：侧栏底部图标按钮（JS JOIN_GROUPS 驱动，预留多群组），
            hover 由 title 提示「加入 xxx」，不占用文字入口 */
         .join-groups { gap: 4px; }
@@ -582,9 +562,6 @@
         .join-group-btn svg { width: 16px; height: 16px; display: block; }
         .join-group-btn:hover { color: var(--accent); background: var(--panel2); }
         .join-group-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-        #btn-scheme-delete { border-color: var(--danger); color: var(--danger-text); }
-        #btn-scheme-delete.armed { background: var(--danger); color: var(--on-danger); }
-        #btn-scheme-import-confirm-cancel { border-color: var(--text-dim); color: var(--text-dim); }
         /* ---- 页面容器 ---- */
         .page {
             flex: 1; min-height: 0; overflow-y: auto; display: none;
@@ -705,8 +682,7 @@
         .nav-item.locked { opacity: 0.35; filter: grayscale(1); cursor: not-allowed; }
         .nav-item.locked:hover { background: transparent; color: var(--text-dim); }
         body.license-locked .side-foot-top #lic-text { color: var(--gold); }
-        body.license-locked #scheme-select { opacity: 0.4; }
-        #license-toast {
+        #license-toast, #scheme-toast {
             position: fixed; left: 50%; bottom: 24px; z-index: 60;
             max-width: 360px; padding: 9px 16px; border-radius: var(--r-pill);
             background-color: var(--glass-sheet); background-image: var(--grain);
@@ -718,7 +694,8 @@
             font-size: 12px; line-height: 1.5; opacity: 0; transform: translate(-50%, 8px);
             pointer-events: none; transition: opacity 0.18s, transform 0.18s;
         }
-        #license-toast.show { opacity: 1; transform: translate(-50%, 0); }
+        #license-toast.show, #scheme-toast.show { opacity: 1; transform: translate(-50%, 0); }
+        #scheme-toast { z-index: 90; }
         /* 更新日志（markdown 渲染区）：文本先转义再套标签，样式跟随主题变量 */
         .update-notes {
             max-height: 180px; overflow: auto; background: var(--inner-tint);
@@ -1149,7 +1126,7 @@
         .pager:hover { background: var(--glass-control-hover); }
         .pager.open { border-color: var(--border2); }
         .pager-btn {
-            width: 26px; padding: 0; flex-shrink: 0; border: none; background: transparent;
+            width: 24px; padding: 0; flex-shrink: 0; border: none; background: transparent;
             color: var(--text-dim); cursor: pointer;
             display: inline-flex; align-items: center; justify-content: center;
             transition: color 0.15s ease;
@@ -1159,7 +1136,7 @@
         .pager-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
         .pager-main {
             display: flex; align-items: center; gap: 4px; min-width: 0;
-            padding: 0 8px; border: none; background: transparent;
+            padding: 0 6px; border: none; background: transparent;
             border-left: 1px solid var(--border); border-right: 1px solid var(--border);
             font-family: var(--font-sans); cursor: pointer;
             transition: background 0.15s ease;
@@ -1308,10 +1285,96 @@
         .tabs-manage svg { width: 14px; height: 14px; display: block; }
         .tabs-manage:hover { color: var(--text); border-color: var(--border2); background: var(--glass-control-hover); }
         .tabs-manage:active { transform: scale(0.94); }
+        /* ---- 方案胶囊（顶栏窗口胶囊右侧，任何页面常驻；2026-12-29 重设计） ----
+           紧凑版：layers 图标 + 方案名 + caret（不带「方案」文字，省 ~27px），
+           max-width 112px 超长省略；完整语义走 title / aria-label。
+           方案 = 当前窗口绑定角色的一套配置快照（任务组装 + 设置），与窗口同层级。 */
+        .scheme-anchor { position: relative; display: inline-flex; flex-shrink: 0; }
+        .scheme-cap {
+            display: inline-flex; align-items: center; gap: 5px;
+            height: 32px; max-width: 112px; padding: 0 9px 1px 10px;
+            border: 1px solid var(--border); border-radius: var(--r-pill);
+            background: var(--glass-control);
+            box-shadow: 0 1px 2px rgba(16, 40, 68, 0.05);
+            color: var(--text); font-family: var(--font-sans); font-size: 12.5px;
+            cursor: pointer; user-select: none;
+            transition: border-color 0.16s ease, background 0.16s ease;
+        }
+        .scheme-cap:hover:not(:disabled) { background: var(--glass-control-hover); }
+        .scheme-cap[aria-expanded="true"] { border-color: var(--border2); background: var(--glass-control-hover); }
+        .scheme-cap:disabled { opacity: 0.6; cursor: not-allowed; }
+        .scheme-cap .sc-ico { width: 13px; height: 13px; flex-shrink: 0; color: var(--text-dim); display: block; }
+        .scheme-cap .sc-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+        .scheme-cap .sc-caret {
+            width: 10px; height: 10px; flex-shrink: 0; color: var(--text-dim);
+            transition: transform 0.16s cubic-bezier(0.2, 0.7, 0.3, 1), color 0.16s ease;
+        }
+        .scheme-cap[aria-expanded="true"] .sc-caret { transform: rotate(180deg); color: var(--text); }
+        /* 方案菜单（Z2 毛玻璃浮层，沿用窗口名录的卡片语言）。
+           定位由 JS positionSchemeMenu() 动态计算：默认向右弹出（左缘对齐胶囊左缘）；
+           右侧会超出程序窗口时向左移动到刚好不超出（右缘贴窗口右内距 8px），再夹住左内距。 */
+        .scheme-menu {
+            position: absolute; left: 0; top: calc(100% + 10px); width: 286px; z-index: 40;
+            background-color: var(--glass-sheet); background-image: var(--grain);
+            backdrop-filter: blur(28px) saturate(160%);
+            -webkit-backdrop-filter: blur(28px) saturate(160%);
+            border: 1px solid var(--glass-edge-strong);
+            border-radius: var(--r-card); overflow: hidden;
+            box-shadow: 0 2px 6px var(--pop-shadow-soft), 0 16px 36px var(--pop-shadow);
+            animation: rosterIn 0.18s cubic-bezier(0.2, 0.7, 0.3, 1);
+        }
+        .scheme-menu[hidden] { display: none; }
+        .sm-head {
+            height: 34px; padding: 0 12px; display: flex; align-items: center;
+            justify-content: space-between; border-bottom: 1px solid var(--border);
+        }
+        .sm-title { font-family: var(--font-serif); font-size: 14px; letter-spacing: 1.5px; color: var(--text); line-height: 1; }
+        .sm-count { font-size: 11px; color: var(--text-dim); }
+        .sm-list { max-height: 236px; overflow-y: auto; }
+        .sm-item {
+            position: relative; width: 100%; display: flex; align-items: center; gap: 8px;
+            padding: 8px 12px; border: none; background: transparent; text-align: left;
+            border-bottom: 1px solid var(--border); cursor: pointer;
+            font-family: var(--font-sans); transition: background 0.12s ease;
+        }
+        .sm-item:last-child { border-bottom: none; }
+        .sm-item:hover { background: var(--glass-control); }
+        .sm-item.current { background: var(--accent-soft); }
+        .sm-item.current::before {
+            content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px;
+            border-radius: 2px; background: var(--accent);
+        }
+        .sm-item.current:hover { background: var(--accent-soft); }
+        .sm-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+        .sm-item-name {
+            display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500;
+            color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .sm-item.current .sm-item-name { font-weight: 600; }
+        .sm-item-plan {
+            font-size: 11.5px; color: var(--text-dim); font-variant-numeric: tabular-nums;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .sm-item-plan .arrow { opacity: 0.55; padding: 0 2px; }
+        .sm-item-flag {
+            font-size: 10.5px; color: var(--accent); flex-shrink: 0;
+            display: inline-flex; align-items: center; gap: 3px;
+        }
+        .sm-item-flag svg { width: 11px; height: 11px; display: block; }
+        .sm-foot { display: flex; align-items: center; gap: 2px; padding: 6px; border-top: 1px solid var(--border); }
+        .sm-act {
+            flex: 1; height: 28px; padding: 0 6px; border: none; border-radius: var(--r-inner);
+            background: transparent; color: var(--text-dim); font-family: var(--font-sans); font-size: 12px;
+            cursor: pointer; white-space: nowrap; transition: background 0.15s, color 0.15s;
+        }
+        .sm-act:hover { background: var(--glass-control-hover); color: var(--text); }
+        .sm-act.primary { color: var(--accent); font-weight: 600; }
+        .sm-act.primary:hover { background: var(--accent-soft); color: var(--accent); }
         /* 软件级页面：页面不跟当前窗口，翻页器降透明 + 「全局页」标签；
            页面顶部给归属提示（2026-11-22 用户确认的分层原则）。 */
         .win-tabs.is-global .pager,
         .win-tabs.is-global .pager-pos { opacity: 0.55; }
+        .win-tabs.is-global .scheme-anchor { opacity: 0.62; }
         .tabs-scope {
             display: none; align-items: center; height: 18px; padding: 0 8px;
             border-radius: 10px; border: 1px solid var(--gold); color: var(--gold);
@@ -1395,13 +1458,6 @@
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         }
         .dash-start-btn.stop { color: var(--danger-text); border-color: var(--danger-border); background: var(--danger-tint); }
-        /* 方案名长短不一：右列固定宽度、下拉撑满并省略号截断，避免卡片随方案名
-           改变布局；完整方案名见 title 提示。运行中只读但保持可读（默认 .35 太淡） */
-        .dash-status-actions #scheme-select {
-            width: 100%; min-width: 0; max-width: none;
-            text-overflow: ellipsis; white-space: nowrap;
-        }
-        .dash-status-actions #scheme-select:disabled { opacity: 0.75; }
         /* ---- 自动收尾：运行页胶囊入口（状态/操作全部收敛在胶囊 + 弹窗内，看板不另占卡片） ---- */
         .af-entry {
             height: 24px; max-width: 220px; padding: 0 10px 1px; border-radius: var(--r-pill); flex-shrink: 0;
@@ -1454,6 +1510,28 @@
         .af-dialog-body { display: flex; flex-direction: column; gap: 12px; }
         .af-dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
         .af-dialog-foot .btn-sm { height: 30px; padding: 0 14px; font-size: 12.5px; }
+        /* 配置方案管理弹窗（2026-12-29）：从设置页抽出的方案管理动作。
+           行布局：左标签 + 右侧控件；保存/另存为/删除为带图标按钮，删除保留二次点击确认 */
+        .m-row { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+        .m-label { width: 56px; flex-shrink: 0; color: var(--text-dim); font-size: 12.5px; }
+        .m-val { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex-wrap: wrap; }
+        .m-active { color: var(--accent); font-size: 13px; font-weight: 600; }
+        .m-ctrl { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; flex-wrap: wrap; }
+        .m-input {
+            flex: 1; min-width: 120px; max-width: 180px; height: 28px; padding: 3px 8px;
+            background: var(--inner-tint); color: var(--text); border: 1px solid var(--border);
+            border-radius: var(--r-inner); font-size: 12.5px; font-family: var(--font-sans);
+            transition: border-color 0.15s, box-shadow 0.15s;
+        }
+        .m-input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+        .m-input:disabled { opacity: 0.35; cursor: not-allowed; }
+        .m-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px 1px; }
+        .m-btn svg { width: 13px; height: 13px; display: block; }
+        .m-btn.danger { border-color: var(--danger); color: var(--danger-text); }
+        .m-btn.danger:hover:not(:disabled) { background: var(--danger-tint); border-color: var(--danger); }
+        .m-btn.danger.armed { background: var(--danger); color: var(--on-danger); border-color: var(--danger); }
+        .m-btn.danger:disabled { opacity: 0.35; cursor: not-allowed; }
+        .m-msg { min-height: 18px; font-size: 12px; line-height: 1.5; color: var(--text-dim); }
         /* 配置表单：常显；生效中只读回显当前配置（禁用 + 降透明，选中项仍可辨认） */
         .af-edit { display: flex; flex-direction: column; gap: 10px; }
         .af-edit.locked { pointer-events: none; }
@@ -2342,12 +2420,22 @@
         .win-tabs:not(.is-single) .pager-main { flex: 1 1 0; min-width: 0; }
         .win-tabs:not(.is-single) .pager-server { flex: 0 0 48px; width: 48px; max-width: 48px; }
         .win-tabs:not(.is-single) .pager-role { flex: 1 1 0; min-width: 0; }
+        /* 进度槽 34px 只够「90/90」；3 位数次数（抓鬼等无上限任务）自适应放宽到 52px */
         .win-tabs:not(.is-single) .pager-prog {
-            flex: 0 0 34px; width: 34px; text-align: right;
+            flex: 0 0 auto; min-width: 34px; max-width: 52px; text-align: right;
             overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
         .win-tabs:not(.is-single) .pager-pos {
             display: inline-block; flex: 0 0 30px; width: 30px; text-align: left;
+        }
+        /* 窄窗压缩顺序（方案胶囊加入后顶栏让位，2026-12-29）：
+           先隐服务器名 → 再隐 1/N 位置与进度 → 最后才轮到角色名省略 */
+        @media (max-width: 700px) {
+            .win-tabs:not(.is-single) .pager-server { display: none; }
+        }
+        @media (max-width: 640px) {
+            .win-tabs:not(.is-single) .pager-pos { display: none; }
+            .win-tabs:not(.is-single) .pager-prog { display: none; }
         }
     </style>
 </head>
@@ -2506,6 +2594,34 @@
                     </button>
                 </div>
                 <span class="pager-pos" id="win-pos"></span>
+                <!-- 方案胶囊：当前窗口绑定角色的配置方案（任何页面常驻；运行中禁用） -->
+                <div class="scheme-anchor" id="scheme-anchor">
+                    <button type="button" class="scheme-cap" id="scheme-cap"
+                            aria-haspopup="listbox" aria-expanded="false"
+                            aria-label="当前方案" title="切换方案">
+                        <svg class="sc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 2 2 7l10 5 10-5-10-5Z"/>
+                            <path d="m2 17 10 5 10-5"/>
+                            <path d="m2 12 10 5 10-5"/>
+                        </svg>
+                        <span class="sc-name" id="scheme-cap-name">-</span>
+                        <svg class="sc-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="6 9 12 15 18 9"/>
+                        </svg>
+                    </button>
+                    <div class="scheme-menu" id="scheme-menu" hidden>
+                        <div class="sm-head">
+                            <span class="sm-title">配 置 方 案</span>
+                            <span class="sm-count" id="scheme-menu-count"></span>
+                        </div>
+                        <div class="sm-list" id="scheme-menu-list" role="listbox" aria-label="方案列表"></div>
+                        <div class="sm-foot">
+                            <button type="button" class="sm-act primary" id="scheme-manage-btn">管理方案…</button>
+                        </div>
+                    </div>
+                </div>
                 <!-- 多开管理图标紧跟角色胶囊（定宽题签 → 切换窗口位置不跳变） -->
                 <span class="tabs-manage" id="tabs-manage" title="多开管理：勾选参与、全部启停"
                       role="button" tabindex="0" aria-label="多开管理" aria-haspopup="dialog"
@@ -2593,6 +2709,7 @@
             </div>
         </section>
         <div id="license-toast" role="status" aria-live="polite"></div>
+        <div id="scheme-toast" role="status" aria-live="polite"></div>
         <!-- 环境自检：系统页「使用环境」标题旁图标触发，结果用弹窗展示（不占页面高度） -->
         <div class="self-check-modal" id="self-check-modal" style="display:none" onclick="selfCheckBackdropClick(event)">
             <div class="self-check-dialog" role="dialog" aria-modal="true" aria-labelledby="self-check-title">
@@ -2725,8 +2842,6 @@
                 <div class="dash-status-actions">
                     <button class="btn dash-start-btn" id="dash-start"
                             onclick="toggleDashWindow()">启动本窗口</button>
-                    <!-- 方案下拉：当前窗口属性（运行中只读） -->
-                    <select id="scheme-select" title="配置方案：选中即切换"></select>
                 </div>
             </div>
             <div class="card queue-card">
@@ -2786,6 +2901,92 @@
                 <div class="manage-tip">点击行勾选/取消参与多开；切换当前窗口请点顶栏题签或展开窗口名录；进度按窗口分别显示。</div>
                 <div class="af-dialog-foot">
                     <button type="button" class="btn" onclick="closeManageModal()">关 闭</button>
+                </div>
+            </div>
+        </div>
+        <!-- ============ 配置方案管理弹窗（顶栏方案胶囊 → 管理方案…） ============ -->
+        <div class="af-modal" id="scheme-modal" hidden onclick="schemeBackdropClick(event)">
+            <div class="af-dialog" id="scheme-dialog" role="dialog" aria-modal="true"
+                 aria-labelledby="scheme-dialog-title" tabindex="-1">
+                <div class="af-dialog-head">
+                    <div class="af-dialog-heading">
+                        <span class="af-dialog-title" id="scheme-dialog-title">配置方案</span>
+                        <span class="af-dialog-sub">方案 = 任务与设置的整包快照 · 改名后保存即重命名并写回本方案</span>
+                    </div>
+                    <button type="button" class="title-icon-btn" id="scheme-modal-close"
+                            onclick="closeSchemeModal()" title="关闭" aria-label="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                             stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                    </button>
+                </div>
+                <div class="af-dialog-body">
+                    <div class="m-row">
+                        <span class="m-label">当前方案</span>
+                        <span class="m-val">
+                            <span class="m-active" id="scheme-current">-</span>
+                        </span>
+                    </div>
+                    <div class="m-row">
+                        <span class="m-label">方案名</span>
+                        <div class="m-ctrl">
+                            <!-- 输入框回填当前方案名：改名后点保存=重命名+保存；
+                                 另存为=当前设置存为新方案（重名自动加序号） -->
+                            <input type="text" class="m-input" id="scheme-name-input" maxlength="20"
+                                   autocomplete="off" spellcheck="false">
+                        </div>
+                    </div>
+                    <div class="m-row">
+                        <span class="m-label">操作</span>
+                        <div class="m-ctrl">
+                            <button type="button" class="btn-sm m-btn" id="btn-scheme-save"
+                                    title="保存：当前任务与设置写回本方案（改了名字则重命名）">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                                    <polyline points="17 21 17 13 7 13 7 21"/>
+                                    <polyline points="7 3 7 8 15 8"/>
+                                </svg>
+                                <span>保存</span>
+                            </button>
+                            <button type="button" class="btn-sm m-btn" id="btn-scheme-copy"
+                                    title="另存新方案：当前设置另存为新方案，新方案成为当前方案">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                                </svg>
+                                <span>另存为</span>
+                            </button>
+                            <button type="button" class="btn-sm m-btn danger" id="btn-scheme-delete"
+                                    title="删除当前方案">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <polyline points="3 6 5 6 21 6"/>
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                                    <line x1="10" y1="11" x2="10" y2="17"/>
+                                    <line x1="14" y1="11" x2="14" y2="17"/>
+                                </svg>
+                                <span>删除</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="m-row">
+                        <span class="m-label">管理</span>
+                        <div class="m-ctrl">
+                            <button type="button" class="btn-sm" id="btn-scheme-import">导入</button>
+                            <button type="button" class="btn-sm" id="btn-scheme-export">导出</button>
+                        </div>
+                    </div>
+                    <div class="m-row" id="scheme-import-confirm" style="display:none">
+                        <span class="m-label">导入冲突</span>
+                        <div class="m-ctrl">
+                            <span class="group-sub" id="scheme-import-confirm-text"></span>
+                            <button type="button" class="btn-sm" id="btn-scheme-import-overwrite" onclick="schemeImportConfirm('overwrite')">覆盖</button>
+                            <button type="button" class="btn-sm" id="btn-scheme-import-rename" onclick="schemeImportConfirm('rename')">另存为</button>
+                            <button type="button" class="btn-sm" id="btn-scheme-import-confirm-cancel" onclick="schemeImportConfirm('cancel')">取消</button>
+                        </div>
+                    </div>
+                    <div class="m-msg" id="scheme-msg" role="status" aria-live="polite"></div>
+                </div>
+                <div class="af-dialog-foot">
+                    <button type="button" class="btn-sm" onclick="closeSchemeModal()">关闭</button>
                 </div>
             </div>
         </div>
@@ -3753,66 +3954,9 @@
                 </div>
             </div>
         </div>
-        <!-- ============ 设置页（角色级：配置方案 + 通用 + 血蓝阈值 + 战斗动作） ============ -->
+        <!-- ============ 设置页（角色级：通用 + 血蓝阈值 + 战斗动作；方案管理在顶栏方案胶囊 → 管理方案…） ============ -->
         <div class="page" id="page-general">
             <div class="banner warn" id="general-lock-banner" style="display:none">该窗口任务运行中：设置只读，停止该窗口任务后可修改</div>
-            <!-- 配置方案：多套设置快照管理（快速切换在运行页当前窗口卡）。
-                 当前方案行实时显示操作对象；重命名/删除按钮文案带方案名 -->
-            <div class="group-box">
-                <div class="group-title">配置方案</div>
-                <div class="group-row">
-                    <span class="group-label">当前方案</span>
-                    <span class="group-sub scheme-current" id="scheme-current">-</span>
-                </div>
-                <div class="group-row">
-                    <span class="group-label">方案名</span>
-                    <div class="group-ctrl scheme-ctrl">
-                        <!-- 输入框回填当前方案名：改名后点保存=重命名+保存；
-                             另存新方案=当前设置存为新方案（重名自动加序号） -->
-                        <input type="text" id="scheme-name-input" maxlength="20">
-                        <button class="btn-sm icon-btn-sm" id="btn-scheme-save"
-                                title="保存：当前设置写回本方案（改了名字则重命名）">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-                                <polyline points="17 21 17 13 7 13 7 21"/>
-                                <polyline points="7 3 7 8 15 8"/>
-                            </svg>
-                        </button>
-                        <button class="btn-sm icon-btn-sm" id="btn-scheme-copy"
-                                title="另存新方案：当前设置另存为新方案，新方案成为当前方案">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                            </svg>
-                        </button>
-                        <button class="btn-sm icon-btn-sm" id="btn-scheme-delete"
-                                title="删除当前方案">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <polyline points="3 6 5 6 21 6"/>
-                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-                                <line x1="10" y1="11" x2="10" y2="17"/>
-                                <line x1="14" y1="11" x2="14" y2="17"/>
-                            </svg>
-                        </button>
-                    </div>
-                </div>
-                <div class="group-row">
-                    <span class="group-label">管理</span>
-                    <div class="group-ctrl">
-                        <button class="btn-sm" id="btn-scheme-import">导入</button>
-                        <button class="btn-sm" id="btn-scheme-export">导出</button>
-                    </div>
-                </div>
-                <div class="group-row" id="scheme-import-confirm" style="display:none">
-                    <span class="group-sub" id="scheme-import-confirm-text"></span>
-                    <div class="group-ctrl">
-                        <button class="btn-sm" id="btn-scheme-import-overwrite" onclick="schemeImportConfirm('overwrite')">覆盖</button>
-                        <button class="btn-sm" id="btn-scheme-import-rename" onclick="schemeImportConfirm('rename')">另存为</button>
-                        <button class="btn-sm" id="btn-scheme-import-confirm-cancel" onclick="schemeImportConfirm('cancel')">取消</button>
-                    </div>
-                </div>
-                <div class="group-hint" id="scheme-msg"></div>
-            </div>
             <div class="group-box">
                 <div class="group-title">通用</div>
                 <label class="switch-row">
@@ -5427,7 +5571,16 @@
     const licenseToast = document.getElementById('license-toast');
     const envThemeEl = document.getElementById('env-theme');
     const envAdaptResEl = document.getElementById('env-adapt-res');
-    const schemeSelect = document.getElementById('scheme-select');
+    const schemeCap = document.getElementById('scheme-cap');
+    const schemeCapName = document.getElementById('scheme-cap-name');
+    const schemeAnchor = document.getElementById('scheme-anchor');
+    const schemeMenu = document.getElementById('scheme-menu');
+    const schemeMenuList = document.getElementById('scheme-menu-list');
+    const schemeMenuCount = document.getElementById('scheme-menu-count');
+    const schemeManageBtn = document.getElementById('scheme-manage-btn');
+    const schemeModal = document.getElementById('scheme-modal');
+    const schemeDialog = document.getElementById('scheme-dialog');
+    const schemeToast = document.getElementById('scheme-toast');
     const schemeInput = document.getElementById('scheme-name-input');
     const btnSchemeSave = document.getElementById('btn-scheme-save');
     const btnSchemeCopy = document.getElementById('btn-scheme-copy');
@@ -6039,6 +6192,7 @@
 
     function openRoster() {
         if (rosterOpen || !winTabsData.length || !winRoster) return;
+        closeSchemeMenu();  // 与顶栏方案菜单互斥：同时只开一个浮层
         rosterOpen = true;
         winRoster.hidden = false;
         if (winPager) winPager.classList.add('open');
@@ -6141,7 +6295,13 @@
     if (winPrev) winPrev.addEventListener('click', function () { cycleWindow(-1); });
     if (winNext) winNext.addEventListener('click', function () { cycleWindow(1); });
     document.addEventListener('click', function (e) {
-        if (rosterOpen && winTabs && !winTabs.contains(e.target)) closeRoster();
+        if (!rosterOpen) return;
+        const t = e.target;
+        // 只有名录本体、题签胶囊与翻页箭头保留名录（切窗时名录跟随）；
+        // 顶栏其余区域——含「启动」左侧的空白（win-tabs-spacer）——一律收起
+        // （原判定只看是否在 win-tabs 内，空白区也算在内导致点了不消失）。
+        if (t && t.closest && t.closest('#win-roster, #win-pager')) return;
+        closeRoster();
     });
 
     // 窗口切换键盘：名录打开时 ↑↓/Home/End 移动光标、Enter 切换、Esc 关闭；
@@ -6257,7 +6417,6 @@
             dashStart.innerText = '启动本窗口';
             dashStart.disabled = true;
             dashStart.classList.remove('stop');
-            if (schemeSelect) schemeSelect.disabled = true;
             return;
         }
         const st = row.status || {};
@@ -6355,9 +6514,6 @@
             dashStart.disabled = !row.can_start || licenseLocked
                 || !!(state && state.starting);
             dashStart.title = reason || '启动该窗口任务';
-        }
-        if (schemeSelect) {
-            schemeSelect.disabled = !!row.role_running || licenseLocked;
         }
     }
 
@@ -6480,6 +6636,7 @@
         }
         if (!manageModal) return;
         closeRoster();  // 窗口名录展开时点管理：先收起，避免关闭弹窗后名录残留
+        if (typeof closeSchemeMenu === 'function') closeSchemeMenu();  // 方案菜单同理
         manageReturnFocus = document.activeElement;
         manageModalOpen = true;
         manageModal.hidden = false;
@@ -7182,7 +7339,7 @@
         taskLockBanner.classList.toggle('warn', selectedRunning);
         taskLockBanner.style.display = selectedRunning ? 'block' : 'none';
         // 运行期间配置方案不可切换/管理（仅该窗口角色；双保险）
-        schemeSelect.disabled = selectedRunning;
+        renderSchemeCapsule();
         schemeInput.disabled = selectedRunning;
         btnSchemeSave.disabled = selectedRunning;
         btnSchemeCopy.disabled = selectedRunning;
@@ -7241,34 +7398,178 @@
         }
     }
 
-    /* ================= 配置方案（当前窗口卡下拉切换 + 设置页管理区） ================= */
+    /* ================= 配置方案（顶栏方案胶囊切换 + 管理方案弹窗） ================= */
     let schemeNames = [];
     let schemeActive = '';
+    let schemePlans = {};       // {方案名: [{mode, count}]}（后端快照摘要；活动方案用实时值）
+    let schemeMenuOpen = false;
+    let schemeModalOpen = false;
     let currentRoleId = null;   // 角色基线（来自 get_init_data.role；换号检测用）
     let roleSyncing = false;    // 角色切换全量重同步进行中（防重入）
+
+    // 活动方案的实时任务计划（当前工作设置：任务页已选顺序 + 次数）
+    function liveSchemePlan() {
+        return selectedModes().map(function (mode) {
+            const el = document.getElementById('cnt-' + mode);
+            const c = el ? (parseInt(el.innerText, 10) || 0) : 0;
+            return { mode: mode, count: c };
+        });
+    }
     function renderSchemes(info) {
         if (!info) return;
         schemeNames = info.names || [];
         schemeActive = info.active || '';
-        schemeSelect.innerHTML = '';
-        schemeNames.forEach(n => {
-            const opt = document.createElement('option');
-            opt.value = n;
-            opt.textContent = n;
-            schemeSelect.appendChild(opt);
-        });
-        schemeSelect.value = schemeActive || (schemeNames[0] || '');
-        schemeSelect.title = '当前方案：' + (schemeActive || '—') + '（选中即切换）';
+        schemePlans = info.plans || {};
         renderSchemeControls();
+        renderSchemeCapsule();
+        if (schemeMenuOpen) renderSchemeMenu();
     }
 
-    // 管理区控件：当前方案行、方案名输入回填、按钮禁用态与确认态还原
+    // 顶栏方案胶囊：任何页面常驻；运行中 / 未激活禁用
+    function renderSchemeCapsule() {
+        if (!schemeCap) return;
+        const name = schemeActive || '—';
+        schemeCapName.textContent = name;
+        const locked = selectedRunning || licenseLocked;
+        schemeCap.disabled = locked;
+        schemeCap.title = licenseLocked ? '请先激活授权'
+            : (selectedRunning ? '任务运行中，停止后可切换方案'
+                : '切换方案（当前：' + name + '）');
+        schemeCap.setAttribute('aria-label', '当前方案：' + name);
+        if (locked && schemeMenuOpen) closeSchemeMenu();
+    }
+
+    // 方案菜单：每项两行（方案名 + 任务计划摘要「五环 ×2 → 修罗 ×90」，顺序即执行顺序）
+    function renderSchemeMenu() {
+        if (!schemeMenuList) return;
+        schemeMenuList.textContent = '';
+        if (schemeMenuCount) schemeMenuCount.textContent = '共 ' + schemeNames.length + ' 套';
+        schemeNames.forEach(function (name) {
+            const isCur = name === schemeActive;
+            const plan = isCur ? liveSchemePlan() : (schemePlans[name] || []);
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'sm-item' + (isCur ? ' current' : '');
+            btn.setAttribute('role', 'option');
+            btn.setAttribute('aria-selected', isCur ? 'true' : 'false');
+            const main = document.createElement('span');
+            main.className = 'sm-item-main';
+            const nm = document.createElement('span');
+            nm.className = 'sm-item-name';
+            nm.textContent = name;
+            const planEl = document.createElement('span');
+            planEl.className = 'sm-item-plan';
+            if (plan && plan.length) {
+                plan.forEach(function (p, i) {
+                    if (i > 0) {
+                        const arrow = document.createElement('span');
+                        arrow.className = 'arrow';
+                        arrow.textContent = '→';
+                        planEl.appendChild(arrow);
+                    }
+                    const c = parseInt(p.count, 10) || 0;
+                    planEl.appendChild(document.createTextNode(
+                        c > 0 ? (p.mode + ' ×' + c) : p.mode));
+                });
+            } else {
+                planEl.textContent = '未选任务';
+            }
+            main.appendChild(nm);
+            main.appendChild(planEl);
+            btn.appendChild(main);
+            if (isCur) {
+                const flag = document.createElement('span');
+                flag.className = 'sm-item-flag';
+                flag.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+                    + ' stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"'
+                    + ' aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>当前';
+                btn.appendChild(flag);
+            }
+            btn.addEventListener('click', function () { switchSchemeFromMenu(name); });
+            schemeMenuList.appendChild(btn);
+        });
+    }
+    // 菜单定位：向右弹出（左缘对齐胶囊左缘）；右侧会超出程序窗口时，
+    // 向左移动到刚好不超出（右缘贴窗口右内距 8px），再夹住左内距。
+    function positionSchemeMenu() {
+        if (!schemeMenuOpen || !schemeMenu || !schemeAnchor) return;
+        const anchorRect = schemeAnchor.getBoundingClientRect();
+        const mw = schemeMenu.offsetWidth || 286;
+        const vw = document.documentElement.clientWidth || window.innerWidth || 0;
+        const margin = 8;
+        let left = anchorRect.left;
+        if (left + mw > vw - margin) left = vw - margin - mw;
+        left = Math.max(margin, left);
+        schemeMenu.style.left = Math.round(left - anchorRect.left) + 'px';
+    }
+    function openSchemeMenu() {
+        if (selectedRunning || licenseLocked || !schemeCap) return;
+        closeRoster();  // 与窗口名录互斥：同时只开一个浮层
+        schemeMenuOpen = true;
+        renderSchemeMenu();
+        schemeMenu.hidden = false;
+        schemeCap.setAttribute('aria-expanded', 'true');
+        positionSchemeMenu();
+    }
+    function closeSchemeMenu() {
+        if (!schemeMenuOpen) return;
+        schemeMenuOpen = false;
+        if (schemeMenu) schemeMenu.hidden = true;
+        if (schemeCap) schemeCap.setAttribute('aria-expanded', 'false');
+    }
+    let schemeToastTimer = null;
+    function showSchemeToast(text) {
+        if (!schemeToast) return;
+        schemeToast.innerText = text;
+        schemeToast.classList.add('show');
+        if (schemeToastTimer) clearTimeout(schemeToastTimer);
+        schemeToastTimer = setTimeout(function () { schemeToast.classList.remove('show'); }, 2200);
+    }
+    async function switchSchemeFromMenu(name) {
+        if (selectedRunning || licenseLocked) return;
+        closeSchemeMenu();
+        if (name === schemeActive) return;
+        const r = await callPython('switch_scheme', name);
+        if (r && r.status === 'success') {
+            showSchemeToast('已切换到「' + name + '」');
+            await syncInitData();  // 设置已整体替换：全量刷新（含胶囊/菜单/任务页/设置页）
+        } else {
+            showSchemeToast((r && r.msg) || '切换失败');
+            renderSchemes({ names: schemeNames, active: schemeActive, plans: schemePlans });
+        }
+    }
+
+    // 管理方案弹窗：从方案菜单底部「管理方案…」进入
+    function openSchemeModal() {
+        closeSchemeMenu();
+        if (schemeModalOpen || !schemeModal) return;
+        schemeModalOpen = true;
+        schemeModal.hidden = false;
+        renderSchemeControls();
+        schemeMsg('');
+        setTimeout(function () { if (schemeDialog) schemeDialog.focus(); }, 30);
+    }
+    function closeSchemeModal() {
+        if (!schemeModalOpen) return;
+        schemeModalOpen = false;
+        if (schemeModal) schemeModal.hidden = true;
+        schemeImportConfirmRow.style.display = 'none';
+        btnSchemeImport.style.display = '';
+        schemeDeleteArm = false;
+    }
+    function schemeBackdropClick(ev) {
+        if (ev && ev.target === schemeModal) closeSchemeModal();
+    }
+
+    // 管理弹窗控件：当前方案行、方案名输入回填、按钮禁用态与确认态还原
     function renderSchemeControls() {
         schemeDeleteArm = false;  // 任何重渲染都还原删除确认态
         schemeCurrentEl.innerText = schemeActive || '—';
         // 输入框回填当前方案名：改名后点保存 = 重命名并保存（用户约定）
         schemeInput.value = schemeActive || '';
         btnSchemeDelete.classList.remove('armed');
+        const delLabel = btnSchemeDelete.querySelector('span');
+        if (delLabel) delLabel.textContent = '删除';
         // 「默认」方案不可删除：直接置灰（Python 侧同样拒绝，双保险）
         const isDefault = schemeActive === '默认';
         btnSchemeDelete.disabled = isDefault || selectedRunning;
@@ -7281,28 +7582,36 @@
     // 方案操作反馈文案（6s 自动消失，成功/失败着色）
     let schemeMsgTimer = null;
     function schemeMsg(text, ok) {
+        if (!schemeMsgEl) return;
         schemeMsgEl.style.color = ok ? 'var(--accent)' : 'var(--danger-text)';
-        schemeMsgEl.innerText = text;
+        schemeMsgEl.innerText = text || '';
         if (schemeMsgTimer) clearTimeout(schemeMsgTimer);
-        schemeMsgTimer = setTimeout(() => { schemeMsgEl.innerText = ''; }, 6000);
+        if (text) schemeMsgTimer = setTimeout(() => { schemeMsgEl.innerText = ''; }, 6000);
     }
 
-    // 当前窗口卡方案下拉：选中即切换（无确认；选中窗口运行中禁用）
-    schemeSelect.addEventListener('change', async () => {
-        if (selectedRunning) return;
-        const name = schemeSelect.value;
-        const r = await callPython('switch_scheme', name);
-        if (r && r.status === 'success') {
-            schemeMsg('已切换到「' + name + '」', true);
-            await syncInitData();  // 设置已整体替换：全量刷新（含下拉与方案名回填）
-        } else {
-            schemeMsg((r && r.msg) || '切换失败', false);
-            renderSchemes({ names: schemeNames, active: schemeActive });  // 还原选中
+    // 顶栏方案胶囊：点击开/关菜单；点外部 / Esc 关闭；窗口尺寸变化重算定位
+    schemeCap.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (schemeMenuOpen) closeSchemeMenu(); else openSchemeMenu();
+    });
+    document.addEventListener('click', function (e) {
+        if (schemeMenuOpen
+            && !(e.target && e.target.closest && e.target.closest('#scheme-anchor'))) {
+            closeSchemeMenu();
         }
     });
+    document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') return;
+        if (schemeMenuOpen) { closeSchemeMenu(); e.preventDefault(); return; }
+        if (schemeModalOpen) { closeSchemeModal(); e.preventDefault(); }
+    });
+    window.addEventListener('resize', positionSchemeMenu);
+    schemeManageBtn.addEventListener('click', openSchemeModal);
+    const schemeModalCloseBtn = document.getElementById('scheme-modal-close');
+    if (schemeModalCloseBtn) schemeModalCloseBtn.addEventListener('click', closeSchemeModal);
 
     // 保存：当前设置写回活动方案；输入框改了名字则同时重命名。
-    // 输入框回车 = 保存、Esc = 还原为当前方案名。
+    // 输入框回车 = 保存、Esc = 还原为当前方案名（Esc 不关闭弹窗）。
     btnSchemeSave.addEventListener('click', submitSchemeSave);
     schemeInput.addEventListener('keydown', e => {
         if (e.key === 'Enter') {
@@ -7310,6 +7619,7 @@
             submitSchemeSave();
         } else if (e.key === 'Escape') {
             e.preventDefault();
+            e.stopPropagation();
             schemeInput.value = schemeActive || '';
         }
     });
@@ -7340,7 +7650,7 @@
         }
     });
 
-    // 删除当前方案：图标二次点击确认（首点按钮变红，title 提示确认
+    // 删除当前方案：二次点击确认（首点按钮变红并改文案，title 提示确认
     // 对象，3s 未确认自动还原——纯确认操作，无输入时长问题）
     let schemeDeleteArm = false;
     btnSchemeDelete.addEventListener('click', async () => {
@@ -7348,6 +7658,8 @@
             schemeDeleteArm = true;
             btnSchemeDelete.classList.add('armed');
             btnSchemeDelete.title = '再点一次确认删除「' + (schemeActive || '') + '」';
+            const delLabel = btnSchemeDelete.querySelector('span');
+            if (delLabel) delLabel.textContent = '再点一次确认删除';
             setTimeout(() => {
                 schemeDeleteArm = false;
                 renderSchemeControls();
@@ -8030,7 +8342,7 @@
         });
         // 运行中即使授权异常也允许点「停止」，不能把正在跑的任务锁死
         if (btnStart) btnStart.disabled = licenseLocked && !running;
-        if (schemeSelect) schemeSelect.disabled = licenseLocked || selectedRunning;
+        renderSchemeCapsule();
         if (licText) licText.style.color = licenseLocked ? 'var(--gold)' : '';
         if (licenseLocked) {
             // 门禁页优先聚焦卡密输入
