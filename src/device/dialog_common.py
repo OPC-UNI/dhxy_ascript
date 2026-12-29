@@ -88,7 +88,9 @@ def green_option_center(img_np, rect, opt_len, line_len, target_center=None):
     ≥30 字长选项可能折行，维持取上部选项中心的旧行为。
     """
     cx, cy = task_tracker.green_text_center(img_np, rect, prefer_underline=False)
-    if line_len > opt_len + 2:
+    # opt_len 为 0（无目标文案）时不得走比例换算：pos_frac=0 会把点击点
+    # 算到 OCR 框左缘 rect[0]（高框还落到顶缘），必须保留绿字中心
+    if opt_len > 0 and line_len > opt_len + 2:
         center = opt_len / 2 if target_center is None else target_center
         pos_frac = min(center / line_len, 1.0)
         cx = rect[0] + int((rect[2] - rect[0]) * pos_frac)

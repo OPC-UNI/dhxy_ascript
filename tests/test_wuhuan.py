@@ -121,6 +121,12 @@ def test_link_picker_refuses_when_link_line_missing():
     合并或成为点击目标（2026-11-19 五环实测：旧行采集只按
     panel_row_xmax(≥400) 过滤行首，浮字行并入链接行合并框点到浮字
     (258,262)，人物原地 93s 不动）。
+
+    截断读行保护（2026-12-28 大唐边境惯骗实机）：区域快引擎只读出
+    「去找大唐边境」，真正可点的「惯骗」下划线在 OCR 框右 59px（标准
+    探窗 +60 差 1px 够不到），旧逻辑退化为框内最右绿块中点 (108,265)
+    点到不可点击的绿色地图文字、看门狗每 15s 补点同一错点；按下划线
+    定位真实链接「惯骗」。
     """
     img = _frame_with_link_fragments()
     items = [it for it in _panel_items() if "去找" not in it[0]
@@ -138,6 +144,9 @@ def test_link_picker_refuses_when_link_line_missing():
     pt = wuhuan._wuhuan_link_picker(items2, img2)
     assert pt[0] < 202, f"点到浮字区: {pt}"
     assert 250 <= pt[1] <= 275, f"点击行不在链接行: {pt}"
+    pt = wuhuan._wuhuan_link_picker(_truncated_link_items(),
+                                    _truncated_link_frame())
+    assert 181 <= pt[0] <= 211 and 260 <= pt[1] <= 272, pt
 
 
 # ---- 链接行截断读保护（2026-12-28 大唐边境惯骗实机）----
@@ -158,18 +167,6 @@ def _truncated_link_frame():
     img[254:268, 182:212:4] = (0, 255, 0)  # 「惯骗」绿字（真正链接）
     img[270, 181:211] = (0, 255, 0)        # 「惯骗」下划线（30px 实线）
     return img
-
-
-def test_link_picker_widened_underline_on_truncated_row():
-    """截断读行（坐标与目标名漏检）按下划线定位真实链接「惯骗」。
-
-    2026-12-28 大唐边境惯骗实机：区域快引擎只读出「去找大唐边境」，真正
-    可点的「惯骗」下划线在 OCR 框右 59px（标准探窗 +60 差 1px 够不到），
-    旧逻辑退化为框内最右绿块中点 (108,265) 点到不可点击的绿色地图文字，
-    人物原地不动、看门狗每 15s 补点同一错点轮次无限重启。"""
-    pt = wuhuan._wuhuan_link_picker(_truncated_link_items(),
-                                    _truncated_link_frame())
-    assert 181 <= pt[0] <= 211 and 260 <= pt[1] <= 272, pt
 
 
 def _frame_with_link_fragments_no_underline():
@@ -509,5 +506,47 @@ def test_run_loop_pending_gone_counted_when_returning_to_claim(monkeypatch):
     assert added == [("五环", 1), ("五环", 2)]
     assert rounds == []             # 每日完成已对齐，无需回补统计
     assert stat_rounds == [1, 1]    # 补计轮 + 本轮各记一次统计
+
+
+# ---- 领取选项文案变体与兜底点击坐标（2026-12-29 龙吟九州实机）----
+
+def test_claim_option_variants_and_fallback_click(monkeypatch):
+    """领取选项新文案「让我来帮助新人」可命中；兜底点击不落 OCR 框左缘。
+
+    2026-12-29 龙吟九州实机：云游大师领取选项为「我是大侠，让我来帮助
+    新人（每日可完成2次，第2次只获得师贡）」，主匹配硬编码「我可以帮助
+    这些人」15s 未命中；兜底 needle=None 时 opt_len=0 把点击坐标算到
+    OCR 框左缘 rect[0]，连点 5 次无效并报「领取对话框处理失败」。
+    """
+    rect = [420, 430, 840, 456]
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    frame[rect[1]:rect[3], rect[0]:rect[2]] = (60, 220, 60)
+    new_items = [("我是大侠，让我来帮助新人（每日可完成2次，第2次只获得师贡）",
+                  rect, 0.95)]
+    clicks, cached = [], []
+    monkeypatch.setattr(wuhuan, "human_click",
+                        lambda win, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(wuhuan, "move_away", lambda win: None)
+    monkeypatch.setattr(wuhuan, "log", lambda *a, **k: None)
+    monkeypatch.setattr(wuhuan.app_utils, "fixed_pos_set",
+                        lambda key, win, x, y: cached.append((key, x, y)))
+
+    pos = wuhuan._click_claim_option(None, new_items, frame)
+    assert pos is not None and clicks == [pos]
+    assert cached == [(f"option_{wuhuan.CLAIM_DIALOG_OPTION}", pos[0], pos[1])]
+    assert rect[0] + 10 < pos[0] < rect[2] - 10   # 不点 OCR 框左缘
+
+    # 旧文案仍可命中
+    clicks.clear()
+    old_items = [("我是大虾，我可以帮助这些人（每日可完成2次，第二次只获得师贡）",
+                  rect, 0.95)]
+    assert wuhuan._click_claim_option(None, old_items, frame) is not None
+
+    # 兜底 _click_green_option_if(needle=None) 点绿字中心而非 rect[0]
+    clicks.clear()
+    pos2 = wuhuan._click_green_option_if(None, new_items, frame,
+                                         lambda t: "帮助" in t)
+    assert pos2 is not None and clicks == [pos2]
+    assert rect[0] + 10 < pos2[0] < rect[2] - 10
 
 

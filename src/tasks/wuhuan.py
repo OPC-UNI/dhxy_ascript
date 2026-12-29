@@ -107,7 +107,12 @@ FUZHUANGDIAN_XIANGLIAN_ICON = item_catalog.icon("xianglian")  # 服装店项链�
 GOUMAI_ICON = "goumai.png"                          # 购买按钮（24.png）
 BUY_DIALOG_OPTION = "我想买点东西"
 CLAIM_DIALOG_TEXT = "在我初入江湖时，有幸得到前辈大侠相助"  # 领取对话框文案
-CLAIM_DIALOG_OPTION = "我可以帮助这些人"            # 领取对话框绿色选项
+CLAIM_DIALOG_OPTION = "我可以帮助这些人"            # 领取对话框绿色选项（旧文案）
+# 领取选项文案变体（去标点后子串匹配任一命中）：2026-12-29 龙吟九州实机
+# 选项文案为「我是大侠，让我来帮助新人（每日可完成2次，第2次只获得师
+# 贡）」，旧文案是「我是大虾，我可以帮助这些人（每日可完成2次，第二次
+# 只获得师贡）」；硬编码单句会让主匹配 15s 空等、掉进兜底。
+CLAIM_DIALOG_OPTION_ALTS = (CLAIM_DIALOG_OPTION, "让我来帮助新人")
 VITALITY_DIALOG_TEXT = "您的活力值在领取本次五环任务后将不足1800"  # 活力值不足对话框文案
 VITALITY_DIALOG_OPTION = "那可不行，我一会再来。"    # 活力值不足时点击的选项（开关关闭：点击后结束任务）
 VITALITY_CONTINUE_OPTION = "不差那点小钱，快给我任务吧。"  # 开关开启时点击的选项（点击后领取成功继续任务）
@@ -487,8 +492,14 @@ def _click_green_option_if(win, items, img_np, pred, needle=None):
         if score >= 0.55 and pred(txt) \
                 and rect[0] >= task_tracker.PANEL_MAX_X \
                 and task_tracker.is_green_text(img_np, rect):
-            opt_len = len(needle) if needle else 0
-            cx, cy = green_option_center(img_np, rect, opt_len, len(norm_text(txt)))
+            nt = norm_text(txt)
+            # needle=None（兜底按关键词点任一选项）：opt_len 取整行长度，
+            # 走 green_text_center 的绿字中心——旧实现传 0 让
+            # green_option_center 按 pos_frac=0 把点击坐标算到 OCR 框左缘
+            # rect[0]（高框还取顶缘），兜底连点 5 次全部落空（2026-12-29
+            # 龙吟九州五环领取实机）。
+            opt_len = len(needle) if needle else len(nt)
+            cx, cy = green_option_center(img_np, rect, opt_len, len(nt))
             human_click(win, cx, cy)
             log(f"[五环] 已点击绿色选项「{txt}」", "SYS")
             move_away(win)  # 鼠标停留选项上会使其悬停变色，干扰后续绿字判定
@@ -509,6 +520,26 @@ def _click_green_option(win, items, img_np, text):
     if pos is not None:
         app_utils.fixed_pos_set(f"option_{text}", win, pos[0], pos[1])
     return pos
+
+
+def _click_claim_option(win, items, img_np):
+    """点击领取对话框绿色选项（文案变体任一命中；缓存键固定）。
+
+    2026-12-29 龙吟九州实机：选项「我是大侠，让我来帮助新人……」不含
+    旧常量「我可以帮助这些人」，主循环空等 15s 后兜底才动。两种文案
+    并存，逐个子串匹配，命中即记录 option_{CLAIM_DIALOG_OPTION} 缓存坐标
+    （高性能直点键沿用旧键）。返回点击坐标或 None。
+    """
+    for text in CLAIM_DIALOG_OPTION_ALTS:
+        needle = norm_text(text)
+        pos = _click_green_option_if(
+            win, items, img_np,
+            lambda t, needle=needle: needle in norm_text(t), needle=needle)
+        if pos is not None:
+            app_utils.fixed_pos_set(f"option_{CLAIM_DIALOG_OPTION}",
+                                    win, pos[0], pos[1])
+            return pos
+    return None
 
 
 def _daily_complete_open(win):
@@ -984,7 +1015,7 @@ def _claim_task(win, wait_cooldown=False):
         ended, info, _continued = _handle_claim_blockers(win, items, img_np)
         if ended:
             return False, info
-        if _click_green_option(win, items, img_np, CLAIM_DIALOG_OPTION):
+        if _click_claim_option(win, items, img_np):
             claimed = True
             # 活力值不足/今日两次已满提示在点击领取选项之后出现：重新截帧并轮询几秒。
             # 任务出现在追踪面板 = 领取成功，限次/活力对话框不会再出现 → 提前退出
@@ -1027,8 +1058,14 @@ def _claim_task(win, wait_cooldown=False):
             ended, info, _continued = _handle_claim_blockers(win, items, img_np)
             if ended:
                 return False, info
-            _click_green_option_if(win, items, img_np,
-                                   lambda t: "五环" in t or "帮助" in t)
+            # 命中即置 claimed 并退出兜底（此前只点不置位：点击后继续
+            # 每轮重复点同一选项直到 15s 超时报「领取对话框处理失败」，
+            # 2026-12-29 龙吟九州实机连点 5 次）
+            if _click_green_option_if(
+                    win, items, img_np,
+                    lambda t: "五环" in t or "帮助" in t) is not None:
+                claimed = True
+                break
             time.sleep(0.5)
     if not claimed:
         return False, "领取对话框处理失败"
@@ -1090,7 +1127,9 @@ def verify_claim_flow(win):
                 f"{format_duration(cooled)}）", "SYS")
             return True, (f"出现领取冷却提示（距下次领取约 "
                           f"{format_duration(cooled)}，未领取，请手动关闭对话框）")
-        if _dialog_text_present(items, CLAIM_DIALOG_TEXT):
+        if _dialog_text_present(items, CLAIM_DIALOG_TEXT) \
+                or any(_dialog_text_present(items, t)
+                       for t in CLAIM_DIALOG_OPTION_ALTS):
             log("[五环][验证] 领取对话框已出现（未领取）", "SYS")
             return True, "领取对话框已出现（未领取，请手动关闭对话框）"
         if _dialog_text_present(items, VITALITY_DIALOG_TEXT):
