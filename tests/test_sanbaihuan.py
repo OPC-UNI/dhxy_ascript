@@ -759,3 +759,99 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
         ([("目前环数：11/300", (500, 300, 700, 320), 0.99)], "ok"))
     ring, _info = sb._read_ring_from_child(object())
     assert ring == (11, 300)
+
+    # ⑨ 缺目标 / 追踪 1x 读坏时的守卫触发（941/810 实机）：
+    # 941：给与目标换行读不出（签名退回默认）；810：1x 读成「912属性
+    # 的炼」（丢连字符+截断）。两者都要照常背包预检 + 打造。
+    sb._reset_give_target_mem()
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    calls.clear()
+    items_nl = [
+        ("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+        ("快去找到一个1级或2级宝宝装备(4点雅誉)",
+         (30, 252, 330, 280), 0.99),
+    ]
+    sb._courtyard_craft_guard_impl(None, items_nl, None)
+    assert calls == ["一级孩子装备"]
+    assert sb._CRAFT_TASK_STATE["done"] is True
+
+    calls.clear()
+    cy_names = []
+    sb._reset_give_target_mem()
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_category_item",
+                        lambda *a, **k: (False, "无"))
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda win, name, prefix="":
+                        cy_names.append(name) or (False, "灵气不足"))
+    monkeypatch.setattr(
+        sb, "_give_text_zoom",
+        lambda win: "急人所急[江湖历练任务]快去找到一个9-12属性的炼妖石"
+                    "(2点雅誉)，并将其交给乌鸡国御林军")
+    items_912 = [
+        ("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+        ("快去找到一个912属性的炼", (30, 252, 330, 280), 0.99),
+    ]
+    sb._courtyard_craft_guard_impl(object(), items_912, None)
+    assert cy_names == ["9-12属性的炼妖石"]
+    assert calls == ["9-12级炼妖石"]
+    assert sb._CRAFT_TASK_STATE["done"] is True
+
+    # 缺物判定：空面板/属性全不达标/等级全不达标 = 真缺物；
+    # 「悬停未读到名称」属瞬态，不触发打造。
+    assert sb._give_panel_absent(
+        "给与面板未找到候选物品图标（12 个模板，扫 5 个储物格）")
+    assert sb._give_panel_absent(
+        "候选物品属性均不满足 9-12（扫 5 个储物格，读到 ['忆梦符+8']）")
+    assert sb._give_panel_absent(
+        "候选物品等级均不满足 1-2 级（扫 5 个储物格，读到 ['木剑 3级']）")
+    assert not sb._give_panel_absent(
+        "候选图标命中 2 处但悬停未读到名称（扫 5 个储物格）")
+
+    # 旧给与面板类别分支（candidates 非空）缺物 → 关面板去打造兜底；
+    # 瞬态失败不触发；给与成功清打造状态（防下一环同物品复用 done）。
+    fb_calls = []
+    monkeypatch.setattr(sb, "_old_give_craft_fallback",
+                        lambda win, text, target:
+                        fb_calls.append((text, target)) or True)
+    monkeypatch.setattr(sb.give_flow, "give_choice_panel_in_items",
+                        lambda items: False)
+    monkeypatch.setattr(sb.give_flow, "give_panel_open", lambda img_np: True)
+    monkeypatch.setattr(sb, "_capture_tick", lambda win, items: False)
+    panel_text = ("急人所急[江湖历练任务]快去找到一个9-12属性的炼妖石"
+                  "(2点雅誉)，并将其交给乌鸡国御林军")
+    items_panel = [
+        ("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+        ("快去找到一个9-12属性的炼妖石(2点雅誉)，并将其交给乌鸡国御林军",
+         (30, 252, 330, 295), 0.99),
+    ]
+    monkeypatch.setattr(sb, "_give_text_best", lambda win, text: panel_text)
+    monkeypatch.setattr(sb, "_log_give_structure", lambda *a, **k: None)
+    monkeypatch.setattr(sb.give_flow, "read_give_npc", lambda win, **k: "")
+    monkeypatch.setattr(sb, "_give_panel_log", lambda *a, **k: None)
+    monkeypatch.setattr(sb.give_flow, "pick_and_give_attr",
+                        lambda *a, **k:
+                        (False, "给与面板未找到候选物品图标"
+                                "（10 个模板，扫 5 个储物格）"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    sb._extra_dialog_handler(object(), items_panel, object())
+    assert len(fb_calls) == 1
+
+    monkeypatch.setattr(sb.give_flow, "pick_and_give_attr",
+                        lambda *a, **k:
+                        (False, "候选图标命中 2 处但悬停未读到名称"
+                                "（扫 5 个储物格）"))
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    sb._extra_dialog_handler(object(), items_panel, object())
+    assert len(fb_calls) == 1
+
+    monkeypatch.setattr(sb.give_flow, "pick_and_give_attr",
+                        lambda *a, **k: (True, "已给与「9-12级炼妖石」"))
+    sb._CRAFT_TASK_STATE.update(key=("x",), done=True, fails=2)
+    sb._CHOICE_CRAFT_STATE.update(key=("x",), done=True, fails=2,
+                                   last_try=1.0)
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    sb._extra_dialog_handler(object(), items_panel, object())
+    assert sb._CRAFT_TASK_STATE["done"] is False
+    assert sb._CHOICE_CRAFT_STATE["done"] is False

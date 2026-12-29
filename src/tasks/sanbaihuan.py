@@ -2060,16 +2060,23 @@ def _is_courtyard_craftable(item, text):
     return item_catalog.is_craftable(_courtyard_craft_item_name(item, text))
 
 
-def _courtyard_craft_key(items):
-    """追踪文本 → (任务键, 原始物品名, 给与目标)；非可打造给与返回 None。"""
-    text = _task_text_from_items(items)
+def _courtyard_craft_key(items, text=None):
+    """追踪文本 → (任务键, 原始物品名, 给与目标)；非可打造给与返回 None。
+
+    text 由调用方传入时用补全后的文案（守卫 2x 重识别，见 _craft_text_best）。
+    给与目标读不出（目标名换行/截断，941 实机）不阻断打造：目标只用于
+    状态键去重，空串即可；非给与环（无「急人所急/雅誉/交给」特征）仍
+    须有目标，防误触。
+    """
+    if text is None:
+        text = _task_text_from_items(items)
     item = parse_required_item(text)
     # 逐行解析 + 同环记忆（见 _GIVE_TARGET_MEM）：整段拼接解析会把子句
     # 行截断后混进的世界浮名拼成目标（实机「寿老人★闻炼妖」「梦境主宰
     # 有灰飞烟灭」），缓存键逐帧变化导致重复背包扫描；目标未读出时沿用
     # 本环记忆目标，真正给与仍走逐行解析/NPC 面板核对。
     target = _stable_give_target(items, text)
-    if not target:
+    if not target and not _give_ring_text(text):
         return None, "", ""
     if _is_courtyard_craftable(item, text):
         # 键用剥离属性前缀的名称：OCR 偶尔读到/漏读「属性N的」时不会重复
@@ -2119,16 +2126,18 @@ def _is_multi_offer_text(text):
     return len(re.findall(r"\d+\s*点雅", text or "")) >= 2
 
 
-def _lingli_craft_key(items):
+def _lingli_craft_key(items, text=None):
     """追踪文本 → (任务键, 物品名, 给与目标, 周易条目) 或全空。
 
     给与物品在周易灵力打造清单内（lingli_craft.find_item 映射面板
-    别名/属性/天书卷号/等级类别）才返回；目标未读出时不触发。
+    别名/属性/天书卷号/等级类别）才返回。给与目标读不出（941 实机）
+    不阻断（目标只用于状态键去重，空串即可）；非给与环仍要求目标。
     """
-    text = _task_text_from_items(items)
+    if text is None:
+        text = _task_text_from_items(items)
     item = parse_required_item(text)
     target = _stable_give_target(items, text)
-    if not item or not target:
+    if not item or (not target and not _give_ring_text(text)):
         return None, "", "", None
     entry = lingli_craft.find_item(item) or lingli_craft.find_item(text)
     if entry is None:
@@ -2176,6 +2185,48 @@ def _lingli_bag_precheck(win, item, text, entry):
     return None, f"「{item}」未登记背包图标模板，跳过背包检查"
 
 
+def _target_note(target):
+    """日志用给与目标注记（目标未读出时省略，941/810 实机）。"""
+    return f"（交给{target}）" if target else ""
+
+
+def _craft_text_best(win, text):
+    """打造预检文案：给与环 1x 文本不可用时 2x 重识别补全。
+
+    810 实机：守卫帧 1x 读成「912属性的炼」（丢连字符+截断），区间/
+    类别解析全失败、守卫静默退出。给与面板的 _give_text_best 不能直接
+    复用——其采用 alt 要求文案完整（含给与目标），而目标换行读不出。
+    守卫只在 follow 外层点链接前调用（每环 1~2 次）：给与环且 1x 可疑/
+    名称不精确/解析不出可打造候选时截一帧 2x 重识别，只要可疑值消除
+    或补全后能解析出可打造/灵力打造物品就采用（不要求目标可读）。
+    正常环/非给与环零开销。
+    """
+    if win is None or not text or not _give_ring_text(text):
+        return text
+    suspect = _give_spec_suspect(text)
+    inexact = _give_level_inexact(text) or _give_attr_name_inexact(text)
+
+    def _known(t):
+        it = parse_required_item(t)
+        return bool(_is_courtyard_craftable(it, t)
+                    or _craftable_attr_category(t) is not None
+                    or lingli_craft.find_item(it))
+
+    incomplete = not _give_text_complete(text)
+    if not (suspect or inexact or (incomplete and not _known(text))):
+        return text
+    alt = _give_text_zoom(win)
+    if not alt or alt == text:
+        return text
+    if (suspect and not _give_spec_suspect(alt)) \
+            or (inexact and not (_give_level_inexact(alt)
+                                 or _give_attr_name_inexact(alt))) \
+            or (not _known(text) and _known(alt)):
+        log(f"{TAG}打造预检文案 2x 重识别补全：{alt[:60]}", "INFO")
+        return alt
+    return text
+
+
 def _courtyard_craft_guard_impl(win, items, img_np):
     """follow.pre_click_handler：可打造给与环先查背包，缺物再去打造。
 
@@ -2196,9 +2247,9 @@ def _courtyard_craft_guard_impl(win, items, img_np):
     重试 COURTYARD_CRAFT_ATTEMPTS 次（庭院灵气不足/灵力不足不重试），
     连续 3 次失败升级 ERROR（用户规则）。
     """
-    text = _task_text_from_items(items)
-    cy_key, cy_item, cy_target = _courtyard_craft_key(items)
-    ll_key, ll_item, ll_target, ll_entry = _lingli_craft_key(items)
+    text = _craft_text_best(win, _task_text_from_items(items))
+    cy_key, cy_item, cy_target = _courtyard_craft_key(items, text)
+    ll_key, ll_item, ll_target, ll_entry = _lingli_craft_key(items, text)
     if cy_key is None and ll_key is None:
         _CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
         return
@@ -2216,7 +2267,7 @@ def _courtyard_craft_guard_impl(win, items, img_np):
             _CRAFT_TASK_STATE.update(key=None, done=False, fails=0,
                                      note_key=note_key)
             log(f"{TAG}庭院打造/灵力打造开关均已关闭，跳过打造"
-                f"「{disp_name}」（交给{disp_target}）", "INFO")
+                f"「{disp_name}」{_target_note(disp_target)}", "INFO")
         return
     if not cy_on:
         cy_key, cy_item, cy_target = None, "", ""
@@ -2255,7 +2306,8 @@ def _courtyard_craft_guard_impl(win, items, img_np):
         found, binfo = None, f"背包预检异常: {e}"
     if found:
         _CRAFT_TASK_STATE.update(key=key, done=True, fails=0)
-        log(f"{TAG}任务物品「{name}」（交给{target}）{binfo}，跳过打造", "SYS")
+        log(f"{TAG}任务物品「{name}」{_target_note(target)}{binfo}，跳过打造",
+            "SYS")
         return
     if found is None:
         log(f"{TAG}背包预检未完成：{binfo}，按需要打造继续", "WARN")
@@ -2275,7 +2327,7 @@ def _courtyard_craft_guard_impl(win, items, img_np):
         label = "庭院打造" if route == "courtyard" else "灵力打造"
         last_label = label
         if route == "courtyard":
-            log(f"{TAG}任务需要可打造物品「{name}」（交给{target}），"
+            log(f"{TAG}任务需要可打造物品「{name}」{_target_note(target)}，"
                 f"先到庭院聚灵台打造", "SYS")
             for attempt in range(1, COURTYARD_CRAFT_ATTEMPTS + 1):
                 ok, info = courtyard_craft.craft_item(win, craft_name,
@@ -2290,7 +2342,7 @@ def _courtyard_craft_guard_impl(win, items, img_np):
                     time.sleep(COURTYARD_CRAFT_RETRY_GAP)
         else:
             tip = "庭院打造失败，改走" if cy_key is not None else ""
-            log(f"{TAG}任务需要可打造物品「{name}」（交给{target}），"
+            log(f"{TAG}任务需要可打造物品「{name}」{_target_note(target)}，"
                 f"{tip}老君丹房灵力打造「{craft_name}」", "SYS")
             for attempt in range(1, COURTYARD_CRAFT_ATTEMPTS + 1):
                 ok, info = lingli_craft.craft_item(win, craft_name, prefix=TAG)
@@ -3472,6 +3524,38 @@ def _give_panel_log(key, ok, msg):
         log(f"{TAG}{msg}", "WARN")
 
 
+# 旧给与面板失败描述的缺物判定标记（见 _give_panel_absent）
+_GIVE_PANEL_ABSENT_MARKERS = (
+    "给与面板未找到候选物品图标",   # 图标一个没命中
+    "候选物品属性均不满足",         # 图标命中但属性全不达标（810 实机）
+    "候选物品等级均不满足",         # 图标命中但等级全不达标
+    "未找到任务道具",               # 具名属性款无达标道具
+)
+
+
+def _give_panel_absent(info):
+    """旧给与面板失败描述 → 是否「面板里确实没有可交物品」。
+
+    属性/等级类别给与（炼妖石、宝宝装备）走 pick_and_give_attr /
+    pick_and_give_level：空面板（未找到候选物品图标）、图标命中但
+    属性/等级全不达标才是真缺物 → 关面板去打造；「候选图标命中 N 处
+    但悬停未读到名称」属瞬态读失败，不据此去打造（941 实机首轮消息）。
+    """
+    msg = info or ""
+    return any(m in msg for m in _GIVE_PANEL_ABSENT_MARKERS)
+
+
+def _reset_give_craft_states():
+    """给与成功：清打造去重状态。
+
+    给与目标读不出时打造状态键的目标段为空串（941/810 实机），连续
+    两环同物品会复用 done=True 跳过下一环预检/打造；给与成功即清空，
+    下一环重新预检。
+    """
+    _CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    _CHOICE_CRAFT_STATE.update(key=None, done=False, fails=0, last_try=0.0)
+
+
 def _level_matcher(low, high):
     """等级类别候选：提示框等级落在 [low, high] 即可交。
 
@@ -3867,6 +3951,7 @@ def _choice_give_tick(win, items, img_np):
                 key, True,
                 f"双选一给与：{'/'.join(name for _icon, name in candidates)}"
                 f" → {info}")
+            _reset_give_craft_states()
             return True
         if not offers:
             _choice_give_log(key, False, "双选一给与", f" → {info}")
@@ -3877,6 +3962,7 @@ def _choice_give_tick(win, items, img_np):
         catalog_possible=_choice_catalog_possible(offers))
     if status == "given":
         _choice_give_log(key, True, "双选一给与（逐格悬停）", f" → {info}")
+        _reset_give_craft_states()
         return True
     if status not in ("empty", "no_match"):
         _choice_give_log(key, False, "双选一给与（逐格悬停）", f" → {info}")
@@ -4044,6 +4130,14 @@ def _extra_dialog_handler(win, items, img_np):
                 norm_text(target) or "give", ok,
                 f"给与面板：{kind}「{attr_category}」属性{req} 候选 "
                 f"{names} → {info}")
+        if ok:
+            _reset_give_craft_states()
+        elif not alt_ok and _give_panel_absent(info):
+            # 面板里确实没有可交物品（空面板/属性或等级全不达标）→ 关
+            # 面板去打造（庭院优先，灵力兜底），与双选一面板/通用缺物
+            # 分支同规则（941/810 实机）；瞬态「悬停未读到名称」不触发，
+            # alt_ok（守卫已确认有物/已打造）不重复打造。
+            _old_give_craft_fallback(win, text, target)
         return True
     if not phrase and entry is None:
         log(f"{TAG}给与面板已打开但未解析到物品名"
@@ -4112,6 +4206,7 @@ def _extra_dialog_handler(win, items, img_np):
         _give_panel_log(norm_text(target) or "give", ok,
                         f"给与面板：{detail} → {info}")
         if ok:
+            _reset_give_craft_states()
             return True
     if missing:
         # 旧给与面板无可交物品 → 关面板去打造（庭院优先，灵力兜底），
