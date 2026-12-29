@@ -656,13 +656,22 @@ def _nonfamily_cover_points(bgr, family, names=(), region=GIVE_PANEL_BAND):
     names = set(names or ())
     pts = []
     for entry in item_catalog.ITEMS.values():
-        if entry.category == family or entry.category == "宝宝装备":
+        # family 为空表示无候选族：不能拿空串去比对未分类条目
+        # （category=""，自动录入物品），否则会整批误排除（同 bag_cover_points）。
+        if (family and entry.category == family) \
+                or entry.category == "宝宝装备":
             continue
         if names and ({entry.name} | set(entry.aliases or ())) & names:
             continue
+        # 整格截图模板（full_cell）与 _catalog_cover_points/bag_cover_points
+        # 同口径：用中心图标区匹配，原图在给与面板里 <0.6 永远排除不掉。
+        crop = item_catalog.icon_match_crop(entry.icon)
+        threshold = CATALOG_EXCLUDE_THRESHOLD
+        if crop is not None:
+            threshold = max(threshold, BAG_CELL_COVER_THRESHOLD)
         for _s, x, y in game_map.match_frame_all(
-                bgr, entry.icon, threshold=CATALOG_EXCLUDE_THRESHOLD,
-                region=region):
+                bgr, entry.icon, threshold=threshold, region=region,
+                crop=crop):
             pts.append((int(x), int(y)))
     return pts
 
@@ -697,7 +706,11 @@ def bag_cover_points(bgr, family, names=(), region=None):
     names = set(names or ())
     pts = []
     for entry in item_catalog.ITEMS.values():
-        if entry.category == family or entry.category == "宝宝装备":
+        # family 为空表示无候选族（具名/全格悬停扫描）：不能拿空串去比对
+        # 未分类条目（category=""），否则自动录入的全部已登记物品都被
+        # 当候选族排除出 cover，逐格悬停白耗（2026-12-30 诊断宝宝装备）。
+        if (family and entry.category == family) \
+                or entry.category == "宝宝装备":
             continue
         if names and ({entry.name} | set(entry.aliases or ())) & names:
             continue

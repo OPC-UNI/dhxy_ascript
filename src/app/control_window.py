@@ -485,6 +485,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.verify_kezhan_awang)
         self.expose(self.verify_mingwang_claim)
         self.expose(self.verify_mingwang_claim_task)
+        self.expose(self.verify_mingwang_claim_renzu)
         self.expose(self.verify_mingwang_claim_mozu)
         self.expose(self.verify_mingwang_claim_xianzu)
         self.expose(self.verify_mingwang_claim_guizu)
