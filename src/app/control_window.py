@@ -122,8 +122,8 @@ from ..core.settings import (
 # 测试 patch 时须 patch 对应 mixin 模块或 core.settings；patch 本模块的
 # 同名导入不会再影响这些方法。
 
-# 无边框窗口加载底色：与页面 CSS --bg 保持一致（日间暖白 / 夜间中性石墨）
-_WINDOW_BG = {"light": "#F4F4F2", "dark": "#0E0F10"}
+# 无边框窗口加载底色：与页面 CSS --bg 保持一致（日间晴窗天光 / 夜间冷调石墨）
+_WINDOW_BG = {"light": "#EDF1F5", "dark": "#0B0F15"}
 # 主窗口最小尺寸（逻辑像素）：create_window min_size 与页面边缘缩放共用
 _MIN_WINDOW_SIZE = (600, 480)
 # 页面边缘拖动缩放的 WebView2 快通道函数名（edgechromium.js_bridge_call 拦截）
@@ -272,10 +272,9 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         # 雪松授权客户端（面板「激活卡密 / 解绑」按钮直接调用）
         self._license_client = license_client
         self._start_lock = threading.Lock()  # 校验+启动整体串行（按钮/老板键并发防双启）
-        # 窗口标题附加绑定角色短文案（启动时解析一次；仅角色信息，
-        # 保持简短——服务器+角色名，如「啄木鸟 - 一生所爱「长相思」」）
-        label = bound_short_label()
-        self._window_title = f"{title} - {label}" if label else title
+        # 标题栏/任务栏只显示软件名（2026-12-29 用户要求去掉当前绑定角色；
+        # 绑定角色由顶栏窗口胶囊与运行看板展示）
+        self._window_title = title
         self._visible = True  # 启动时直接可见
         self._real_close = threading.Event()  # 置位后 X/销毁真正放行（退出路径）
         # 无边框自绘标题栏：外框/原生缩放钩子（loaded 后安装）与期望客户区尺寸
@@ -628,13 +627,12 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
     def get_env_info(self):
         """使用环境信息（系统页-使用环境展示）：适配主题/分辨率、
         绑定窗口（页面展示用短角色文案 bound，完整标题放 bound_full
-        作悬停提示；短文案与窗口标题同源）。
+        作悬停提示）。
 
         绑定丢失且有自动选择窗口时注明实跑目标（find_main_window
-        兜底：已登录窗口优先），并同步刷新窗口标题角色文案——防
-        标题显示旧绑定角色而任务实际跑在自动选择窗口上。无绑定但
-        存在窗口（自动选择生效）时同样直接展示该窗口标题，与标题
-        栏角色一致（单游戏窗口首次启动即此场景）。绑定窗口已关闭时
+        兜底：已登录窗口优先）。无绑定但存在窗口（自动选择生效）时
+        同样直接展示该窗口标题（单游戏窗口首次启动即此场景）。
+        绑定窗口已关闭时
         先把绑定记录改绑到实际操作窗口（_sync_role_binding），角色
         数据随实际窗口切换。游戏窗口全部关闭时按未绑定展示（2026-11-19
         用户反馈：未打开游戏时不得回显上一次绑定的窗口/角色）。
@@ -657,7 +655,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 bound_info = f"已自动选择：{win.title}（原绑定 {old} 未匹配）"
             else:
                 bound_info = win.title  # 无绑定记录：自动选择窗口即操作目标
-        self.refresh_window_title()  # 标题角色文案随解析结果刷新
+        self.refresh_window_title()  # 维持窗口标题为软件名（幂等）
         # 多窗口：展示当前选中窗口角色；窗口全部关闭后选中已清空，
         # 退回状态行文案（未绑定）
         short = bound_short_label() or window_registry.selected_label() or ""
@@ -1428,30 +1426,27 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         except Exception:
             pass
         if self._visible:
-            self.refresh_window_title()  # 重新显示时刷新角色文案（窗口解析可能已变化）
+            self.refresh_window_title()  # 维持窗口标题为软件名（幂等）
 
     def refresh_window_title(self):
-        """刷新窗口标题的角色短文案。
+        """把窗口标题钉回软件名（幂等）。
 
-        绑定丢失时 find_main_window 自动选择新窗口（已登录优先），
-        实际运行目标变化而标题若停在启动时的旧绑定角色会误导——
-        在环境刷新/任务启动/托盘显示时重解析刷新（set_title 在窗口
-        shown 前为 no-op，此时仅更新内存值，创建窗口时仍用新值）。
+        2026-12-29 用户要求：标题栏不再显示当前绑定角色（角色由顶栏窗口
+        胶囊与运行看板展示）。保留本方法供环境刷新 / 任务启动 / 托盘显示 /
+        切换窗口等既有调用点使用，并防御旧标题残留。
         """
-        label = bound_short_label()
-        new_title = f"{self._title} - {label}" if label else self._title
-        if new_title == self._window_title:
+        if self._window_title == self._title:
             return
-        self._window_title = new_title
+        self._window_title = self._title
         if self.webview_instance:
             try:
-                self.webview_instance.set_title(new_title)
+                self.webview_instance.set_title(self._title)
             except Exception:
                 pass
         self._push_window_title()
 
     def _push_window_title(self):
-        """把窗口标题（啄木鸟 - 角色）推给自绘标题栏（页面未就绪时静默忽略）。"""
+        """把软件名推给自绘标题栏（页面未就绪时静默忽略）。"""
         try:
             js_title = json.dumps(self._window_title, ensure_ascii=False)
             self._push_js(
@@ -1750,6 +1745,10 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             self._push_js(
                 "if(window.setWindowFramePad){window.setWindowFramePad(0);}")
             self._install_resize_bridge()
+            # 页面玻璃边线圆角跟随原生窗口圆角：Win11 DWM 原生 8px / Win10 区域回退 12px
+            radius = "8px" if getattr(self._win_chrome, "rounded_by", "") == "dwm" else "12px"
+            self._push_js(
+                "document.documentElement.style.setProperty('--r-window','%s');" % radius)
         except Exception:
             pass
 
@@ -1835,6 +1834,9 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             easy_drag=False,
             background_color=bg,
             on_top=pinned,
+            # shadow=False：pywebview 的 shadow=True 会给无边框窗口加 1px 扩展玻璃框，
+            # Win10 圆角窗口区域聚焦时该框会在圆角外露出 1px 直角边框线（2026-12-29 实机）
+            shadow=False,
         )
         if win is None:
             return

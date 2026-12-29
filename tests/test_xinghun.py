@@ -65,10 +65,33 @@ def test_green_picker_refuses_click_after_done_or_left_scene(monkeypatch):
     assert xh.green_picker(TRACKER_ITEMS, _FRAME) == (65, 261)
 
 
-def test_dialog_soul_element_beats_label(monkeypatch):
-    """「此乃X之星魂。」对话解析元素，冲突时覆盖标签 OCR 结果。"""
-    items = TRACKER_ITEMS + SOUL_DIALOG_ITEMS
-    assert xh._dialog_soul_element(items) == "尾"
+def test_soul_labels_yellow_fallback_recovers_stacked_pair(monkeypatch):
+    """两星魂同点叠绘：常规 OCR 读成乱码时，黄字段兜底同时读出两个标签。
+
+    2026-12-29 实机：房/箕两星魂在四象禁地同一位置，标签上下叠绘成一块
+    （y 512~533 与 528~548），主条带整行漏检、左缘带读成「盛兰之景」
+    (0.63) → 连续数分钟「视野内无星魂」游走。黄字段隔离放大 OCR 读回
+    房之星魂(1.00)/箕之星魂(0.99)；点哪个石柱以对话文案为准（覆盖标签）。
+    """
+    yellow_calls = []
+
+    def _yellow(img, bands=None):
+        yellow_calls.append(bands)
+        return [("房之星魂", (417, 512, 483, 533), 1.0),
+                ("箕之星魂", (417, 528, 483, 548), 0.99)]
+
+    monkeypatch.setattr(xh.game_map, "ocr_region", lambda img, region: (
+        [("盛兰之景", [411, 505, 490, 555], 0.63)], None))
+    monkeypatch.setattr(xh.world_target, "yellow_text_lines", _yellow)
+    cands = xh._soul_labels(_win(), TRACKER_ITEMS, _frame_fn, time.time(),
+                            force=True)
+    assert cands == [("房", (417, 512, 483, 533)),
+                     ("箕", (417, 528, 483, 548))]
+    assert yellow_calls == [(xh.XH_SCAN_REGION, xh.XH_SCAN_LEFT_REGION)]
+    # 叠绘标签各自的石柱点 = 标签框顶上方 68px
+    assert xh._pillar_point(cands, "箕") == (450, 460)
+    # 「此乃X之星魂。」对话是带魂元素的第二证据，冲突时覆盖标签 OCR 结果
+    assert xh._dialog_soul_element(TRACKER_ITEMS + SOUL_DIALOG_ITEMS) == "尾"
     assert xh._dialog_soul_element(TRACKER_ITEMS) is None
 
 
@@ -78,13 +101,17 @@ def test_dialog_soul_element_beats_label(monkeypatch):
 def test_search_clicks_embedded_label_not_row_center(monkeypatch):
     """合并行（队友名+标签）：点标签子矩形中心，不是整行中心（队友名字）。"""
     clicks = []
+    yellow_calls = []
     monkeypatch.setattr(xh, "human_click", lambda w, x, y: clicks.append((x, y)))
     monkeypatch.setattr(xh.game_map, "ocr_region", lambda img, region: (
         [("箕之星宿石", [724, 488, 811, 515], 1.0),
          ("孤独つ魅 角之星魂星魂", [494, 505, 677, 531], 0.945)], None))
+    monkeypatch.setattr(xh.world_target, "yellow_text_lines",
+                        lambda *a, **k: yellow_calls.append(1) or [])
     assert xh.handle(_win(), TRACKER_ITEMS, _FRAME, frame_fn=_frame_fn) is True
     assert clicks == [(610, 518)]      # 子矩形 577~644 中心（整行中心 585 会点到名字）
     assert xh._target == "角" and xh._walk_at > 0
+    assert yellow_calls == []          # 主条带已命中：不走黄字段兜底（热路径零额外开销）
     # 走位结束后石柱点 = 子矩形中心 x、标签框顶上方 68px
     assert xh._pillar_point([("角", [577, 505, 644, 531])], "角") == (610, 437)
 

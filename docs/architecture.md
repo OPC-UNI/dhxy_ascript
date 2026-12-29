@@ -142,7 +142,7 @@ flowchart TB
         REG["task_registry.py"]
         TM["task_manager.py"]
         UPD["updater.py / update_config.py"]
-        MISC["hotkey.py / select_window.py<br/>env_check.py / capture_diag.py"]
+        MISC["hotkey.py / env_check.py<br/>capture_diag.py"]
     end
 
     subgraph TASKS["tasks：任务编排"]

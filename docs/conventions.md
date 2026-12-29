@@ -27,7 +27,7 @@ src/
 │               # zhongzu、mingwang
 └─ app/         # 外壳/UI/生命周期：control_window、diagnostics、settings_api、
                 # message_api、scheme_api、host_contract（mixin 宿主契约）、
-                # task_manager、task_registry、updater、hotkey、select_window、
+                # task_manager、task_registry、updater、hotkey、
                 # env_check、capture_diag、license_config、messages/（消息服务：
                 # 通道注册表、Telegram、路由、事件、锁）
 ```

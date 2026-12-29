@@ -50,6 +50,14 @@
   定位完整「X之星魂」子串，并按字符位置比例换算子矩形（实测子矩形
   577~644，点到的就是标签本体与石柱；「角之星魂」黄色色块 577~637，
   右缘含相邻残片数 px）。
+- 两个剩余星魂同点叠绘成上下两行（2026-12-29 实机：房/箕两星魂
+  标签 y 512~533 与 528~548 叠成一块，主条带整行漏检、左缘带读成
+  乱码「盛兰之景」0.63 → 连续数分钟「视野内无星魂」游走）：
+  _merged_soul_elements 拼不出元素（连别名/「星魂」都没有），走
+  _yellow_soul_labels 黄字段兜底（星魂名是黄色字）——复用
+  world_target.yellow_text_lines 的黄色段隔离 + 4x 放大 OCR，实测
+  同时读回「房之星魂」(1.00) 与「箕之星魂」(0.99)；主条带/左缘带
+  都无星魂时才调用（仅按需兜底不进热路径）。
 - 追踪文案在四象禁地阶段是**静态**的（归位不改变文字/颜色），follow
   引擎签名不变化、不会自行点链接；所有导航动作由本模块驱动。
   green_picker 在场景阶段返回「四象禁地」链接点（引擎万一要补点
@@ -65,10 +73,12 @@ import time
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from ..core.app_utils import human_click, log, norm_text
 from ..device import map as game_map
 from ..device import task_tracker
+from ..device import world_target
 from ..device.dialog_common import (DIALOG_FRAME_THRESHOLD,
                                     StoryDialogDismisser,
                                     _click_green_option_once,
@@ -273,6 +283,53 @@ def _in_scene_pos(pos):
     return pos is not None and pos[0].strip() == XH_SCENE_MAP
 
 
+def _parse_soul_labels(items):
+    """OCR 行 → 星魂标签候选 [(元素, rect), ...]。
+
+    整行「X之星魂」、行内嵌入子串（_embedded_soul_labels）、叠绘合并行
+    （_merged_soul_elements）三种形态依次解析。
+    """
+    exact = {f"{a}之星魂": el
+             for el, aliases in XH_ELEMENTS for a in aliases}
+    cands = []
+    for txt, rect, score in items:
+        if score < XH_SCAN_MIN_SCORE:
+            continue
+        n = norm_text(txt)
+        el = exact.get(n)
+        if el is not None:
+            cands.append((el, rect))
+            continue
+        # 玩家名/叠绘残片与标签同排的合并行（见 _embedded_soul_labels）
+        emb = _embedded_soul_labels(txt, rect)
+        if emb:
+            cands.extend(emb)
+            continue
+        # 叠绘合并行（两个星魂几乎重叠，见 _merged_soul_elements）
+        for mel in _merged_soul_elements(n):
+            cands.append((mel, rect))
+    return cands
+
+
+def _yellow_soul_labels(rgb):
+    """黄字段兜底：两星魂同点叠绘、标签被读成乱码时按黄色文字段恢复。
+
+    2026-12-29 实机（四象禁地剩房/箕两星魂同点，标签上下叠绘）：主条带
+    整行漏检、左缘带读成乱码「盛兰之景」(0.63)，_merged_soul_elements
+    也拼不出元素 → 数分钟「视野内无星魂」游走。星魂名是黄色字：复用
+    world_target.yellow_text_lines（黄色段隔成白字黑底 + 4x 放大 OCR，
+    实测同时读回「房之星魂」1.00 与「箕之星魂」0.99）再走同一套标签
+    解析。仅主条带/左缘带都无星魂时调用（按需兜底，实测 ~0.2s）。
+    """
+    try:
+        pil = rgb if isinstance(rgb, Image.Image) else Image.fromarray(rgb)
+        lines = world_target.yellow_text_lines(
+            pil, bands=(XH_SCAN_REGION, XH_SCAN_LEFT_REGION))
+    except Exception:
+        return []
+    return _parse_soul_labels(lines or [])
+
+
 def _soul_labels(win, items, frame_fn, now, force=False):
     """场景 OCR 找视野内「X之星魂」标签，返回 [(元素, rect), ...]。
 
@@ -290,8 +347,6 @@ def _soul_labels(win, items, frame_fn, now, force=False):
     if rgb is None:
         _scan_result = []
         return _scan_result
-    exact = {f"{a}之星魂": el
-             for el, aliases in XH_ELEMENTS for a in aliases}
     cands = []
     # 主条带 → 左缘窄带补扫（见 XH_SCAN_LEFT_REGION 注释）：标签贴左缘
     # 时主条带会裁掉「X之」前缀、整行读成「2星魂」而漏检；主条带已命中
@@ -301,24 +356,12 @@ def _soul_labels(win, items, frame_fn, now, force=False):
             sitems, _ = game_map.ocr_region(rgb, region)
         except Exception:
             sitems = []
-        for txt, rect, score in sitems:
-            if score < XH_SCAN_MIN_SCORE:
-                continue
-            n = norm_text(txt)
-            el = exact.get(n)
-            if el is not None:
-                cands.append((el, rect))
-                continue
-            # 玩家名/叠绘残片与标签同排的合并行（见 _embedded_soul_labels）
-            emb = _embedded_soul_labels(txt, rect)
-            if emb:
-                cands.extend(emb)
-                continue
-            # 叠绘合并行（两个星魂几乎重叠，见 _merged_soul_elements）
-            for mel in _merged_soul_elements(n):
-                cands.append((mel, rect))
+        cands = _parse_soul_labels(sitems)
         if cands:
             break
+    if not cands:
+        # 两条都无星魂：叠绘成乱码的标签走黄字段兜底（2026-12-29 实机）
+        cands = _yellow_soul_labels(rgb)
     _scan_result = cands
     return cands
 

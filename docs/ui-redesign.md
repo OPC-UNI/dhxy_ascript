@@ -352,3 +352,13 @@
 ### 12.4 移除
 
 - 系统页「设备 ID」（AScript `Device.id`）与「当前窗口分辨率」两行；`get_env_info` 不再返回 `device_id` / `cur_res`。
+
+## 13. App Craft Clear 视觉刷新（2026-12-29）
+
+在不改动任何 `callPython` 接口、设置语义与交互流程的前提下，按 App Craft Clear 规范重做皮肤与窗口圆角：
+
+- **窗口圆角**：`window_chrome.FramelessResizeHook` 优先请求 Win11 DWM 原生圆角（`DWMWA_WINDOW_CORNER_PREFERENCE = ROUND`）；Win10（不识别该属性）回退 `SetWindowRgn` 圆角窗口区域——半径 12 逻辑像素 × DPI 缩放（页面 `--r-window` 同值；Win11 原生圆角页面边线取 8px）；安装钩子时清除 pywebview shadow 的 1px 扩展玻璃框（否则聚焦时圆角外露出 1px 直角边框线），`WM_SIZE` 时按新外框重算，最大化/最小化自动撤销、还原后恢复，卸载时清除。页面 `body::after` 叠 1px 玻璃边线（最大化隐去），标题栏左右内缩 8px 避开圆角切割。
+- **材质分层（零玻璃叠玻璃）**：Z0 自然天光底（浅色 `#EDF1F5` + 天蓝/暖象牙/海玻璃青极淡柔光 + feTurbulence 微噪点；深色 `#0B0F15` 冷蓝/翡翠暗光）；Z1 近实心阅读卡（0.82 白 / 0.05 白 + 1px 微暗边 + 轻双层影，仅运行状态卡一处减浓翡翠内光）；Z2 毛玻璃（标题栏 / 侧栏 / 顶栏 / 弹窗 / 窗口名录 / 日志抽屉 / 自检弹窗，24–28px blur + 微噪点）；Z3 表镜无色液态玻璃（主按钮 / 自动收尾启用按钮 / 侧栏选中胶囊 / 分段胶囊：1px 45° `mask-composite: exclude` 亮棱，静透明，指针滑过蓝/翡翠追光，按压微缩放）。
+- **排版与间距**：字体统一开源思源字族（Noto Sans SC / Source Han Serif SC / Noto Sans Mono），零闭源字体回退；4/8px 令牌 `--sp-1..8`；圆角 12（窗口/卡）/ 8（内层）；大数字轻笔 -2px 左拉、播放三角 +1px、胶囊底抬 1px、全局 `tabular-nums`；输入框与嵌套块去硬边改 `--inner-tint` 微差承托。
+- **系统页新增「降低透明度」开关**（localStorage 全局 UI 偏好，不进后端配置/方案）：关闭毛玻璃与透光天光底改实底面板；首访跟随系统 `prefers-reduced-transparency`，CSS 另保留该媒体查询回退。
+- **不变量**：`callPython` 接口名 / 参数 / 返回、全部设置语义、标题栏拖拽 / 缩放 / 贴靠 / 最大化 / 托盘关闭 / 老板键 / 轮询与日志抽屉几何均保持不变；日志抽屉几何常量已同步 16px 页面内距与 32px 抽屉标题。App Craft Clear 22 项自动体检 0 FAIL（100/100）。

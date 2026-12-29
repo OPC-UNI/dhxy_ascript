@@ -7,7 +7,6 @@
 - 修罗「xx修罗」后缀匹配：行尾 4 字换算子串框（合并行不点玩家）
 - 任务追踪面板同名文案按动态标题条矩形排除；标题条未命中不静态排除
 """
-import numpy as np
 from PIL import Image, ImageDraw
 
 from src.device import world_target
@@ -42,39 +41,51 @@ def test_find_named_points_merged_line_narrows_subrect(monkeypatch):
 
 
 
-def _img_with(rects, color=(255, 200, 40)):
-    """黑底帧 + 指定矩形填色（黄字/非黄字过滤测试用）。"""
+def _img_colored(pairs):
+    """黑底帧 + 指定 [(rect, color), ...] 填色（黄字/非黄字过滤测试用）。"""
     img = Image.new("RGB", (1378, 831))
     draw = ImageDraw.Draw(img)
-    for rect in rects:
+    for rect, color in pairs:
         draw.rectangle([rect[0], rect[1], rect[2], rect[3]], fill=color)
     return img
 
 
-def test_yellow_text_detects_monster_name_only():
-    """怪名黄字判定：饱和黄/浅黄达标；紫字、米白（玩家名/称谓）不达标。"""
+def test_find_named_points_yellow_only_filters_non_monster_lines(monkeypatch):
+    """黄字过滤：饱和黄/浅黄怪名命中；灰/紫/米白（玩家名/称谓）被过滤。"""
     yellow = (600, 500, 680, 520)
-    assert world_target.is_yellow_text(
-        np.asarray(_img_with([yellow])), yellow)
     pale = (600, 560, 680, 580)          # 瑶池怪名浅黄 (240,240,121)
-    assert world_target.is_yellow_text(
-        np.asarray(_img_with([pale], (240, 240, 121))), pale)
-    purple = (900, 300, 980, 320)
-    assert not world_target.is_yellow_text(
-        np.asarray(_img_with([purple], (160, 60, 200))), purple)
-    cream = (900, 360, 980, 380)         # 玩家米白名 (255,246,220)
-    assert not world_target.is_yellow_text(
-        np.asarray(_img_with([cream], (255, 246, 220))), cream)
-
-
-def test_find_named_points_yellow_only_skips_player_lines(monkeypatch):
-    """黄字过滤对完整目标名匹配同样生效（五倍名字兜底）。"""
-    yellow = (600, 500, 680, 520)
     gray = (900, 300, 980, 320)
-    _env(monkeypatch, [("智慧魔尊", yellow, 0.9), ("岩慧魔尊", gray, 0.9)])
+    purple = (900, 360, 980, 380)
+    cream = (900, 420, 980, 440)         # 玩家米白名 (255,246,220)
+    img = _img_colored([(yellow, (255, 200, 40)), (pale, (240, 240, 121)),
+                        (gray, (150, 150, 150)), (purple, (160, 60, 200)),
+                        (cream, (255, 246, 220))])
+    _env(monkeypatch, [("智慧魔尊", yellow, 0.9), ("浅黄魔尊", pale, 0.9),
+                       ("灰名魔尊", gray, 0.9), ("紫名魔尊", purple, 0.9),
+                       ("米白魔尊", cream, 0.9)])
     pts = world_target.find_named_points(
-        _img_with([yellow]), ("智慧魔尊", "岩慧魔尊"), yellow_only=True)
-    assert [t for t, _pt in pts] == ["智慧魔尊"]
+        img, ("智慧魔尊", "浅黄魔尊", "灰名魔尊", "紫名魔尊", "米白魔尊"),
+        yellow_only=True)
+    assert sorted(t for t, _pt in pts) == ["智慧魔尊", "浅黄魔尊"]
+
+
+def test_yellow_text_lines_keeps_stacked_distinct_labels(monkeypatch):
+    """上下叠绘的两条黄名标签都要保留；同一文案的重复框只留一条。
+
+    2026-12-29 星魂归位 房/箕 两星魂同点：两条标签 OCR 框相交
+    （y 512~533 与 528~548），按相交去重会把第二条整条丢掉。
+    """
+    img = _img_colored([((420, 515, 481, 546), (255, 200, 40))])
+    monkeypatch.setattr(world_target, "_yellow_segments", lambda arr, bands: [
+        (420, 515, 481, 546, 265)])
+    monkeypatch.setattr(world_target.game_map, "ocr_zoom", lambda im: ([
+        ("房之星魂", (0, 1, 267, 84), 1.0),
+        ("箕之星魂", (0, 64, 267, 147), 0.99),
+        ("房之星魂", (0, 0, 267, 80), 0.98),   # 同文案重复框：去重
+    ], None))
+    lines = world_target.yellow_text_lines(img)
+    assert lines == [("房之星魂", (417, 512, 483, 533), 1.0),
+                     ("箕之星魂", (417, 528, 483, 548), 0.99)]
 
 
 def test_player_map_edge_and_order_edge_points():

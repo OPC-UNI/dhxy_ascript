@@ -734,12 +734,12 @@ if __name__ == '__main__':
                                 license_client=license_client)  # 构造内已接线 tm 的状态/日志回调
     if startup_logs:
         control_win.add_logs(startup_logs)  # 页面未就绪前暂存，首屏加载补投抽屉
-    # ---- 清理已销毁的预置窗口（授权窗口/多开绑定选择弹窗）----
+    # ---- 清理已销毁的预置窗口（授权窗口）----
     # pywebview 全局窗口列表只增不减：show(block=True) 返回后窗口已销毁但仍
     # 留在列表，下一次 webview.start 会把 windows[0]（已销毁窗口）当主窗口
     # 重建、真正的主窗口被放到子线程创建——实测表现为主窗口启动后自动最小化
     # （2026-11-08 授权窗口路径首次走通即复现）。主窗口创建前清空即可恢复
-    # 单窗口启动语义（选择弹窗路径同理）。
+    # 单窗口启动语义。
     webview.windows.clear()
     # 面板重设计后默认尺寸 720×560（侧边导航 + 运行看板，见 docs/ui-redesign.md）
     control_win.prepare(width=720, height=560)            # 创建唯一窗口（uid='master'）

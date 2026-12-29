@@ -212,7 +212,7 @@ def yellow_text_lines(img, bands=None):
     """
     arr = np.asarray(img)
     out = []
-    seen = []
+    seen = []               # [(norm_txt, rect)]：同文案且框相交才算重复
     for l, t, r, b, _px in _yellow_segments(arr, bands):
         box = (max(0, l - YELLOW_SEG_MARGIN), max(0, t - YELLOW_SEG_MARGIN),
                min(arr.shape[1], r + YELLOW_SEG_MARGIN),
@@ -243,9 +243,15 @@ def yellow_text_lines(img, bands=None):
                 continue
             if not is_yellow_text(arr, rect_full):
                 continue
-            if any(_rects_intersect(rect_full, q) for q in seen):
+            # 同文案重复框才去重；不同文案的框即使相交也要保留——两条
+            # 黄色标签上下叠绘时 OCR 框会重叠（2026-12-29 星魂归位 房/箕
+            # 两星魂同点叠绘：y 512~533 与 528~548），按相交去重会把第二
+            # 条整条丢掉
+            ntxt = norm_text(txt)
+            if any(ntxt == qtxt and _rects_intersect(rect_full, q)
+                   for qtxt, q in seen):
                 continue
-            seen.append(rect_full)
+            seen.append((ntxt, rect_full))
             out.append((txt, rect_full, float(score)))
     out.sort(key=lambda x: (x[1][1], x[1][0]))
     return out
