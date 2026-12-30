@@ -57,7 +57,7 @@ from .auto_shutdown import AutoShutdownController  # 自动收尾（退出游戏
 from ..core.settings import load_message_config
 from .. import __version__  # 版本号唯一来源（src/__init__.py，面板关于/侧边栏展示）
 
-from ..device.binding import bound_label_from_binding, bound_short_label
+from ..device.binding import bound_short_label
 from ..device.progress import task_progress_summary
 from ..core.settings import (
     ENV_ADAPT_RES, ENV_THEME, _GROUP_DETECTED_KEY, _as_bool,
@@ -68,6 +68,7 @@ from ..core.settings import (
     load_lan_service_enabled,
     load_give_honor_high_first,
     load_sanbaihuan_courtyard_craft, load_sanbaihuan_lingli_craft,
+    load_sanbaihuan_craft_fail_end,
     load_update_last_check, load_update_skipped_version, load_use_sheyaoxiang,
     load_wubei_auto_create_team, load_wubei_auto_kick_away, load_wubei_kick_away_minutes,
     load_wubei_auto_rejoin, load_wubei_auto_repair, load_wubei_auto_wuyi, load_wubei_check_team,
@@ -326,6 +327,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.save_give_honor_high_first)
         self.expose(self.save_sanbaihuan_courtyard_craft)
         self.expose(self.save_sanbaihuan_lingli_craft)
+        self.expose(self.save_sanbaihuan_craft_fail_end)
         self.expose(self.save_threshold)
         self.expose(self.save_battle_action)
         self.expose(self.save_xiuluo_min)
@@ -937,6 +939,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 "give_honor_high_first": load_give_honor_high_first(),
                 "sanbaihuan_courtyard_craft": load_sanbaihuan_courtyard_craft(),
                 "sanbaihuan_lingli_craft": load_sanbaihuan_lingli_craft(),
+                "sanbaihuan_craft_fail_end": load_sanbaihuan_craft_fail_end(),
                 "thresholds": load_thresholds(),
                 "battle": load_battle_actions(),
                 "group_check_team": {"xiuluo": load_xiuluo_check_team(),
@@ -1168,19 +1171,26 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
             None if role == user_data.DEFAULT_ROLE else role)
 
     def get_task_stats(self):
-        """任务成就数据：直读当前角色 data/<ID>/task_stats.json
-        （累计/各模式/最近 7 天/最近一次会话快照）。任务未运行或已
-        停止时文件保留，照常返回；附 role（id/label）标明当前角色。
+        """任务成就数据：直读 data/<角色ID>/task_stats.json（当前选中
+        窗口的角色；累计/各模式/最近 7 天/最近一次会话快照）。任务未运行
+        或已停止时文件保留，照常返回；附 role（id/label）标明当前角色。
 
-        未绑定（游戏窗口全部关闭 → _default）时不带角色短文案：绑定
-        记录里的上一次角色名会让人误以为成就属于该角色（2026-11-19
-        用户反馈：未打开游戏时不得展示上一次绑定角色的数据）。"""
+        无已登录窗口（游戏关闭 / 登录界面 / 被顶号）时不展示上一个角色
+        的数据（2026-12-30 用户反馈）：先按活窗口同步注册表，选中行未
+        登录或不存在 → 按未绑定返回 _default 空统计（同时把已关闭的
+        选中窗口回落/清空，与看板舰队轮询口径一致）。"""
         from ..core import debug_overlay
-        data = debug_overlay.read_task_stats()
-        role = user_data.current_role_id()
-        label = ("" if role == user_data.DEFAULT_ROLE
-                 else (window_registry.selected_label()
-                       or bound_label_from_binding() or ""))
+        infos = game.list_main_window_infos()
+        state = window_registry.list_rows(infos)
+        row = next((r for r in (state.get("rows") or [])
+                    if r.get("selected")), None)
+        if row is not None and row.get("logged_in") and row.get("role_id"):
+            role = str(row["role_id"])
+            label = str(row.get("label") or "")
+        else:
+            role = user_data.DEFAULT_ROLE
+            label = ""
+        data = debug_overlay.read_task_stats(role)
         data["role"] = {"id": role, "label": label}
         return data
 

@@ -1603,56 +1603,68 @@ def run_loop(win, cycle_interval=3.0):
         _capture_reset()
         _reset_dialog_gate()
         _reset_give_target_mem()  # 给与目标记忆不跨 follow 轮次
-        ok, info = follow_task(
-            win, TASK_TITLE,
-            timeout=TRACK_WAIT_TIMEOUT if waiting_tracker else FOLLOW_TIMEOUT,
-            prefix=MODE_NAME,
-            task_gone_polls=2,
-            # 剧情过渡（200环剧情环，2026-11-28）：任务栏复核确认任务仍在
-            # 时，追踪面板缺席不判完成——照常处理剧情对话，等面板回归
-            panel_absent_gone=not waiting_tracker,
-            # 300环 NPC 选项对话没有标准对话框边框（2026-11-26 实机）：
-            # 重开模板门控省掉无对话框寻路帧的每轮全量 OCR，无边框对话
-            # 由 _dialog_extra_gate 补充放行（见该函数说明）
-            dialog_tpl_gate=True,
-            dialog_extra_gate=_dialog_extra_gate,
-            # 行走期跳过周期追踪面板 OCR（与修罗/五环/客栈/玄枢/五倍
-            # 同款）：任务文案只在到达/交互后变化，5s 安全帧 + 站定首帧
-            # 强制刷新兜底
-            walk_track_skip=True,
-            known_green_options=tuple(DEFAULT_KNOWN_GREEN_OPTIONS)
-            + TASK_ACCEPT_OPTIONS,
-            extra_dialog_handler=_extra_dialog_handler,
-            wait_handler=_wait_handler,
-            # 给与环（急人所急等）追踪文案含物品名+目标名两个绿字链接：
-            # 物品名（无下划线）点了不寻路，必须点「交给」后的目标名
-            # （2026-11-28 实机，见 _give_link_picker）
-            green_picker=_give_link_picker,
-            # 灵宝给与环（急人所急等）在点追踪链接前先查背包、缺物去打造
-            # （用户 2026-11-27 规则；2026-12-19 庭院优先、灵力兜底：
-            # 庭院可打造走庭院聚灵台，否则/失败且周易清单有则走老君丹房
-            # 灵力打造；pre_click 保证人物不会先被自动寻路到给与 NPC，
-            # 而是先打造再前往）
-            pre_click_handler=_courtyard_craft_guard,
-            # 未配置选项的对话框默认点第一个选项（用户 2026-11-28 规则）：
-            # 300环对话表逐环实机补录，未收录的对话（如千古一题的常识/
-            # 榜单题——问题行过长不进诗句库、四个玩家名选项均未配置）
-            # 旧链路无人点击选项、剧情点屏兜底又被整行绿字拦下，任务会
-            # 空转到超时。选项表命中仍优先，兜底不抢点。
-            first_option_fallback=True,
-            # 签名只比「目标名」（见 _track_sig_key）：见多识广环推进只改
-            # 行首 NPC 名，默认签名相似度 0.818~0.909 被当 OCR 抖动过滤，
-            # 变化后不点新链接（2026-11-27 实机）；给与环同物品换 NPC 的
-            # 下一环同理（2026-12-05 实机「没有寻路」约 2.5 分钟）
-            signature_key=_track_sig_key,
-            # 寻路停滞看门狗全轮次启用（stall_recheck_target=None）：2026-11-27
-            # 实机见多识广环（狮驼岭→嬷嬷），自动寻路被剧情点屏打断后人物
-            # 原地站立 [9,8]、追踪面板仍是绿色可点链接，follow 空等到 1800s
-            # 超时；人工补点追踪链接（NPC 名下划线）数秒即到达并使任务推进。
-            # 看门狗静止 ≥15s 且无对话框/战斗时自动补点，把恢复时间压到 ~15s
-            # （五环 2026-11-19 同款教训）。
-            stall_recheck=True,
-            stall_recheck_target=None)
+        try:
+            ok, info = follow_task(
+                win, TASK_TITLE,
+                timeout=(TRACK_WAIT_TIMEOUT if waiting_tracker
+                         else FOLLOW_TIMEOUT),
+                prefix=MODE_NAME,
+                task_gone_polls=2,
+                # 剧情过渡（200环剧情环，2026-11-28）：任务栏复核确认任务仍在
+                # 时，追踪面板缺席不判完成——照常处理剧情对话，等面板回归
+                panel_absent_gone=not waiting_tracker,
+                # 300环 NPC 选项对话没有标准对话框边框（2026-11-26 实机）：
+                # 重开模板门控省掉无对话框寻路帧的每轮全量 OCR，无边框对话
+                # 由 _dialog_extra_gate 补充放行（见该函数说明）
+                dialog_tpl_gate=True,
+                dialog_extra_gate=_dialog_extra_gate,
+                # 行走期跳过周期追踪面板 OCR（与修罗/五环/客栈/玄枢/五倍
+                # 同款）：任务文案只在到达/交互后变化，5s 安全帧 + 站定首帧
+                # 强制刷新兜底
+                walk_track_skip=True,
+                known_green_options=tuple(DEFAULT_KNOWN_GREEN_OPTIONS)
+                + TASK_ACCEPT_OPTIONS,
+                extra_dialog_handler=_extra_dialog_handler,
+                wait_handler=_wait_handler,
+                # 给与环（急人所急等）追踪文案含物品名+目标名两个绿字链接：
+                # 物品名（无下划线）点了不寻路，必须点「交给」后的目标名
+                # （2026-11-28 实机，见 _give_link_picker）
+                green_picker=_give_link_picker,
+                # 灵宝给与环（急人所急等）在点追踪链接前先查背包、缺物去打造
+                # （用户 2026-11-27 规则；2026-12-19 庭院优先、灵力兜底：
+                # 庭院可打造走庭院聚灵台，否则/失败且周易清单有则走老君丹房
+                # 灵力打造；pre_click 保证人物不会先被自动寻路到给与 NPC，
+                # 而是先打造再前往）
+                pre_click_handler=_courtyard_craft_guard,
+                # 未配置选项的对话框默认点第一个选项（用户 2026-11-28 规则）：
+                # 300环对话表逐环实机补录，未收录的对话（如千古一题的常识/
+                # 榜单题——问题行过长不进诗句库、四个玩家名选项均未配置）
+                # 旧链路无人点击选项、剧情点屏兜底又被整行绿字拦下，任务会
+                # 空转到超时。选项表命中仍优先，兜底不抢点。
+                first_option_fallback=True,
+                # 签名只比「目标名」（见 _track_sig_key）：见多识广环推进只改
+                # 行首 NPC 名，默认签名相似度 0.818~0.909 被当 OCR 抖动过滤，
+                # 变化后不点新链接（2026-11-27 实机）；给与环同物品换 NPC 的
+                # 下一环同理（2026-12-05 实机「没有寻路」约 2.5 分钟）
+                signature_key=_track_sig_key,
+                # 寻路停滞看门狗全轮次启用（stall_recheck_target=None）：2026-11-27
+                # 实机见多识广环（狮驼岭→嬷嬷），自动寻路被剧情点屏打断后人物
+                # 原地站立 [9,8]、追踪面板仍是绿色可点链接，follow 空等到 1800s
+                # 超时；人工补点追踪链接（NPC 名下划线）数秒即到达并使任务推进。
+                # 看门狗静止 ≥15s 且无对话框/战斗时自动补点，把恢复时间压到 ~15s
+                # （五环 2026-11-19 同款教训）。
+                stall_recheck=True,
+                stall_recheck_target=None)
+        except GiveItemUnavailable as e:
+            # 无法提交物品（背包没有且庭院打造/灵力打造均失败）且开关
+            # 「无法提交物品时结束任务」打开（默认打开，用户 2026-12-31
+            # 规则）：结束本次 300环，不再原地无限重试，交回队列执行下一
+            # 任务
+            _RING_STATE["active"] = False
+            battle_lib.clear_battle_plan()
+            _reset_give_craft_states()
+            log(f"{TAG}{e}，结束任务", "ERROR")
+            return f"{e}，结束300环任务"
         if not ok:
             # 超时/卡住：任务可能仍在追踪中，回主循环继续跟踪；
             # 只有追踪面板消失（follow 成功）才进入完成复核。
@@ -2257,6 +2269,27 @@ COURTYARD_CRAFT_RETRY_GAP = 3.0   # 两次尝试之间等待（秒）
 _CRAFT_TASK_STATE = {"key": None, "done": False, "fails": 0}
 
 
+class GiveItemUnavailable(Exception):
+    """无法提交任务物品（背包没有且庭院/灵力打造均失败）。
+
+    用户 2026-12-31 规则「无法提交物品时结束任务」开关（默认打开）：
+    给与环背包没有任务物品且庭院打造/灵力打造均失败时抛本异常，由
+    run_loop 捕获后结束本次 300环（不再原地无限重试空转）；开关关闭时
+    保持旧行为（继续跟踪重试）。与五环 MissingEquipment 同款约定：
+    follow 回调抛出的业务异常向上传播，供调用方做任务级终止。
+    """
+
+
+def _maybe_end_unable_to_give(info):
+    """「无法提交物品时结束任务」开关打开时抛 GiveItemUnavailable。
+
+    开关打开（默认）且背包没有任务物品、庭院打造与灵力打造均失败时
+    自动结束任务；关闭时不动作（旧行为：继续跟踪重试）。
+    """
+    if settings.load_sanbaihuan_craft_fail_end():
+        raise GiveItemUnavailable(info)
+
+
 def _resolve_attr_item_name(name):
     """属性给与解析名 → 物品目录规范名（OCR 掉字/浮字混入时近似恢复）。
 
@@ -2540,6 +2573,8 @@ def _courtyard_craft_guard_impl(win, items, img_np):
     （用户 2026-11-28）。背包检查无法判定时按需要打造继续。打造失败
     重试 COURTYARD_CRAFT_ATTEMPTS 次（庭院灵气不足/灵力不足不重试），
     连续 3 次失败升级 ERROR（用户规则）。
+    无法提交物品时结束任务（用户 2026-12-31 规则，默认打开）：背包预检
+    明确没有且全部打造路线失败时抛 GiveItemUnavailable 结束本次任务。
     """
     text = _craft_text_best(win, _task_text_from_items(items))
     if _is_multi_offer_text(text):
@@ -2683,6 +2718,16 @@ def _courtyard_craft_guard_impl(win, items, img_np):
     level = "ERROR" if _CRAFT_TASK_STATE["fails"] >= 3 else "WARN"
     log(f"{TAG}{last_label}失败（连续 {_CRAFT_TASK_STATE['fails']} 次）："
         f"{info}", level)
+    if found is False:
+        # 背包预检明确没有任务物品且全部打造路线失败（灵气不足/灵力不足
+        # 等）：开关「无法提交物品时结束任务」打开时直接结束本次 300环，
+        # 不再跟踪/给与/重试空转（用户 2026-12-31 规则，默认打开）
+        route_note = ("庭院打造与灵力打造均失败" if len(routes) > 1
+                      else ("庭院打造失败" if routes[0][0] == "courtyard"
+                            else "灵力打造失败"))
+        _maybe_end_unable_to_give(
+            f"无法提交物品「{name}」{_target_note(target)}："
+            f"背包没有且{route_note}（{info}）")
 
 
 def _offer_bag_precheck(win, name):
@@ -2801,6 +2846,12 @@ def _multi_offer_craft_guard(win, items, text):
     level = "ERROR" if _CRAFT_TASK_STATE["fails"] >= 3 else "WARN"
     log(f"{TAG}打造失败（连续 {_CRAFT_TASK_STATE['fails']} 次）：{info}",
         level)
+    if infos and all(found is False for _n, found, _b in infos):
+        # 全部候选背包预检均明确没有且打造都失败 → 无法提交物品
+        names = "、".join(dict.fromkeys(c[1] for c in candidates))
+        _maybe_end_unable_to_give(
+            f"无法提交物品（{names}）：背包没有且庭院打造/灵力打造均失败"
+            f"（{info}）")
 
 
 # ---- 类别型给与：属性炼妖石（用户 2026-11-27）----
@@ -4480,6 +4531,11 @@ def _choice_craft_fallback(win, offers, target, close_fn=None):
     st["fails"] += 1
     level = "ERROR" if st["fails"] >= CHOICE_GIVE_ALERT else "WARN"
     log(f"{TAG}打造失败（连续 {st['fails']} 次）：{info}", level)
+    # 给与面板无可交物品（背包没有）且全部打造路线失败：开关打开时
+    # 直接结束本次 300环，不再关/开面板反复空转（用户 2026-12-31 规则）
+    _maybe_end_unable_to_give(
+        f"无法提交物品（{names}）：给与面板无可交物品且庭院打造/灵力打造"
+        f"均失败（{info}）")
     return True
 
 

@@ -422,6 +422,34 @@ def test_run_loop_week_done_dialog_marks_week_and_ends(monkeypatch):
                for lv, m in logs)
     assert not any("本轮完成" in m for _lv, m in logs)
 
+    # ③ 无法提交物品（背包没有且庭院/灵力打造均失败，开关默认打开）：
+    # follow 回调抛出的 GiveItemUnavailable 被 run_loop 捕获 → 结束本次
+    # 300环（清战斗计划、ERROR 留痕），不再原地无限重试
+    logs.clear()
+    follow_calls.clear()
+    claim_calls.clear()
+    _prep_run_loop(monkeypatch,
+                   ("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成"),
+                   follow_calls, claim_calls)
+    monkeypatch.setitem(sb._RING_STATE, "active", True)
+    cleared = []
+    monkeypatch.setattr(sb.battle_lib, "clear_battle_plan",
+                        lambda: cleared.append(1) or None)
+    monkeypatch.setattr(sb, "log",
+                        lambda msg, level="SYS": logs.append((level, msg)))
+
+    def _follow_raise(win, title, **kwargs):
+        raise sb.GiveItemUnavailable(
+            "无法提交物品「灵宝天威印」：背包没有且庭院打造与灵力打造"
+            "均失败（灵力不足：当前灵力 100，需要 14745）")
+
+    monkeypatch.setattr(sb, "follow_task", _follow_raise)
+    ret = sb.run_loop(object())
+    assert "结束300环任务" in ret and "灵宝天威印" in ret
+    assert sb._RING_STATE["active"] is False
+    assert len(cleared) == 2  # 跟踪前一次 + 结束任务时一次
+    assert any(lv == "ERROR" and "结束任务" in m for lv, m in logs)
+
 
 # ---- 环数刷新止损（用户 2026-11-28：寻路不刷新 + 战斗中立即放弃） ----
 
@@ -663,6 +691,8 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     assert lc.find_item("不存在的物品") is None
 
     monkeypatch.setattr(sb, "log", lambda *a, **k: None)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_craft_fail_end",
+                        lambda: True)
     monkeypatch.setattr(sb.task_tracker, "track_task",
                         lambda *a, **k: (True, "ok"))
     monkeypatch.setattr(sb, "COURTYARD_CRAFT_ATTEMPTS", 1)
@@ -838,7 +868,8 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
                         lambda: True)
     sb._courtyard_craft_guard_impl(None, items, None)
     assert calls == ["灵宝天威印"]
-    # 灵力关 → 只走庭院（庭院失败也不走灵力兜底）
+    # 灵力关 → 只走庭院（庭院失败也不走灵力兜底）；背包没有 + 庭院
+    # 失败 → 默认打开的「无法提交物品时结束任务」开关触发结束任务
     calls.clear()
     called_cy = []
     sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
@@ -849,7 +880,8 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     monkeypatch.setattr(sb.courtyard_craft, "craft_item",
                         lambda win, name, prefix="":
                         called_cy.append(name) or (False, "灵气不足"))
-    sb._courtyard_craft_guard_impl(None, items, None)
+    with pytest.raises(sb.GiveItemUnavailable):
+        sb._courtyard_craft_guard_impl(None, items, None)
     assert called_cy == ["灵宝天威印"] and calls == []
     # 都关 → 跳过打造（不调任何 craft_item）
     called_cy.clear()
@@ -1368,3 +1400,58 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
     sb._extra_dialog_handler(object(), items_panel, object())
     assert len(lv_fb) == 1 and sb._CRAFT_TASK_STATE["done"] is False
+
+    # ⑩ 无法提交物品时结束任务开关（用户 2026-12-31，默认打开）：
+    # 背包没有 + 庭院打造失败 + 灵力打造失败 → 抛 GiveItemUnavailable
+    # 结束本次 300环（由 run_loop 捕获）；开关关闭保持旧行为继续重试。
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb, "_lingli_bag_precheck",
+                        lambda *a, **k: (False, "背包未找到「灵宝天威印」"))
+    cy_fail, ll_fail = [], []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "craft_item",
+        lambda win, name, prefix="":
+        cy_fail.append(name)
+        or (False, "灵气不足：所需灵气 3000，灵气储存量 1000"))
+    monkeypatch.setattr(
+        sb.lingli_craft, "craft_item",
+        lambda win, name, prefix="":
+        ll_fail.append(name)
+        or (False, "灵力不足：当前灵力 100，需要 14745（灵宝天威印）"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    with pytest.raises(sb.GiveItemUnavailable) as ei:
+        sb._courtyard_craft_guard_impl(None, items, None)
+    assert cy_fail == ["灵宝天威印"] and ll_fail == ["灵宝天威印"]
+    assert "背包没有" in str(ei.value) and "灵力不足" in str(ei.value)
+    assert "庭院打造与灵力打造均失败" in str(ei.value)
+    assert sb._CRAFT_TASK_STATE["done"] is False
+    # 开关关闭 → 旧行为：不结束任务，失败计数累加继续跟踪重试
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_craft_fail_end",
+                        lambda: False)
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard_impl(None, items, None)
+    assert sb._CRAFT_TASK_STATE["done"] is False
+    assert sb._CRAFT_TASK_STATE["fails"] == 1
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_craft_fail_end",
+                        lambda: True)
+    # 背包预检无法判定（None，如未登记图标模板）不提前结束：防背包其实
+    # 有货时误结束任务，交后续给与面板/兜底确认
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_item",
+                        lambda *a, **k: (None, "未登记背包图标模板"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard_impl(None, items, None)
+    assert sb._CRAFT_TASK_STATE["done"] is False
+    monkeypatch.setattr(sb.courtyard_craft, "bag_has_item",
+                        lambda *a, **k: (False, "无"))
+    # 给与面板兜底：面板无可交物品且全部打造路线失败 → 直接结束任务
+    monkeypatch.setattr(sb.give_flow, "close_choice_panel",
+                        lambda win, prefix="": True)
+    sb._CHOICE_CRAFT_STATE.update(key=None, done=False, fails=0, last_try=0.0)
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    offers_one = [sb.task_info.GiveOffer(name="灵宝天威印", honor=7)]
+    with pytest.raises(sb.GiveItemUnavailable) as ei2:
+        sb._choice_craft_fallback(None, offers_one, "殷丞相")
+    assert "给与面板无可交物品" in str(ei2.value)

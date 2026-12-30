@@ -166,6 +166,10 @@ def test_probe_role_unbound_without_any_game_window(monkeypatch):
     2026-11-19 用户反馈：此前无窗口时沿用绑定记录，面板会继续展示
     上一次绑定角色的方案列表/进度/成就；绑定记录保留，游戏重新打开
     后按绑定恢复该角色。
+
+    2026-12-30 用户反馈（多窗口模式）：窗口在登录界面 / 被顶号（不存在
+    已登录窗口）时成就页同样不得展示上一个角色的数据——get_task_stats
+    按注册表选中行登录态取角色，无已登录窗口 → _default 空统计。
     """
     from src.device import game
     monkeypatch.setattr(
@@ -175,5 +179,39 @@ def test_probe_role_unbound_without_any_game_window(monkeypatch):
     monkeypatch.setattr(game, "find_bound_window", lambda: None)
     monkeypatch.setattr(game, "find_main_window", lambda: None)
     assert _ORIGINAL_PROBE() is None
+
+    from src.app import control_window, window_registry
+    from src.core import debug_overlay
+    read_roles = []
+
+    def _fake_read(role=None):
+        read_roles.append(role)
+        return {"total": {"rounds": 3, "battles": 0, "seconds": 60,
+                          "modes": {}}, "daily": {}, "session": None}
+
+    monkeypatch.setattr(control_window.game, "list_main_window_infos",
+                        lambda: [])
+    monkeypatch.setattr(debug_overlay, "read_task_stats", _fake_read)
+    # 统计文件按显式角色取路径：_default 不会回落到上一个角色目录
+    assert debug_overlay._stats_path("_default").parent.name == "_default"
+    assert debug_overlay._stats_path("111").parent.name == "111"
+
+    # 窗口未登录（登录界面 / 被顶号）或标题无 ID（无选中行）：未绑定
+    for rows in ([{"role_id": "111", "label": "一生所爱甲",
+                   "logged_in": False, "selected": True}],
+                 [{"role_id": None, "logged_in": False, "selected": False}]):
+        monkeypatch.setattr(window_registry, "list_rows",
+                            lambda infos=None, _rows=rows: {"rows": _rows})
+        data = control_window.ControlWindow.get_task_stats(object())
+        assert read_roles[-1] == user_data.DEFAULT_ROLE == "_default"
+        assert data["role"] == {"id": "_default", "label": ""}
+
+    # 选中窗口已登录：按该角色读取统计数据
+    monkeypatch.setattr(window_registry, "list_rows", lambda infos=None: {
+        "rows": [{"role_id": "111", "label": "一生所爱甲",
+                  "logged_in": True, "selected": True}]})
+    data = control_window.ControlWindow.get_task_stats(object())
+    assert read_roles[-1] == "111"
+    assert data["role"] == {"id": "111", "label": "一生所爱甲"}
 
 

@@ -429,6 +429,13 @@
             box-shadow: 0 1px 2px rgba(16, 40, 68, 0.06), 0 8px 18px -14px rgba(16, 40, 68, 0.28);
         }
         .nav-item.active svg { color: var(--accent); }
+        /* 导航红点：有新版本时「系统」项右上角提示（更新或跳过后隐藏） */
+        .nav-dot {
+            display: none; position: absolute; top: 8px; right: 10px; z-index: 3;
+            width: 7px; height: 7px; border-radius: 50%;
+            background: var(--danger); pointer-events: none;
+        }
+        .nav-dot.show { display: block; }
         /* 表镜无色切割 1px 45° 高光棱（Scheme C：静透明，动追光由 .lg-trace + --mx/--my 驱动） */
         .lg-rim { position: relative; }
         .lg-rim::before, .nav-item::before, .btn-primary::before,
@@ -675,7 +682,6 @@
         .gate-update-msg { font-size: 11px; line-height: 1.5; color: var(--text-dim); }
         .gate-update-msg.error { color: var(--danger-text); }
         .gate-update-msg:empty { display: none; }
-        .gate-update-notes { max-height: 118px; font-size: 11px; }
         .device-code-block { display: flex; flex-direction: column; gap: 6px; }
         .device-code-sm { font-size: 11px; }
         /* 未激活：左侧导航置灰并禁止进入 */
@@ -723,6 +729,28 @@
             margin: 4px 0; padding: 2px 8px;
             border-left: 2px solid var(--border2); color: var(--text-dim);
         }
+        /* ---- 软件更新弹窗（检查更新发现新版本：启动检查 / 系统页 / 激活页共用） ----
+           复用 .af-modal/.af-dialog 毛玻璃浮层；仅补齐更新说明、提示行与进度条 */
+        .update-dialog { max-width: 480px; }
+        .update-dialog-notes { max-height: 180px; margin-top: 0; }
+        .update-dialog-msg {
+            min-height: 17px; font-size: 11.5px; line-height: 1.5;
+            color: var(--text-dim); font-family: var(--font-sans);
+        }
+        .update-dialog-msg.error { color: var(--danger-text); }
+        .update-dialog-msg.armed { color: var(--gold); }
+        .update-dialog-msg:empty { display: none; }
+        .update-dialog-progress { display: flex; flex-direction: column; gap: 8px; }
+        .update-dialog-progress-track {
+            height: 6px; border-radius: var(--r-pill); background: var(--inner-tint);
+            border: 1px solid var(--border); overflow: hidden;
+        }
+        .update-dialog-progress-track > i {
+            display: block; height: 100%; width: 0; background: var(--accent);
+            transition: width 0.2s linear;
+        }
+        .update-dialog-progress-text { font-size: 11.5px; color: var(--text-dim); }
+        .af-dialog-foot .update-btn-skip { margin-right: auto; }
         .group-sub { color: var(--text-dim); font-size: 12.5px; font-family: var(--font-sans); }
         /* 缺人喊话内容编辑（任务专属设置）：左标签 + 右输入框同行，
            回车保存（无需保存按钮） */
@@ -2534,6 +2562,7 @@
             <div class="nav-item" data-page="system">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
                 <span>系 统</span>
+                <i class="nav-dot" id="nav-system-dot" aria-hidden="true"></i>
             </div>
             <div class="nav-item" data-page="diag" id="nav-diag" style="display:none">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
@@ -2690,8 +2719,6 @@
                     <div class="gate-foot-row">
                         <span>激活后解锁全部任务功能</span>
                         <div class="gate-foot-actions">
-                            <button class="btn-sm" id="gate-update-apply"
-                                    onclick="gateStartUpdate()" style="display:none">立即更新</button>
                             <button class="btn-sm" id="gate-update-check"
                                     onclick="gateCheckUpdate()">检查更新</button>
                         </div>
@@ -2701,7 +2728,6 @@
                               role="status" aria-live="polite"></span>
                     </div>
                 </div>
-                <div class="update-notes gate-update-notes" id="gate-update-notes" style="display:none"></div>
                 <div class="gate-update-progress" id="gate-update-progress-row" style="display:none">
                     <div id="gate-update-progress-bar"></div>
                 </div>
@@ -2987,6 +3013,37 @@
                 </div>
                 <div class="af-dialog-foot">
                     <button type="button" class="btn-sm" onclick="closeSchemeModal()">关闭</button>
+                </div>
+            </div>
+        </div>
+        <!-- ============ 软件更新弹窗（检查更新发现新版本：启动检查 / 系统页 / 激活页共用） ============ -->
+        <div class="af-modal" id="update-modal" hidden onclick="updateModalBackdropClick(event)">
+            <div class="af-dialog update-dialog" id="update-dialog" role="dialog" aria-modal="true"
+                 aria-labelledby="update-dialog-title" tabindex="-1">
+                <div class="af-dialog-head">
+                    <div class="af-dialog-heading">
+                        <span class="af-dialog-title" id="update-dialog-title">发现新版本</span>
+                        <span class="af-dialog-sub" id="update-dialog-sub"></span>
+                    </div>
+                    <button type="button" class="title-icon-btn" id="update-modal-close"
+                            onclick="closeUpdateModal()" title="关闭" aria-label="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                             stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                    </button>
+                </div>
+                <div class="af-dialog-body">
+                    <div class="update-notes update-dialog-notes" id="update-dialog-notes" style="display:none"></div>
+                    <div class="update-dialog-msg" id="update-dialog-msg" role="status" aria-live="polite"></div>
+                    <div class="update-dialog-progress" id="update-dialog-progress-row" style="display:none">
+                        <div class="update-dialog-progress-track"><i id="update-dialog-progress-bar"></i></div>
+                        <span class="update-dialog-progress-text" id="update-dialog-progress-text"></span>
+                    </div>
+                </div>
+                <div class="af-dialog-foot">
+                    <button type="button" class="btn-sm update-btn-skip" id="update-dialog-skip"
+                            onclick="skipUpdateFromModal()">跳过当前版本</button>
+                    <button type="button" class="btn-sm btn-primary" id="update-dialog-apply"
+                            onclick="applyUpdateFromModal()">立即更新</button>
                 </div>
             </div>
         </div>
@@ -3899,6 +3956,11 @@
                         <span class="switch-track"></span>
                         <span>灵力打造（庭院不可打造/失败时去老君丹房周易灵力打造，耗灵力；默认开启）</span>
                     </label>
+                    <label class="switch-row">
+                        <input type="checkbox" id="sanbaihuan-craft-fail-end">
+                        <span class="switch-track"></span>
+                        <span>无法提交物品时结束任务（背包没有且庭院打造/灵力打造均失败时自动结束300环任务；默认开启）</span>
+                    </label>
                 </div>
             </div>
             <div class="task-card" data-mode="仅战斗">
@@ -4236,8 +4298,6 @@
                     <div class="group-ctrl">
                         <span class="group-sub" id="update-status">-</span>
                         <button class="btn-sm" id="btn-update-check" onclick="checkUpdate()">检查更新</button>
-                        <button class="btn-sm" id="btn-update-apply" onclick="startUpdate()" style="display:none">立即更新</button>
-                        <button class="btn-sm" id="btn-update-skip" onclick="skipUpdate()" style="display:none">跳过此版本</button>
                     </div>
                 </div>
                 <div class="group-row" id="update-progress-row" style="display:none">
@@ -4249,7 +4309,6 @@
                     </div>
                 </div>
                 <div class="group-hint" id="update-msg"></div>
-                <div class="update-notes" id="update-notes" style="display:none"></div>
                 <label class="switch-row">
                     <input type="checkbox" id="update-auto-check">
                     <span class="switch-track"></span>
@@ -5248,6 +5307,7 @@
     const giveHonorHighFirst = document.getElementById('give-honor-high-first');
     const sanbaihuanCourtyardCraft = document.getElementById('sanbaihuan-courtyard-craft');
     const sanbaihuanLingliCraft = document.getElementById('sanbaihuan-lingli-craft');
+    const sanbaihuanCraftFailEnd = document.getElementById('sanbaihuan-craft-fail-end');
     const debugOverlay = document.getElementById('debug-overlay');
     const debugCard = document.getElementById('debug-card');  // 「显示与调试」卡片（默认隐藏，连点版本号解锁）
     const devTools = document.getElementById('nav-diag');  // 调试信息开关控制「诊断」导航显隐
@@ -5568,9 +5628,7 @@
     const gateCode = document.getElementById('gate-code');
     const gateUpdateStatus = document.getElementById('gate-update-status');
     const gateUpdateStatusRow = document.getElementById('gate-update-status-row');
-    const gateUpdateApply = document.getElementById('gate-update-apply');
     const gateUpdateCheck = document.getElementById('gate-update-check');
-    const gateUpdateNotes = document.getElementById('gate-update-notes');
     const gateUpdateProgressRow = document.getElementById('gate-update-progress-row');
     const gateUpdateProgressBar = document.getElementById('gate-update-progress-bar');
     const gateUpdateMsg = document.getElementById('gate-update-msg');
@@ -5603,17 +5661,34 @@
     const sidebarToggle = document.getElementById('sidebar-toggle');
     const windowPinBtn = document.getElementById('window-pin');
     const aboutVersionEl = document.getElementById('about-version');
-    // 软件更新（系统页「关于」）
+    // 软件更新（系统页「关于」：状态 + 检查更新；更新日志/操作按钮在弹窗内）
     const updateStatusEl = document.getElementById('update-status');
     const updateMsgEl = document.getElementById('update-msg');
-    const updateNotesEl = document.getElementById('update-notes');
     const updateProgressRow = document.getElementById('update-progress-row');
     const updateProgressBar = document.getElementById('update-progress-bar');
     const btnUpdateCheck = document.getElementById('btn-update-check');
-    const btnUpdateApply = document.getElementById('btn-update-apply');
-    const btnUpdateSkip = document.getElementById('btn-update-skip');
     const updateAutoCheck = document.getElementById('update-auto-check');
     let updateState = { status: 'idle' };
+    // 发现新版本弹窗（启动自动检查 / 系统页 / 激活页共用）
+    const updateModal = document.getElementById('update-modal');
+    const updateDialog = document.getElementById('update-dialog');
+    const updateDialogTitle = document.getElementById('update-dialog-title');
+    const updateDialogSub = document.getElementById('update-dialog-sub');
+    const updateDialogNotes = document.getElementById('update-dialog-notes');
+    const updateDialogMsg = document.getElementById('update-dialog-msg');
+    const updateDialogProgressRow = document.getElementById('update-dialog-progress-row');
+    const updateDialogProgressBar = document.getElementById('update-dialog-progress-bar');
+    const updateDialogProgressText = document.getElementById('update-dialog-progress-text');
+    const updateDialogSkip = document.getElementById('update-dialog-skip');
+    const updateDialogApply = document.getElementById('update-dialog-apply');
+    const navSystemDot = document.getElementById('nav-system-dot');
+    let updateModalOpen = false;
+    let updateModalReturnFocus = null;
+    let updateModalStopArm = false;
+    let updateModalArmTimer = null;
+    let updateModalApplyBusy = false;
+    let updateModalSkipBusy = false;
+    let updatePromptedVersion = null;
     const logDrawer = document.getElementById('log-drawer');
     const logBox = document.getElementById('dash-log-box');
     const logMeta = document.getElementById('log-meta');
@@ -8047,17 +8122,30 @@
     })();
 
     /* ============ 任务页双区交互（待选/已选 + 拖动排序 + 步进/手风琴） ============ */
-    // 手风琴展开态记忆（localStorage 键按任务模式）；preventDefault
-    // 阻断整卡点击切换，stopPropagation 双重保险
+    // 任务设置手风琴：同一时刻只保留一个展开（避免任务列表被撑得很长）；
+    // 展开态记忆到 localStorage（单键存当前展开的模式名）
+    const TASK_ACC_OPEN_KEY = 'task-acc-open';
+    function setTaskAccOpen(card, open) {
+        if (!card) return;
+        card.classList.toggle('open', open);
+        const btn = card.querySelector('.task-expand');
+        if (btn) btn.innerText = open ? '▴' : '▾';
+    }
+    // preventDefault 阻断整卡点击切换，stopPropagation 双重保险
     document.querySelectorAll('.task-expand').forEach(btn => {
         btn.addEventListener('click', e => {
             e.preventDefault();
             e.stopPropagation();
             const card = btn.closest('.task-card');
             const open = !card.classList.contains('open');
-            card.classList.toggle('open', open);
-            btn.innerText = open ? '▴' : '▾';
-            try { localStorage.setItem('task-acc-' + card.dataset.mode, open ? '1' : '0'); } catch (e) {}
+            // 先收起其他已展开的任务设置（已选/待选两区共用同一手风琴）
+            document.querySelectorAll('#page-task .task-card.open').forEach(other => {
+                if (other !== card) setTaskAccOpen(other, false);
+            });
+            setTaskAccOpen(card, open);
+            try {
+                localStorage.setItem(TASK_ACC_OPEN_KEY, open ? card.dataset.mode : '');
+            } catch (e) {}
         });
     });
 
@@ -8287,6 +8375,9 @@
         if (document.visibilityState === 'hidden') return;
         refreshGroupState();  // 导航入口全局可见，慢节奏兜底（启停已即时刷新）
         refreshRoleInfo();    // 换号检测：绑定窗口关闭后自动跟随实际窗口
+        // 成就页打开时顺带 5s 复核当前窗口登录态：未运行时 pollStatusTick
+        // 停摆，窗口关闭/登出后不能停在上一角色的数据上（2026-12-30）
+        if (pageIsActive('page-stats')) refreshStats();
     }
     setInterval(pollFleetTick, 5000);      // 舰队行状态 5s（签名不变不重建 DOM；2026-12-01 由 1s 放慢，启停/切窗仍即时刷新）
     setInterval(pollStatusTick, 1500);     // 成就页 1.5s
@@ -8867,6 +8958,10 @@
     sanbaihuanLingliCraft.addEventListener('change', () => {
         callPython('save_sanbaihuan_lingli_craft', sanbaihuanLingliCraft.checked);
     });
+    // 300环「无法提交物品时结束任务」：背包没有且庭院/灵力打造均失败 → 结束任务
+    sanbaihuanCraftFailEnd.addEventListener('change', () => {
+        callPython('save_sanbaihuan_craft_fail_end', sanbaihuanCraftFailEnd.checked);
+    });
 
     // 调试信息开关变更：立即保存（任务运行中切换后数秒生效），
     // 同时控制「诊断」导航入口显隐（默认关闭不展示）
@@ -9266,21 +9361,14 @@
         const m = updateState.manifest || {};
         const skipped = updateState.skipped_version || '';
         let text = '尚未检查';
-        let showApply = false, showSkip = false, showProgress = false;
+        let showProgress = false;
         updateMsgEl.innerText = updateState.error || '';
-        updateNotesEl.style.display = 'none';
         if (status === 'checking') {
             text = '正在检查…';
         } else if (status === 'up_to_date') {
             text = skipped ? ('已跳过 v' + skipped) : '已是最新版本';
         } else if (status === 'available') {
             text = '发现 v' + m.version + '（' + formatBytes(m.total_size) + '）';
-            showApply = true;
-            showSkip = !m.mandatory;
-            updateNotesEl.innerHTML = renderMarkdown(m.notes || '');
-            updateNotesEl.style.display = m.notes ? 'block' : 'none';
-            updateMsgEl.innerText = updateState.error
-                || '更新会保留 config.json、data/ 角色数据（设置/方案/成就/进度/高性能缓存）与日志；程序将自动重启。';
         } else if (status === 'downloading' || status === 'preparing') {
             const p = updateState.progress || {};
             text = (p.stage === 'extracting' ? '解压中' : '下载中') + ' ' + (p.percent || 0) + '%';
@@ -9295,13 +9383,11 @@
             text = '检查失败';
         }
         updateStatusEl.innerText = text;
-        btnUpdateApply.style.display = showApply ? '' : 'none';
-        btnUpdateSkip.style.display = showSkip ? '' : 'none';
         const busy = ['downloading', 'preparing', 'stopping', 'applying'].includes(status);
         btnUpdateCheck.style.display = busy ? 'none' : '';
         btnUpdateCheck.disabled = status === 'checking';
         updateProgressRow.style.display = showProgress ? 'flex' : 'none';
-        // 侧边栏版本号：有新版本时高亮提示
+        // 侧边栏版本号与「系统」导航红点：有新版本时高亮提示
         if (status === 'available') {
             appVersionEl.style.color = 'var(--gold)';
             appVersionEl.title = '有新版本 v' + m.version;
@@ -9309,42 +9395,22 @@
             appVersionEl.style.color = '';
             appVersionEl.title = '';
         }
+        if (navSystemDot) navSystemDot.classList.toggle('show', status === 'available');
         // 激活页更新入口：未激活也能检查/更新，避免旧版本卡死。
-        // 可更新时不显示「发现新版本」文案：立即更新按钮 + 更新日志标题
-        // （含版本号）已经表达清楚；只保留检查中/已最新/失败/进度状态。
-        const gateText = (status === 'idle' || status === 'available') ? '' : text;
+        // 更新日志与「立即更新 / 跳过」按钮统一在发现新版本弹窗里，此处只留
+        // 检查按钮 + 状态文案（含发现新版本 / 进度 / 结果）。
+        const gateText = status === 'idle' ? '' : text;
         if (gateUpdateStatus) {
             gateUpdateStatus.innerText = gateText;
             gateUpdateStatus.classList.toggle('error', status === 'error');
+            gateUpdateStatus.classList.toggle('available', status === 'available');
         }
         if (gateUpdateStatusRow) {
             gateUpdateStatusRow.style.display = gateText ? 'flex' : 'none';
         }
-        if (gateUpdateApply) {
-            gateUpdateApply.style.display = showApply ? '' : 'none';
-            gateUpdateApply.disabled = busy;
-        }
         if (gateUpdateCheck) {
             gateUpdateCheck.style.display = busy ? 'none' : '';
             gateUpdateCheck.disabled = status === 'checking';
-        }
-        if (gateUpdateNotes) {
-            if (status === 'available') {
-                const version = String(m.version || '');
-                const safeVersion = version.replace(/[&<>"']/g, c => ({
-                    '&': '&amp;', '<': '&lt;', '>': '&gt;',
-                    '"': '&quot;', "'": '&#39;'
-                }[c]));
-                const notesHtml = renderMarkdown(m.notes || '');
-                const header = safeVersion
-                    ? ('<h3>v' + safeVersion + ' 更新日志</h3>') : '';
-                gateUpdateNotes.innerHTML = header + notesHtml;
-                gateUpdateNotes.style.display =
-                    (header || notesHtml) ? 'block' : 'none';
-            } else {
-                gateUpdateNotes.innerHTML = '';
-                gateUpdateNotes.style.display = 'none';
-            }
         }
         if (gateUpdateProgressRow) {
             gateUpdateProgressRow.style.display = showProgress ? 'block' : 'none';
@@ -9355,6 +9421,23 @@
                     ? '更新会保留配置与角色数据，完成后自动重启'
                     : '');
             gateUpdateMsg.classList.toggle('error', !!updateState.error);
+        }
+        // 发现新版本 → 弹窗提示（启动自动检查 / 系统页 / 激活页手动检查共用；
+        // 每次检测到新版本只自动弹一次，关闭弹窗不丢失状态，再次检查可重新弹出）
+        if (status === 'available') {
+            const verKey = String(m.version || '');
+            if (verKey && updatePromptedVersion !== verKey) {
+                updatePromptedVersion = verKey;
+                openUpdateModal(updateState);
+            } else if (updateModalOpen) {
+                renderUpdateModal(updateState);
+            }
+        } else {
+            updatePromptedVersion = null;
+            if (updateModalOpen) {
+                if (busy) renderUpdateModal(updateState);
+                else closeUpdateModal();
+            }
         }
     }
 
@@ -9369,6 +9452,187 @@
         if (gateUpdateProgressBar) gateUpdateProgressBar.style.width = percent + '%';
         if (gateUpdateStatus) gateUpdateStatus.innerText = stageText + ' ' + percent + '%';
         if (gateUpdateStatusRow) gateUpdateStatusRow.style.display = 'flex';
+        // 更新弹窗进度同步（弹窗打开且处于进度态时）
+        if (updateModalOpen && updateDialogProgressRow
+                && updateDialogProgressRow.style.display !== 'none') {
+            if (updateDialogProgressBar) updateDialogProgressBar.style.width = percent + '%';
+            if (updateDialogProgressText) updateDialogProgressText.innerText = stageText + ' ' + percent + '%';
+        }
+    }
+
+    /* ---- 发现新版本弹窗（自动检查 / 系统页手动检查 / 激活页检查共用） ---- */
+    function updateModalBusy(status) {
+        return ['downloading', 'preparing', 'stopping', 'applying'].includes(status);
+    }
+
+    function updateDialogShowMsg(text, kind) {
+        if (!updateDialogMsg) return;
+        updateDialogMsg.innerText = text || '';
+        updateDialogMsg.classList.toggle('error', kind === 'error');
+        updateDialogMsg.classList.toggle('armed', kind === 'armed');
+    }
+
+    function openUpdateModal(st) {
+        if (!updateModal) return;
+        if (!updateModalOpen) {
+            updateModalReturnFocus = document.activeElement;
+            updateModalOpen = true;
+            updateModal.hidden = false;
+        }
+        updateModalStopArm = false;
+        if (updateModalArmTimer) { clearTimeout(updateModalArmTimer); updateModalArmTimer = null; }
+        renderUpdateModal(st || updateState);
+        setTimeout(function () {
+            try {
+                const target = (updateDialogApply && updateDialogApply.style.display !== 'none')
+                    ? updateDialogApply : (updateDialog || updateModal);
+                if (target && target.focus) target.focus();
+            } catch (e) {}
+        }, 0);
+    }
+
+    function closeUpdateModal() {
+        if (!updateModal || !updateModalOpen) return;
+        updateModalOpen = false;
+        updateModalStopArm = false;
+        if (updateModalArmTimer) { clearTimeout(updateModalArmTimer); updateModalArmTimer = null; }
+        updateModal.hidden = true;
+        if (updateDialogApply) updateDialogApply.innerText = '立即更新';
+        const target = updateModalReturnFocus;
+        updateModalReturnFocus = null;
+        if (target && target.focus) {
+            try { target.focus(); } catch (e) {}
+        }
+    }
+
+    function updateModalBackdropClick(ev) {
+        if (ev && ev.target === updateModal) closeUpdateModal();
+    }
+
+    document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && updateModalOpen) {
+            ev.preventDefault();
+            closeUpdateModal();
+        }
+    });
+
+    function renderUpdateModal(st) {
+        if (!updateModalOpen) return;
+        const state = st || updateState || { status: 'idle' };
+        const status = state.status || 'idle';
+        const m = state.manifest || {};
+        const version = String(m.version || '');
+        const busy = updateModalBusy(status);
+        updateDialogTitle.innerText = version ? ('发现新版本 v' + version) : '发现新版本';
+        const subParts = [];
+        if (state.current) subParts.push('当前版本 v' + state.current);
+        if (m.total_size) subParts.push('安装包 ' + formatBytes(m.total_size));
+        if (m.mandatory) subParts.push('强制更新');
+        updateDialogSub.innerText = subParts.join(' · ');
+        const notes = m.notes || '';
+        if (notes) {
+            updateDialogNotes.innerHTML = renderMarkdown(notes);
+            updateDialogNotes.style.display = 'block';
+        } else {
+            updateDialogNotes.innerHTML = '';
+            updateDialogNotes.style.display = 'none';
+        }
+        updateDialogProgressRow.style.display = busy ? '' : 'none';
+        if (busy) {
+            const p = state.progress || {};
+            const percent = Math.max(0, Math.min(100, p.percent || 0));
+            updateDialogProgressBar.style.width = percent + '%';
+            let stageText;
+            if (status === 'stopping') stageText = '正在停止任务…';
+            else if (status === 'applying') stageText = '正在应用更新，程序即将重启…';
+            else stageText = (p.stage === 'extracting' ? '解压中' : '下载中') + ' ' + percent + '%';
+            updateDialogProgressText.innerText = stageText;
+        }
+        const showApply = status === 'available';
+        const showSkip = showApply && !m.mandatory;
+        updateDialogApply.style.display = showApply ? '' : 'none';
+        updateDialogApply.disabled = !showApply || busy || updateModalApplyBusy;
+        if (!updateModalStopArm) updateDialogApply.innerText = '立即更新';
+        updateDialogSkip.style.display = showSkip ? '' : 'none';
+        updateDialogSkip.disabled = busy || updateModalSkipBusy;
+        if (state.error) {
+            updateDialogShowMsg(state.error, 'error');
+        } else if (updateModalStopArm) {
+            updateDialogShowMsg('任务正在运行，再次点击「立即更新」将先停止任务并重启程序', 'armed');
+        } else if (status === 'available') {
+            updateDialogShowMsg(m.mandatory
+                ? '此版本为强制更新，更新完成后程序将自动重启。'
+                : '更新会保留配置与角色数据，完成后程序自动重启。', '');
+        } else if (busy) {
+            updateDialogShowMsg('更新过程中请勿关闭程序。', '');
+        } else {
+            updateDialogShowMsg('', '');
+        }
+    }
+
+    async function applyUpdateFromModal() {
+        if (!updateModalOpen || updateModalApplyBusy
+                || !updateState || updateState.status !== 'available') return;
+        updateModalApplyBusy = true;
+        updateDialogApply.disabled = true;
+        let r = null;
+        try {
+            r = await callPython('start_update', updateModalStopArm);
+        } catch (e) {
+            updateModalApplyBusy = false;
+            if (updateModalOpen) renderUpdateModal(updateState);
+            updateDialogShowMsg('无法开始更新：' + e, 'error');
+            return;
+        }
+        updateModalApplyBusy = false;
+        if (!r) {
+            if (updateModalOpen) renderUpdateModal(updateState);
+            return;
+        }
+        if (r.status === 'need_stop') {
+            updateModalStopArm = true;
+            updateDialogApply.innerText = '确认停止任务并更新？';
+            if (updateModalArmTimer) clearTimeout(updateModalArmTimer);
+            updateModalArmTimer = setTimeout(function () {
+                updateModalArmTimer = null;
+                updateModalStopArm = false;
+                if (!updateModalOpen) return;
+                updateDialogApply.innerText = '立即更新';
+                renderUpdateModal(updateState);
+            }, 3000);
+            renderUpdateModal(updateState);
+            return;
+        }
+        updateModalStopArm = false;
+        if (updateModalArmTimer) { clearTimeout(updateModalArmTimer); updateModalArmTimer = null; }
+        if (!updateModalOpen) return;
+        renderUpdateModal(updateState);
+        if (r.status !== 'started') {
+            // 源码运行 / 更新正在进行 / 更新助手已启动等：弹窗内直接说明
+            updateDialogShowMsg(r.msg || '无法开始更新', 'error');
+        }
+    }
+
+    async function skipUpdateFromModal() {
+        if (updateModalSkipBusy || !updateState || updateState.status !== 'available') return;
+        const m = updateState.manifest || {};
+        if (m.mandatory) return;
+        updateModalSkipBusy = true;
+        updateDialogSkip.disabled = true;
+        try {
+            const r = await callPython('skip_update_version', String(m.version || ''));
+            if (r && r.status === 'error') {
+                updateDialogShowMsg(r.msg || '操作失败', 'error');
+            } else {
+                if (r && r.status) renderUpdateState(r);
+                closeUpdateModal();
+            }
+        } catch (e) {
+            updateDialogShowMsg('操作失败：' + e, 'error');
+        } finally {
+            updateModalSkipBusy = false;
+            if (updateDialogSkip) updateDialogSkip.disabled = false;
+        }
     }
 
     // 激活页「检查更新」：复用系统页同一后端链路；未激活也可用
@@ -9393,32 +9657,6 @@
         }
     }
 
-    // 激活页「立即更新」：任务运行中二次确认（与系统页同一交互）
-    let gateUpdateStopArm = false;
-    async function gateStartUpdate() {
-        let r = await callPython('start_update', gateUpdateStopArm);
-        if (!r) return;
-        if (r.status === 'need_stop') {
-            gateUpdateStopArm = true;
-            if (gateUpdateApply) gateUpdateApply.innerText = '确认停止任务并更新？';
-            if (gateUpdateMsg) {
-                gateUpdateMsg.innerText = r.msg || '任务正在运行，更新会先停止任务并重启程序。';
-                gateUpdateMsg.classList.add('error');
-            }
-            setTimeout(() => {
-                gateUpdateStopArm = false;
-                if (gateUpdateApply) gateUpdateApply.innerText = '立即更新';
-            }, 3000);
-            return;
-        }
-        gateUpdateStopArm = false;
-        if (gateUpdateApply) gateUpdateApply.innerText = '立即更新';
-        if (r.status === 'error' && gateUpdateMsg) {
-            gateUpdateMsg.innerText = r.msg || '无法开始更新';
-            gateUpdateMsg.classList.add('error');
-        }
-    }
-
     async function checkUpdate() {
         btnUpdateCheck.disabled = true;
         updateMsgEl.innerText = '';
@@ -9432,37 +9670,6 @@
             if ((updateState.status || '') !== 'checking') {
                 btnUpdateCheck.disabled = false;
             }
-        }
-    }
-
-    // 任务运行中更新：第一次点击进入「确认停止任务」态，3 秒内再点一次
-    // 才真正开始（与解绑/删除方案的二次确认交互一致；不使用 window.confirm，
-    // 避免不同 WebView2 版本对 JS 对话框支持不一致）。
-    let updateStopArm = false;
-    async function startUpdate() {
-        let r = await callPython('start_update', updateStopArm);
-        if (!r) return;
-        if (r.status === 'need_stop') {
-            updateStopArm = true;
-            btnUpdateApply.innerText = '确认停止任务并更新？';
-            updateMsgEl.innerText = r.msg || '任务正在运行，更新会先停止任务并重启程序。';
-            setTimeout(() => {
-                updateStopArm = false;
-                btnUpdateApply.innerText = '立即更新';
-            }, 3000);
-            return;
-        }
-        updateStopArm = false;
-        btnUpdateApply.innerText = '立即更新';
-        if (r.status === 'error') {
-            updateMsgEl.innerText = r.msg || '无法开始更新';
-        }
-    }
-
-    async function skipUpdate() {
-        const r = await callPython('skip_update_version', null);
-        if (r && r.status === 'error') {
-            updateMsgEl.innerText = r.msg || '操作失败';
         }
     }
 
@@ -9509,13 +9716,15 @@
         }
     }
 
-    // 更新日志链接：拦截导航（webview 内点击会跳离面板），交给系统浏览器
-    updateNotesEl.addEventListener('click', (ev) => {
-        const a = ev.target && ev.target.closest ? ev.target.closest('a') : null;
-        if (!a) return;
-        ev.preventDefault();
-        openExternal(a.getAttribute('href') || '');
-    });
+    // 更新日志链接（弹窗内）：拦截导航（webview 内点击会跳离面板），交给系统浏览器
+    if (updateDialogNotes) {
+        updateDialogNotes.addEventListener('click', (ev) => {
+            const a = ev.target && ev.target.closest ? ev.target.closest('a') : null;
+            if (!a) return;
+            ev.preventDefault();
+            openExternal(a.getAttribute('href') || '');
+        });
+    }
 
     /* ================= 自动收尾（运行页胶囊入口 + 设置弹窗：退出游戏 / 关机） ================= */
     function _autoFinishTwo(n) { return String(n).padStart(2, '0'); }
@@ -10099,6 +10308,7 @@
         giveHonorHighFirst.checked = !!info.give_honor_high_first;
         sanbaihuanCourtyardCraft.checked = !!info.sanbaihuan_courtyard_craft;
         sanbaihuanLingliCraft.checked = !!info.sanbaihuan_lingli_craft;
+        sanbaihuanCraftFailEnd.checked = !!info.sanbaihuan_craft_fail_end;
         debugOverlay.checked = !!info.debug_overlay;
         // 「显示与调试」卡片：已解锁或调试信息已开时展示（升级用户
         // config.json 只有 debug_overlay=true，卡片须一并出现才能关闭）
@@ -10376,13 +10586,26 @@
                 el.checked = xl.races.includes(el.value);
             });
         }
-        // 手风琴展开态恢复（localStorage）
+        // 手风琴展开态恢复（localStorage）：只恢复一张（旧版逐卡键可能记住
+        // 多张展开，迁移时按 DOM 顺序取第一张），保持任务列表紧凑
+        let openMode = null;
+        try { openMode = localStorage.getItem(TASK_ACC_OPEN_KEY); } catch (e) { openMode = ''; }
+        if (openMode === null) {
+            openMode = '';
+            document.querySelectorAll('.task-expand').forEach(btn => {
+                if (openMode) return;
+                const c = btn.closest('.task-card');
+                try {
+                    if (localStorage.getItem('task-acc-' + c.dataset.mode) === '1') {
+                        openMode = c.dataset.mode;
+                    }
+                } catch (e) {}
+            });
+            try { localStorage.setItem(TASK_ACC_OPEN_KEY, openMode); } catch (e) {}
+        }
         document.querySelectorAll('.task-expand').forEach(btn => {
             const card = btn.closest('.task-card');
-            let open = false;
-            try { open = localStorage.getItem('task-acc-' + card.dataset.mode) === '1'; } catch (e) {}
-            card.classList.toggle('open', open);
-            btn.innerText = open ? '▴' : '▾';
+            setTaskAccOpen(card, card.dataset.mode === openMode);
         });
         update();  // 应用老板键文案（启动/停止按钮后缀）
         loadMapNavOptions();  // 诊断页地图下拉（异步填充，不阻塞首屏）

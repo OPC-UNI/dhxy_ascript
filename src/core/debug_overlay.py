@@ -273,9 +273,9 @@ def record_round():
     record_rounds(1)
 
 
-def _stats_path():
+def _stats_path(role=None):
     # 按角色隔离：data/<角色ID>/task_stats.json（2026-11-11）
-    return user_data.stats_path()
+    return user_data.stats_path(role)
 
 
 def _today_str():
@@ -305,10 +305,10 @@ def _ensure_day(data):
         data["daily"][day] = {"rounds": 0, "battles": 0, "seconds": 0, "modes": {}}
 
 
-def _stats_load():
+def _stats_load(role=None):
     """加载统计文件；缺失/损坏返回空结构（不清空不报错，前端呈现空态）。"""
     try:
-        path = _stats_path()
+        path = _stats_path(role)
         if not path.exists():
             return _empty_stats()
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -387,10 +387,12 @@ def _stats_tick(now):
         _stats_write(data)
 
 
-def read_task_stats():
+def read_task_stats(role=None):
     """统计报表数据（主进程控制窗口调用）：累计/各模式/最近 7 天/
-    最近一次会话快照。任务未运行或已停止时文件仍在，照常返回。"""
-    data = _stats_load()
+    最近一次会话快照。任务未运行或已停止时文件仍在，照常返回。
+    role 指定读取的角色目录（None = 当前角色；面板无已登录窗口时显式
+    传 _default 读空统计，不回显上一个角色的数据）。"""
+    data = _stats_load(role)
     days = sorted(data.get("daily", {}).keys())[-7:]
     return {"total": data.get("total", {}),
             "daily": {k: data["daily"][k] for k in days},

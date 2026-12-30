@@ -122,6 +122,7 @@ def _settings_spec():
         cw._GIVE_HONOR_HIGH_FIRST_KEY: True,
         cw._SANBAIHUAN_COURTYARD_CRAFT_KEY: True,
         cw._SANBAIHUAN_LINGLI_CRAFT_KEY: True,
+        cw._SANBAIHUAN_CRAFT_FAIL_END_KEY: True,
         **{key: cw.DEFAULT_THRESHOLD for key in cw._THRESHOLD_KEYS.values()},
         cw._BATTLE_KEYS["char"]: cw._DEFAULT_BATTLE["char"],
         cw._BATTLE_KEYS["beast"]: cw._DEFAULT_BATTLE["beast"],
@@ -260,6 +261,8 @@ def _snapshot_current():
         cw._GIVE_HONOR_HIGH_FIRST_KEY: cw.load_give_honor_high_first(),
         cw._SANBAIHUAN_COURTYARD_CRAFT_KEY: cw.load_sanbaihuan_courtyard_craft(),
         cw._SANBAIHUAN_LINGLI_CRAFT_KEY: cw.load_sanbaihuan_lingli_craft(),
+        cw._SANBAIHUAN_CRAFT_FAIL_END_KEY:
+            cw.load_sanbaihuan_craft_fail_end(),
         **{key: thresholds[name] for name, key in cw._THRESHOLD_KEYS.items()},
         cw._BATTLE_KEYS["char"]: battle["char"],
         cw._BATTLE_KEYS["beast"]: battle["beast"],

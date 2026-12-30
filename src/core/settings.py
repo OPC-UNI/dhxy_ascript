@@ -176,6 +176,10 @@ def save_give_honor_high_first(on):
 _SANBAIHUAN_COURTYARD_CRAFT_KEY = "sanbaihuan_courtyard_craft"
 # 灵力打造：老君丹房周易灵力打造 300环所需物品（耗时耗灵力）
 _SANBAIHUAN_LINGLI_CRAFT_KEY = "sanbaihuan_lingli_craft"
+# 无法提交物品时结束任务（用户 2026-12-31 规则，默认开启）：给与环背包
+# 没有任务物品且庭院打造/灵力打造均失败时，自动结束 300环任务
+# （不再原地无限重试）
+_SANBAIHUAN_CRAFT_FAIL_END_KEY = "sanbaihuan_craft_fail_end"
 
 
 def load_sanbaihuan_courtyard_craft():
@@ -197,6 +201,17 @@ def load_sanbaihuan_lingli_craft():
 def save_sanbaihuan_lingli_craft(on):
     """保存 300环灵力打造开关，返回操作结果。"""
     role_settings.set_value(_SANBAIHUAN_LINGLI_CRAFT_KEY, bool(on))
+    return {"status": "success"}
+
+
+def load_sanbaihuan_craft_fail_end():
+    """读取 300环「无法提交物品时结束任务」开关（首次默认开启）。"""
+    return bool(role_settings.get(_SANBAIHUAN_CRAFT_FAIL_END_KEY, True))
+
+
+def save_sanbaihuan_craft_fail_end(on):
+    """保存 300环「无法提交物品时结束任务」开关，返回操作结果。"""
+    role_settings.set_value(_SANBAIHUAN_CRAFT_FAIL_END_KEY, bool(on))
     return {"status": "success"}
 
 

@@ -102,6 +102,11 @@ class SettingsApiMixin(ControlHost):
         """300环设置变更：保存「灵力打造」开关状态（默认开启）。"""
         return settings_module.save_sanbaihuan_lingli_craft(on)
 
+    def save_sanbaihuan_craft_fail_end(self, on):
+        """300环设置变更：保存「无法提交物品时结束任务」开关状态
+        （默认开启）。"""
+        return settings_module.save_sanbaihuan_craft_fail_end(on)
+
     def save_wubei_auto_create_team(self, on):
         """五倍设置变更：保存自动创建队伍开关状态。"""
         return settings_module.save_wubei_auto_create_team(on)
