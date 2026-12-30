@@ -553,12 +553,18 @@ def test_choice_give_suspect_level_and_locked_craft_fallback(monkeypatch):
                         called.append(f"lingli:{name}")
                         or ((False, "灵力不足") if name == "11级装备"
                             else (True, "ok")))
+    reclicks = []
+    monkeypatch.setattr(sb.task_tracker, "track_task",
+                        lambda win, title, **k:
+                        reclicks.append((title, k.get("green_picker")))
+                        or (True, "ok"))
 
     # ① 可疑等级区间：不给与不打造
     assert sb._extra_dialog_handler(object(), items_s, object()) is True
-    assert called == []
+    assert called == [] and reclicks == []
 
-    # ② 全部加锁（locked）→ 等同缺物：关面板 → 按雅誉顺序逐个打造
+    # ② 全部加锁（locked）→ 等同缺物：关面板 → 按雅誉顺序逐个打造；
+    # 打造成功后立即补点追踪链接返回给与 NPC（不等 15s 看门狗 / 环数刷新）
     called.clear()
     sb._LAST_GIVE_TRY = 0.0
     state.update(status="locked",
@@ -568,6 +574,7 @@ def test_choice_give_suspect_level_and_locked_craft_fallback(monkeypatch):
     assert called == ["grid", "close", "courtyard:11-14级装备",
                       "lingli:11级装备", "lingli:天书残卷四"]
     assert sb._CHOICE_CRAFT_STATE["done"] is True
+    assert reclicks == [(sb.TASK_TITLE, sb._give_link_picker)]
 
     # ③ 读格异常：不触发打造（保持原失败重试）
     for status in ("error", "read_failed", "no_panel"):
@@ -576,6 +583,7 @@ def test_choice_give_suspect_level_and_locked_craft_fallback(monkeypatch):
         state.update(status=status, info="读格异常")
         assert sb._extra_dialog_handler(object(), items_l, object()) is True
         assert called == ["grid"]
+    assert len(reclicks) == 1  # 未打造不补点
 
 
 # ---- 整理货物（妙趣横生变体，2026-12-03 实机全流程验证） ----
@@ -653,6 +661,8 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     assert lc.find_item("不存在的物品") is None
 
     monkeypatch.setattr(sb, "log", lambda *a, **k: None)
+    monkeypatch.setattr(sb.task_tracker, "track_task",
+                        lambda *a, **k: (True, "ok"))
     monkeypatch.setattr(sb, "COURTYARD_CRAFT_ATTEMPTS", 1)
     monkeypatch.setattr(sb.courtyard_craft, "bag_has_item",
                         lambda *a, **k: (False, "无"))

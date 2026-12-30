@@ -4308,6 +4308,33 @@ def _try_craft_candidates(win, candidates, target):
     return False, last_info, last_label
 
 
+def _reclick_track_after_craft(win):
+    """面板兜底打造成功 → 立即补点追踪链接返回给与 NPC。
+
+    给与面板缺物兜底（_choice_craft_fallback）在 follow 等待循环内同步
+    打造 60~90s；完成后无人补点只能干等 15s 寻路停滞看门狗——若期间
+    环数刷新到期（打造站立期必然到期），还会先 Alt+Q 查任务栏（~6s，
+    reset 站定计时）再等 16s+ 看门狗（2026-12-30 17:17 实机：打造完成
+    到重新寻路 28s）。打造完人物站定、面板已关，立即点追踪链接恢复
+    寻路（同千古一题会话补点）；点不到（追踪未渲染等）交 follow 看门狗
+    兜底。返回是否已点。
+    """
+    if battle_lib.watch_in_battle():
+        return False
+    try:
+        ok, info = task_tracker.track_task(
+            win, TASK_TITLE, green_picker=_give_link_picker)
+    except Exception as e:  # noqa: BLE001 —— 补点失败交看门狗兜底
+        log(f"{TAG}打造完成补点追踪链接异常: {e}", "WARN")
+        return False
+    if ok:
+        app_utils.mark_track_walk()
+        log(f"{TAG}打造完成，已补点追踪链接返回给与 NPC", "SYS")
+    else:
+        log(f"{TAG}打造完成补点追踪链接失败: {info}", "WARN")
+    return ok
+
+
 def _choice_craft_fallback(win, offers, target, close_fn=None):
     """给与面板无可交物品 → 关面板 → 打造（庭院优先，灵力兜底）。
 
@@ -4363,6 +4390,7 @@ def _choice_craft_fallback(win, offers, target, close_fn=None):
     if ok:
         st.update(done=True, fails=0, done_miss=0, alerted=False)
         log(f"{TAG}{label}完成：{info}", "SYS")
+        _reclick_track_after_craft(win)
         return True
     st["fails"] += 1
     level = "ERROR" if st["fails"] >= CHOICE_GIVE_ALERT else "WARN"
