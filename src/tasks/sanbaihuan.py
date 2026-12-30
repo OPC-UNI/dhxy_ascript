@@ -3255,31 +3255,30 @@ def _give_target_zoom(win):
 
 
 def _give_npc_guard(win, target, npc):
-    """给与面板 NPC 核对：互含直接过，否则先追踪区 2x 重识别复核一次。
+    """给与面板 NPC 名核对：仅打印日志，不再拦截给与（用户 2026-12-30 规则）。
 
-    追踪面板小字会截断/误读目标名（2026-11-30 实机「山妖头领」行尾只
-    读到「山妖之」），1x 解析不匹配不一定是给错对象：先按追踪区 2x
-    重识别补读（用户 2026-11-30 建议），2x 读到与面板一致的名字就采用
-    它（后续日志/缓存键也用复核后的名）；2x 读不到再退 1 字容错规则，
-    仍不匹配才拦截。2x 复读为空不得当作「无可比对」放行——那是复核
-    失败，不是没有目标名。返回 (ok, target)：ok=False 调用方暂不给与。
+    300环 去掉 NPC 强制比对：短名/异体字 OCR 误读（2026-12-24 实机追踪
+    「嬤娘/嬤嬤」vs 面板「嬷嬷」，2 字短名严格比对原地卡 70s 不给与）
+    会直接卡死任务；给与面板本身只列当前任务可交物品，NPC 名只作信息
+    记录。追踪区 2x 重识别仍保留：读回与面板一致时采用复核后的名字
+    （日志/缓存键口径不变），不一致只打日志不阻断。返回复核后的 target。
     """
     target = (target or "").strip()
     npc = (npc or "").strip()
     if not target or not npc or target in npc or npc in target:
-        return True, target  # 无可比对/已互含：无需复核
+        return target  # 无可比对/已互含：无需复核
     zoomed = _give_target_zoom(win)
     if zoomed and give_flow.npc_names_match(zoomed, npc):
         log(f"{TAG}给与目标 2x 重识别复核：任务目标「{target}」→"
             f"「{zoomed}」（面板「{npc}」）", "INFO")
-        return True, zoomed
+        return zoomed
     if give_flow.npc_names_match(target, npc):
         log(f"{TAG}给与目标 2x 复读「{zoomed or '无'}」，与面板不一致；"
-            f"按 1 字容错放行（「{target}」≈「{npc}」）", "INFO")
-        return True, target  # 2x 读不到：1 字容错兜底（截断+末字误读）
-    log(f"{TAG}给与面板 NPC 不匹配：任务目标「{target}」"
-        f"（2x 复读「{zoomed}」）/ 面板「{npc}」，暂不给与", "WARN")
-    return False, target
+            f"按 1 字容错视为一致（「{target}」≈「{npc}」）", "INFO")
+        return target  # 2x 读取不一致：1 字容错兜底（截断+末字误读）
+    log(f"{TAG}给与面板 NPC 不匹配（仅记录，不拦截）：任务目标「{target}」"
+        f"（2x 复读「{zoomed}」）/ 面板「{npc}」", "WARN")
+    return target
 
 
 def _give_text_complete(text):
@@ -3556,12 +3555,23 @@ def _reset_give_craft_states():
     _CHOICE_CRAFT_STATE.update(key=None, done=False, fails=0, last_try=0.0)
 
 
-def _level_matcher(low, high):
+def _level_matcher(low, high, category=""):
     """等级类别候选：提示框等级落在 [low, high] 即可交。
 
     兼容周易灵力打造款名称自带等级（「一级孩子装备」「11级装备」，
     没有普通装备的「等级：N级」提示行，用户 2026-12-24）。
+    category="宝宝装备" 时只认宝宝装备提示框（「宝宝的…」/「性别要求」
+    +「等级：N级」或打造款名称自带等级）——人物装备【等级】二级不是
+    宝宝装备（2026-12-30 实机胸甲误报）。
     """
+    if category == "宝宝装备":
+        def accept_baby(name, _level, lines=None):
+            texts = [t for t in (lines or ()) if t]
+            if name and name not in texts:
+                texts = [name] + texts
+            return give_flow.baby_equip_level_hit(texts, low, high) is not None
+        return accept_baby
+
     def accept(name, level, lines=None):
         if level is not None and low <= level <= high:
             return True
@@ -3703,7 +3713,8 @@ def _choice_matchers(offers):
     for offer in ordered:
         level = parse_required_level_item(offer.name)
         if level is not None:
-            matchers.append((offer.label(), _level_matcher(level[0], level[1])))
+            matchers.append((offer.label(), _level_matcher(
+                level[0], level[1], level[2])))
             all_registered = False
             continue
         spec = _attr_category_spec(offer.name)
@@ -3926,9 +3937,7 @@ def _choice_give_tick(win, items, img_np):
     target = parse_give_target_from_items(items)
     npc = give_flow.read_give_npc(
         win, region=give_flow.GIVE_CHOICE_NPC_REGION)
-    npc_ok, target = _give_npc_guard(win, target, npc)
-    if not npc_ok:
-        return True
+    target = _give_npc_guard(win, target, npc)
     key = norm_text(target) or "choice"
     if _give_spec_suspect(text):
         # 等级/属性区间读到不可能的值（「11~14」→「1114」、「9-12属性」→
@@ -4024,15 +4033,13 @@ def _extra_dialog_handler(win, items, img_np):
     alt_ok = bool(_CRAFT_TASK_STATE.get("done"))
     target = parse_give_target_from_items(items)
     npc = give_flow.read_give_npc(win)
-    npc_ok, target = _give_npc_guard(win, target, npc)
-    if not npc_ok:
-        return True
+    target = _give_npc_guard(win, target, npc)
     if _give_spec_suspect(text):
         # 等级/属性区间丢分隔符（「9-12属性」→「912属性」）：按错区间会
         # 给错/永远选不中，且会掉进未登记物品全格悬停白跑；本轮重试
         log(f"{TAG}给与文案数值读取异常（{text[:40]}），本轮不给与", "WARN")
         return True
-    if target and npc:
+    if target and npc and give_flow.npc_names_match(target, npc):
         log(f"{TAG}给与面板 NPC 核对：任务「{target}」= 面板「{npc}」", "INFO")
     entry = item_catalog.find_by_name(phrase or text)
     attr_value, attr_category = parse_required_attr_item(text)

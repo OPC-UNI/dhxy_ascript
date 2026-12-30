@@ -665,8 +665,30 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     lm, _ = sb._choice_matchers(
         [sb.task_info.GiveOffer(name="1级或2级孩子装备")])
     assert lm[0][1]("一级孩子装备", None, ["一级孩子装备"])
-    assert lm[0][1]("木剑", 1, ["木剑", "等级：1级"])
-    assert not lm[0][1]("木剑", 3, ["木剑", "等级：3级"])
+    assert lm[0][1]("木剑", 1, ["木剑", "宝宝的武器，可以增加攻击",
+                               "等级：1级"])
+    assert not lm[0][1]("木剑", 3, ["木剑", "宝宝的武器，可以增加攻击",
+                                   "等级：3级"])
+    # 人物装备胸甲【等级】二级不是宝宝装备（2026-12-30 实机误报）
+    assert not lm[0][1]("胸甲", 2, [
+        "胸甲", "铁的背心甲，能增加一些防御", "【等级】二级",
+        "【装备部位】衣服", "【装备角色】男", "【品质】贴身"])
+    # 普通装备等级类别（11~14级装备）仍认人物装备【等级】行
+    lm_gear, _ = sb._choice_matchers(
+        [sb.task_info.GiveOffer(name="11~14级装备")])
+    assert lm_gear[0][1]("胸甲", 12, [
+        "胸甲", "【等级】十二级", "【装备部位】衣服"])
+    # 300环给与面板 NPC 名仅做日志记录、不再强制比对拦截（用户 2026-12-30）：
+    # 2 字短名异体字「嬤娘/嬤嬤」vs「嬷嬷」不得原地卡住给与。
+    logs = []
+    monkeypatch.setattr(sb, "log",
+                        lambda msg, level="INFO": logs.append((level, msg)))
+    monkeypatch.setattr(sb, "_give_target_zoom", lambda win: "嬤嬤")
+    assert sb._give_npc_guard(None, "嬤娘", "嬷嬷") == "嬤娘"
+    assert logs and "仅记录，不拦截" in logs[-1][1]
+    # 2x 重识别与面板一致时仍采用复核名（日志/缓存键口径不变）
+    monkeypatch.setattr(sb, "_give_target_zoom", lambda win: "太白金星")
+    assert sb._give_npc_guard(None, "太白星", "太白金星") == "太白金星"
     cp = sb._choice_catalog_possible(
         [sb.task_info.GiveOffer(name="三级不可培养配饰")])
     assert cp("不可培养配饰3") is True and cp("海蓝石") is False

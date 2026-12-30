@@ -75,6 +75,42 @@ def test_pick_and_give_attr_continues_after_bad_slot(monkeypatch):
         object(), [("icon", "一级孩子装备")], 1, 2)
     assert not ok and fb == []
 
+    # 宝宝装备（family=宝宝装备）全格兜底按提示框整框判定：人物装备
+    # 【等级】二级（带装备部位/装备角色/品质字段）不得当宝宝装备
+    # （2026-12-30 实机胸甲误报），宝宝装备「宝宝的…」+「等级：1级」才算。
+    fb.clear()
+    ok, _info = give_flow.pick_and_give_level(
+        object(), [("icon", "粗布衣")], 1, 2, family="宝宝装备",
+        allow_unknown=True)
+    assert ok and len(fb) == 1
+    _accept, _kw, k = fb[0]
+    accept_lines = k.get("accept_lines")
+    assert accept_lines is not None
+    assert accept_lines(["胸甲", "铁的背心甲，能增加一些防御", "【等级】二级",
+                         "【装备部位】衣服", "【装备角色】男",
+                         "【品质】贴身"]) is None
+    assert accept_lines(["木剑", "宝宝的武器，可以增加攻击", "等级：1级"])
+    assert accept_lines(["一级孩子装备"])
+    assert accept_lines(["木剑", "宝宝的武器", "等级：3级"]) is None
+    # _scan_grid_hover accept_lines 分支：人物装备行跳过，宝宝装备行选中给与
+    calls = []
+    current = {"lines": ["胸甲", "【等级】二级", "【装备部位】衣服"]}
+    monkeypatch.setattr(give_flow, "read_tooltip_lines",
+                        lambda win, pt, **k: list(current["lines"]))
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    monkeypatch.setattr(give_flow, "_click_and_give",
+                        lambda win, pt, name, prefix:
+                        calls.append(name) or (True, f"已给与「{name}」"))
+    accept_baby = lambda lines: give_flow.baby_equip_level_hit(lines, 1, 2)
+    assert give_flow._scan_grid_hover(
+        object(), None, None, [], accept_lines=accept_baby) == (None, "")
+    assert calls == []
+    current["lines"] = ["木剑", "宝宝的武器，可以增加攻击", "等级：1级"]
+    monkeypatch.setattr(give_flow, "_grid_points", lambda: [(600, 320)])
+    res, _info = give_flow._scan_grid_hover(
+        object(), None, None, [], accept_lines=accept_baby)
+    assert res is True and calls == ["等级：1级"]
+
 
 def test_read_tooltip_full_ignores_task_tracker_lines(monkeypatch):
     """带区扫进追踪面板文字时，追踪行不得被当成物品名（2026-11-30 实机）。

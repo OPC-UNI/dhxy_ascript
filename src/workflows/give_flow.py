@@ -767,18 +767,29 @@ def _click_and_give(win, pt, name, prefix=""):
 
 
 def _scan_grid_hover(win, accept, keyword, tried, prefix="",
-                     skip_pts=(), empty_pts=()):
+                     skip_pts=(), empty_pts=(), accept_lines=None):
     """扫当前储物格的 6x4 物品格：逐个悬停读名，命中即选中并给与。
 
     skip_pts：已登记物品的图标命中点，附近格子跳过悬停（明确不是目标）；
     empty_pts：确定空格的格中心，直接跳过。返回 (_click_and_give 的结果,
     描述)；未命中返回 (None, "")。
+    accept_lines(lines) → 命中行/None：给全框文本行做判定的路径（宝宝装备
+    等级兜底需要看「宝宝的…」「性别要求」「装备部位」等整框行，单行
+    keyword 区分不了人物装备【等级】行）。
     """
     skipped = 0
     for pt in _grid_points():
         if pt in empty_pts or (skip_pts and _near_grid_point(pt, skip_pts)):
             skipped += 1
             continue
+        if accept_lines is not None:
+            lines = read_tooltip_lines(win, pt)
+            time.sleep(CANDIDATE_GAP)
+            hit = accept_lines(lines)
+            if not hit:
+                continue
+            tried.append(hit)
+            return _click_and_give(win, pt, hit, prefix)
         name = hover_item_name(win, pt, keyword)
         time.sleep(CANDIDATE_GAP)
         if not name:
@@ -808,7 +819,8 @@ def _grid_skip_state(win, keyword=None, possible=None):
     return base, cover, empty
 
 
-def pick_and_give_any(win, accept, keyword, prefix="", catalog_possible=None):
+def pick_and_give_any(win, accept, keyword, prefix="", catalog_possible=None,
+                      accept_lines=None):
     """未知图标物品：逐格悬停读名称，命中条件后选物+给与（慢路径）。
 
     keyword 可为字符串或已编译正则（任务类名别名「超级变身卡」→ 悬停
@@ -822,17 +834,21 @@ def pick_and_give_any(win, accept, keyword, prefix="", catalog_possible=None):
     悬停。keyword 为字符串时排除与目标名不相关的已登记物品；正则别名
     场景由 catalog_possible 按名称判定（「海蓝石」明确不是稀有变身卡/
     属性卡，跳过；「五叶属性卡」仍可能，照常悬停，用户 2026-11-30）。
+    accept_lines(lines) → 命中行/None：提供时按提示框全框行判定（接受
+    条件在 accept_lines，accept/keyword 不使用），见 _scan_grid_hover。
     """
     tried = []
     scanned = 0
-    name_keyword = None if hasattr(keyword, "search") else keyword
+    name_keyword = (None if hasattr(keyword, "search") or keyword is None
+                    else keyword)
 
     def _scan_current():
         """扫当前显示的储物格（仅定位不到按钮/前台复检失败时兜底）。"""
         _base, cover, empty = _grid_skip_state(
             win, name_keyword, catalog_possible)
         return _scan_grid_hover(win, accept, keyword, tried, prefix,
-                                skip_pts=cover, empty_pts=empty)
+                                skip_pts=cover, empty_pts=empty,
+                                accept_lines=accept_lines)
 
     park_cursor(win)  # 清掉上一次悬停残留的提示框
     # 储物格按钮坐标必须在任何悬停之前从干净帧取
@@ -1126,9 +1142,17 @@ def pick_and_give_level(win, candidates, low, high, prefix="", family="",
                     continue
                 return _click_and_give(win, pt, seen, prefix)
     if allow_unknown:
-        ok, info = pick_and_give_any(
-            win, accept=_level_line_accept(low, high), keyword=_LEVEL_HOVER_KW,
-            prefix=prefix)
+        if family == "宝宝装备":
+            # 宝宝装备全格兜底按提示框整框判别：人物装备的【等级】二级
+            # （带【装备部位】等字段）不是宝宝装备（2026-12-30 实机胸甲）
+            ok, info = pick_and_give_any(
+                win, accept=None, keyword=_LEVEL_HOVER_KW, prefix=prefix,
+                accept_lines=lambda lines: baby_equip_level_hit(
+                    lines, low, high))
+        else:
+            ok, info = pick_and_give_any(
+                win, accept=_level_line_accept(low, high),
+                keyword=_LEVEL_HOVER_KW, prefix=prefix)
         if ok:
             return True, info
     req = f"{low}" if low == high else f"{low}-{high}"
@@ -1561,6 +1585,47 @@ def parse_tooltip_level(text):
     m = _TOOLTIP_LEVEL_AR_RE.search(text or "")
     if m:
         return int(m.group(1))
+    return None
+
+
+# ---- 人物装备 / 宝宝装备提示框判别（2026-12-30 实机）----
+# 人物装备（含装备栏对比「当前装备」）提示框带【装备部位】【装备角色】
+# 【品质】【特技】字段，等级行是「【等级】二级」（中文数字+方括号）；
+# 宝宝装备没有这些字段，识别标志是描述行「宝宝的…」或「性别要求：
+# 男/女/无」+「等级：1级」（冒号+数字），与 bag-item-register 采集脚本
+# 同口径。2026-12-30 实机：300环诊断 1级或2级宝宝装备 把人物装备
+# 「胸甲」（【等级】二级）当宝宝装备报已有——全格悬停兜底只看等级行。
+CHAR_EQUIP_MARKS = ("装备部位", "品质】", "装备角色", "特技】")
+BABY_EQUIP_MARKS = ("宝宝的", "性别要求")
+
+
+def is_char_equip_lines(lines):
+    """提示框文本行是否含人物装备字段（装备部位/品质/装备角色/特技）。"""
+    return any(m in (t or "") for t in lines or () for m in CHAR_EQUIP_MARKS)
+
+
+def baby_equip_level_hit(lines, low, high):
+    """提示框全部行 → 宝宝装备等级达标行；非宝宝装备/等级不符 None。
+
+    接受两种宝宝装备形态：
+    - 普通/未登记款：无人物装备字段 + 带「宝宝的…」或「性别要求」行，
+      等级行「等级：N级」落在 [low, high]；
+    - 周易灵力打造款：名称行自带等级（「一级孩子装备」）。
+    人物装备（带【装备部位】等字段）一律不认，即使【等级】N级落在区间。
+    """
+    texts = [t or "" for t in lines or () if t]
+    if is_char_equip_lines(texts):
+        return None
+    for text in texts:
+        lv = parse_level_from_name(text)
+        if lv is not None:
+            return text if low <= lv <= high else None
+    if not any(m in t for t in texts for m in BABY_EQUIP_MARKS):
+        return None
+    for text in texts:
+        lv = parse_tooltip_level(text)
+        if lv is not None:
+            return text if low <= lv <= high else None
     return None
 
 

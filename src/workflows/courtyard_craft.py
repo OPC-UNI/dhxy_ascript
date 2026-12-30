@@ -726,8 +726,16 @@ def _lines_attr_hit(lines, low, high):
     return None
 
 
-def _lines_level_hit(lines, low, high):
-    """提示框全部行 → 等级达标行（「等级：N级」行或打造款名称自带等级）。"""
+def _lines_level_hit(lines, low, high, category=""):
+    """提示框全部行 → 等级达标行（「等级：N级」行或打造款名称自带等级）。
+
+    category="宝宝装备" 时只认宝宝装备提示框（见 give_flow.
+    baby_equip_level_hit）：人物装备「胸甲」的「【等级】二级」不算
+    （2026-12-30 实机误报为 1级或2级宝宝装备已有）。其他等级类别
+    （「11~14级装备」等普通装备）沿用通用等级行判定。
+    """
+    if category == "宝宝装备":
+        return give_flow.baby_equip_level_hit(lines, low, high)
     for text in lines or ():
         level = give_flow.parse_tooltip_level(text)
         if level is None:
@@ -1145,7 +1153,7 @@ def bag_has_category_level(win, category, low, high, prefix=TAG):
             # 灵力打造款「一级孩子装备」/未登记普通款（用户 2026-12-24：
             # 木剑等「等级：N级」）：图标模板未命中时按提示框文字行兜底。
             f2, hit, _tried, _skipped, desc2 = _scan_lines_slots(
-                win, lambda lines: _lines_level_hit(lines, low, high),
+                win, lambda lines: _lines_level_hit(lines, low, high, category),
                 possible, tag)
             if f2:
                 found, desc = True, f"悬停读到「{hit}」（{desc2}）"

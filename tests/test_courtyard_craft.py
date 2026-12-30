@@ -106,6 +106,19 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
     assert cc._lines_level_hit(["一级孩子装备"], 1, 2) == "一级孩子装备"
     assert cc._lines_level_hit(["等级：1级"], 1, 2) == "等级：1级"
     assert cc._lines_level_hit(["等级：3级"], 1, 2) is None
+    # 宝宝装备类别只认宝宝装备提示框：人物装备胸甲【等级】二级不算
+    # （2026-12-30 实机误报），宝宝装备「宝宝的…」+「等级：1级」才算。
+    player_equip = ["胸甲", "铁的背心甲，能增加一些防御", "【等级】二级",
+                    "【装备部位】衣服", "【装备角色】男", "【品质】贴身"]
+    assert cc._lines_level_hit(player_equip, 1, 2,
+                               category="宝宝装备") is None
+    assert cc._lines_level_hit(["木剑", "宝宝的武器，可以增加攻击",
+                                "等级：1级"], 1, 2,
+                               category="宝宝装备") == "等级：1级"
+    assert cc._lines_level_hit(["一级孩子装备"], 1, 2,
+                               category="宝宝装备") == "一级孩子装备"
+    assert cc._lines_level_hit(["木剑", "宝宝的武器", "等级：3级"], 1, 2,
+                               category="宝宝装备") is None
 
     # ⑥ 背包全格悬停的目录排除：family 为空（具名/全格悬停扫描）时不能
     #    拿空串比对类别——自动录入物品 category 为空，旧写法把它们整批
