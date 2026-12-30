@@ -4406,8 +4406,11 @@ def _choice_give_tick(win, items, img_np):
     无法定位未登记物品，也无法按雅誉偏好比较它们。逐格判定还能识别
     「格子里没有可交物品」，转庭院打造（见 _choice_craft_fallback）。
     物品被加锁（点确定后面板不关闭/提示「xxx加了锁，请先解锁」，用户
-    2026-12-04 规则）时两条路径都会自动换下一件候选提交；全部候选加锁
-    返回 locked，按失败重试（面板仍在，不去庭院打造）。
+    2026-12-04 规则）时两条路径都会自动换下一件候选提交；面板列出的
+    可交物品全部加锁返回 locked——面板列的物品一定是本次可交物品，
+    全锁即本环无其它可交物，等同缺物关面板走打造兜底（候选按雅誉
+    顺序，贵的打造不了换便宜的；无可打造候选时内部直接返回、保持
+    原失败重试等人工解锁，2026-12-31 用户规则）。
     """
     global _LAST_GIVE_TRY
     now = time.time()
@@ -4461,6 +4464,13 @@ def _choice_give_tick(win, items, img_np):
         return True
     if status not in ("empty", "no_match"):
         _choice_give_log(key, False, "双选一给与（逐格悬停）", f" → {info}")
+        if status == "locked":
+            # 面板列出的可交物品全部加锁（确定后面板不关闭）：面板里列出的
+            # 一定是本次可交物品，全锁 = 无其它可交物 → 等同缺物，关面板
+            # 走打造兜底（2026-12-31 用户规则：贵的打造不了换便宜的；无
+            # 任何可打造候选时 _choice_craft_fallback 直接返回 False，
+            # 保持原失败重试等人工解锁）
+            _choice_craft_fallback(win, offers, target)
         return True
     _choice_give_log(key, False, f"双选一给与：{info}")
     _choice_craft_fallback(win, offers, target)

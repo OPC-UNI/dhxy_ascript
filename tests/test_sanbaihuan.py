@@ -503,36 +503,79 @@ _LV_GIVE_TEXT = ("急人所急[江湖历练任务]快去找到一个11~14级装�
                  "或猕猴桃(4点雅誉)，并将其交给空慈方丈")
 
 
-def test_choice_give_suspect_level_never_gives_or_crafts(monkeypatch):
-    """等级区间读错（归一修复后仍可疑 + 2x 也没救回）：本轮不给与、不去庭院打造。"""
+def test_choice_give_suspect_level_and_locked_craft_fallback(monkeypatch):
+    """双选一给与 tick 边界分支：
+    ① 等级区间读错（归一修复后仍可疑 + 2x 也没救回）：本轮不给与、不打造；
+    ② 面板列出的可交物品全部加锁（locked）：面板列的物品一定是本次可交
+       物品，全锁=本环无其它可交物 → 等同缺物，关面板走打造兜底（候选
+       按雅誉顺序逐个尝试，贵的打造不了换便宜的，2026-12-31 用户规则）；
+    ③ 读格异常（error/read_failed/no_panel）不触发打造，保持原重试。"""
     # 2026-12-30：1114级装备 → 11-14级装备 由 normalize_task_ocr 确定性
     # 修复；这里用无法拆分的 9999 验证异常值拦截路径仍生效。
     assert sb.normalize_task_ocr("找到一个1114级装备") == "找到一个11-14级装备"
-    text = ("急人所急[江湖历练任务]快去找到一个9999级装备(30点雅誉)"
-            "或猕猴桃(4点雅誉)，并将其交给空慈方丈")
-    items = [(text, (10, 260, 300, 280), 0.99)]
+    suspect_text = ("急人所急[江湖历练任务]快去找到一个9999级装备(30点雅誉)"
+                    "或猕猴桃(4点雅誉)，并将其交给空慈方丈")
+    locked_text = ("急人所急[江湖历练任务]快去找到一个11~14级装备(30点雅誉)"
+                   "或天书残卷四或六(3点雅誉)，并将其交给空慈方丈")
+    items_s = [(suspect_text, (10, 260, 300, 280), 0.99)]
+    items_l = [(locked_text, (10, 260, 300, 280), 0.99)]
     monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
     monkeypatch.setattr(sb, "_give_text_zoom", lambda win: "")
     monkeypatch.setattr(sb.give_flow, "give_choice_panel_in_items",
                         lambda items: True)
     monkeypatch.setattr(sb.give_flow, "read_give_npc",
                         lambda win, **k: "空慈方丈")
+    monkeypatch.setattr(sb, "log", lambda *a, **k: None)
+    monkeypatch.setattr(sb.settings, "load_give_honor_high_first",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: True)
     monkeypatch.setattr(sb, "_CHOICE_GIVE_STATE",
                         {"key": None, "fails": 0, "alerted": False})
     monkeypatch.setattr(sb, "_CHOICE_CRAFT_STATE",
                         {"key": None, "done": False, "fails": 0,
                          "last_try": 0.0})
+    state = {"status": "given", "info": ""}
     called = []
     monkeypatch.setattr(sb.give_flow, "pick_choice_by_grid",
                         lambda *a, **k: called.append("grid")
-                        or ("given", ""))
+                        or (state["status"], state["info"]))
     monkeypatch.setattr(sb.give_flow, "close_choice_panel",
                         lambda *a, **k: called.append("close") or True)
     monkeypatch.setattr(sb.courtyard_craft, "craft_item",
-                        lambda *a, **k: called.append("craft")
-                        or (True, ""))
-    assert sb._extra_dialog_handler(object(), items, object()) is True
+                        lambda win, name, prefix="":
+                        called.append(f"courtyard:{name}")
+                        or (False, "灵气不足"))
+    monkeypatch.setattr(sb.lingli_craft, "craft_item",
+                        lambda win, name, prefix="":
+                        called.append(f"lingli:{name}")
+                        or ((False, "灵力不足") if name == "11级装备"
+                            else (True, "ok")))
+
+    # ① 可疑等级区间：不给与不打造
+    assert sb._extra_dialog_handler(object(), items_s, object()) is True
     assert called == []
+
+    # ② 全部加锁（locked）→ 等同缺物：关面板 → 按雅誉顺序逐个打造
+    called.clear()
+    sb._LAST_GIVE_TRY = 0.0
+    state.update(status="locked",
+                 info="候选物品均已尝试但确定后面板未关闭（可能加了锁，"
+                      "请先解锁）：修罗战靴")
+    assert sb._extra_dialog_handler(object(), items_l, object()) is True
+    assert called == ["grid", "close", "courtyard:11-14级装备",
+                      "lingli:11级装备", "lingli:天书残卷四"]
+    assert sb._CHOICE_CRAFT_STATE["done"] is True
+
+    # ③ 读格异常：不触发打造（保持原失败重试）
+    for status in ("error", "read_failed", "no_panel"):
+        called.clear()
+        sb._LAST_GIVE_TRY = 0.0
+        state.update(status=status, info="读格异常")
+        assert sb._extra_dialog_handler(object(), items_l, object()) is True
+        assert called == ["grid"]
 
 
 # ---- 整理货物（妙趣横生变体，2026-12-03 实机全流程验证） ----
