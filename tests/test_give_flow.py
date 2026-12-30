@@ -131,6 +131,7 @@ def test_read_tooltip_full_ignores_task_tracker_lines(monkeypatch):
         def capture(self, force_activate=False):
             return "frame"
 
+    orig_read_tooltip_all = give_flow.read_tooltip_all
     monkeypatch.setattr(give_flow, "_hover", lambda win, x, y: True)
     monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
     monkeypatch.setattr(give_flow.game_map, "ocr_region",
@@ -154,7 +155,7 @@ def test_read_tooltip_full_ignores_task_tracker_lines(monkeypatch):
                             ("储物格 1/5", {"icon": [(600, 320)]})]))
     monkeypatch.setattr(
         give_flow, "read_tooltip_all",
-        lambda win, pt, kw: (
+        lambda win, pt, kw, *a, **k: (
             "天书残卷",
             ["天书残卷", "使用灵力(阴阳解卦)凝结的天书",
              "残卷第一卷，可以在江湖历练任务中交给需要的NPC"],
@@ -169,6 +170,114 @@ def test_read_tooltip_full_ignores_task_tracker_lines(monkeypatch):
         accept_lines=lambda lines: any(
             task_info.volume_any(t) == 1 for t in lines))
     assert status == "given"
+
+    # 2026-12-30 五环 水晶珠链 实机：悬停提示框带区里更短的噪声行「转水晶」
+    # 盖过真标题「水晶珠链」→ 只取最短行判 accept 永远不匹配、面板保留
+    # 每 5s 重试永不恢复。read_tooltip_checked 逐行判 accept（含关键词的
+    # 任一行通过即命中），且读不到通过行时必须更新帧重新识别（park 移开
+    # 光标清提示框 → 重新悬停 → 重截新帧再 OCR），而不是沿用旧帧结论。
+    import numpy as np
+
+    class _Frame:
+        size = (1378, 831)
+
+    calls = []
+
+    class _Win2:
+        def capture(self, force_activate=False):
+            calls.append("capture")
+            return _Frame()
+
+    monkeypatch.setattr(give_flow, "_hover", lambda win, x, y: True)
+    monkeypatch.setattr(give_flow, "read_tooltip_all", orig_read_tooltip_all)
+    monkeypatch.setattr(give_flow, "park_cursor",
+                        lambda win: calls.append("park"))
+    monkeypatch.setattr(give_flow.time, "sleep", lambda s: None)
+    accept_chain = lambda n: "水晶珠链" in n
+    band = (381, 108, 1081, 508)
+
+    # 同帧里真标题与噪声行都在 → 逐行 accept 命中真标题，不触发重读
+    seq = iter([
+        [("转水晶", (600, 220, 660, 250), 0.9),
+         ("水晶珠链", (600, 260, 700, 290), 0.99)],
+    ])
+    monkeypatch.setattr(give_flow.game_map, "ocr_region",
+                        lambda img, band: (next(seq), None))
+    hit, _lines, seen = give_flow.read_tooltip_checked(
+        _Win2(), (811, 378), "水晶", accept=accept_chain, band=band)
+    assert hit == "水晶珠链" and seen == ["转水晶", "水晶珠链"]
+    assert calls == ["capture"]
+
+    # 第一帧只读到异常噪声行 → 更新帧重读（park → 重悬停 → 新截图）命中
+    calls.clear()
+    seq = iter([
+        [("转水晶", (600, 220, 660, 250), 0.9)],
+        [("转水晶", (600, 220, 660, 250), 0.9),
+         ("水晶珠链", (600, 260, 700, 290), 0.99)],
+    ])
+    monkeypatch.setattr(give_flow.game_map, "ocr_region",
+                        lambda img, band: (next(seq), None))
+    hit, _lines, seen = give_flow.read_tooltip_checked(
+        _Win2(), (811, 378), "水晶", accept=accept_chain, band=band)
+    assert hit == "水晶珠链" and seen == ["转水晶", "水晶珠链"]
+    assert calls == ["capture", "park", "capture"]
+
+    # 1x 首读 + 重读都异常 → 带区 2x 放大补识兜底命中（映射回原帧坐标）
+    calls.clear()
+    seq = iter([
+        [("转水晶", (600, 220, 660, 250), 0.9)],
+        [("转水晶", (600, 220, 660, 250), 0.9)],
+    ])
+    monkeypatch.setattr(give_flow.game_map, "ocr_region",
+                        lambda img, band: (next(seq), None))
+    # 提示框标题在原帧 (606,218)-(695,244)；带区 (381,108) 起点、2x 放大
+    zitems = [("水晶珠链", [450, 220, 628, 272], 0.99)]
+    monkeypatch.setattr(give_flow.game_map, "ocr_zoom",
+                        lambda crop: (zitems, None))
+
+    class _Win3:
+        def capture(self, force_activate=False):
+            calls.append("capture")
+            return np.zeros((831, 1378, 3), dtype=np.uint8)
+
+    hit, _lines, seen = give_flow.read_tooltip_checked(
+        _Win3(), (811, 378), "水晶", accept=accept_chain, band=band)
+    assert hit == "水晶珠链" and "转水晶" in seen
+    assert calls == ["capture", "park", "capture", "capture"]
+
+    # pick_and_give_any_of 端到端：异常帧 → 更新帧重读 → 命中给与；
+    # 全部帧只剩噪声行 → 仍不匹配（不误给），日志带读到的名称
+    monkeypatch.setattr(
+        give_flow, "iter_slot_candidates",
+        lambda win, icons, prefix="", **k: iter([
+            ("储物格 1/5",
+             {"fuzhuangdian_xianglian.png": [(811, 378)]})]))
+    given = []
+    monkeypatch.setattr(
+        give_flow, "_click_and_give",
+        lambda win, pt, name, prefix:
+        given.append((pt, name)) or (True, f"已给与「{name}」"))
+    calls.clear()
+    seq = iter([
+        [("转水晶", (600, 220, 660, 250), 0.9)],
+        [("转水晶", (600, 220, 660, 250), 0.9),
+         ("水晶珠链", (600, 260, 700, 290), 0.99)],
+    ])
+    monkeypatch.setattr(give_flow.game_map, "ocr_region",
+                        lambda img, band: (next(seq), None))
+    status, info = give_flow.pick_and_give_any_of(
+        _Win2(), [("fuzhuangdian_xianglian.png", "水晶", accept_chain)])
+    assert status == "given" and given == [((811, 378), "水晶珠链")]
+    assert calls == ["capture", "park", "capture"]
+
+    calls.clear()
+    given.clear()
+    seq = iter([[("转水晶", (600, 220, 660, 250), 0.9)] for _ in range(2)])
+    monkeypatch.setattr(give_flow.game_map, "ocr_region",
+                        lambda img, band: (next(seq), None))
+    status, info = give_flow.pick_and_give_any_of(
+        _Win2(), [("fuzhuangdian_xianglian.png", "水晶", accept_chain)])
+    assert status == "transient" and "转水晶" in info and given == []
 
 
 # ---- 储物格切换（给与面板一次只显示一个储物格） ----

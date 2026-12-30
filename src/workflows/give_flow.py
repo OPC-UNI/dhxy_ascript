@@ -14,6 +14,8 @@
 - iter_slot_candidates(win, icons)：逐储物格产出候选（给与面板一次只
   显示一个储物格，属性不达标必须继续扫后续格）；
 - hover_item_name(win, pt, keyword)：悬停候选格并 OCR 物品名提示；
+- read_tooltip_checked(win, pt, keyword, accept)：悬停读名逐行复核 +
+  异常更新帧重新识别（移开光标重悬停、重截新帧重读、带区 2x 补识）；
 - read_tooltip(win, pt, keyword)：悬停并读（名称行, 属性值）；
 - read_tooltip_level(win, pt, keyword)：悬停并读（名称行, 装备等级）；
 - pick_and_give(win, icon, accept, keyword, prefix)：选物 + 点给与；
@@ -110,6 +112,14 @@ CANDIDATE_THRESHOLD = 0.85
 TOOLTIP_WAIT = 0.75      # 悬停后等提示框渲染
 CANDIDATE_GAP = 0.55     # 逐候选悬停间隔
 GIVE_BUTTON_TIMEOUT = 2.0
+# ---- 悬停读名异常：更新帧重新识别（2026-12-30 五环 水晶珠链 实机）----
+# 图标命中悬停候选格后，提示框名称行 OCR 读到噪声/漏读（实机「水晶珠链」
+# 被读成更短的「转水晶」），候选名称复核不过 → 面板保留每 5s 重试、读到
+# 同一异常结果永不恢复。异常（读不到通过复核的名称行）时不能只用这一帧
+# 的结论：移开光标清掉提示框 → 重新悬停 → 重截新帧重新识别（不复用旧
+# 帧），再做一次提示框带区 2x 放大补识；仍异常才按未命中处理。
+TOOLTIP_NAME_RETRIES = 1   # 异常后更新帧重读次数
+TOOLTIP_ZOOM = 2.0         # 异常补识：提示框带区放大倍数
 
 
 def _bgr(img_np):
@@ -540,6 +550,128 @@ def read_tooltip_lines(win, pt, band=None, min_right=TOOLTIP_LINE_MIN_RIGHT,
     return [t for t, _r, _s in lines]
 
 
+def _tooltip_read_zoom(win, pt, keyword, band=None,
+                       min_right=TOOLTIP_LINE_MIN_RIGHT):
+    """悬停 → 新帧 → 提示框带区 2x 放大重识（悬停读名异常补识兜底）。
+
+    仅 read_tooltip_checked 异常分支调用（罕见路径，不进热循环）：1x
+    区域 OCR 没读到通过复核的名称行时，重新悬停并截取新帧，把提示框
+    带区放大 TOOLTIP_ZOOM 倍用快引擎（map.ocr_zoom）重读，映射回原帧
+    坐标后按同规则过滤。返回 (name, lines, seen)：name 为含 keyword 的
+    最短行（无则 None），lines 为全部提示框文字行，seen 为含 keyword 的
+    全部行。
+    """
+    if not _hover(win, pt[0], pt[1]):
+        return None, [], []
+    time.sleep(TOOLTIP_WAIT)
+    img = win.capture(force_activate=False)
+    if img is None:
+        return None, [], []
+    if band is None:
+        band = tooltip_band(pt, img.size)
+    arr = np.asarray(img)
+    if arr.ndim < 3 or arr.shape[0] < 1 or arr.shape[1] < 1:
+        return None, [], []
+    arr = arr[:, :, :3]
+    h, w = arr.shape[:2]
+    l, t = max(0, min(int(band[0]), w)), max(0, min(int(band[1]), h))
+    r, b = max(0, min(int(band[2]), w)), max(0, min(int(band[3]), h))
+    if r - l < 8 or b - t < 8:
+        return None, [], []
+    crop = arr[t:b, l:r]
+    crop_z = cv2.resize(
+        crop, (int(round((r - l) * TOOLTIP_ZOOM)),
+               int(round((b - t) * TOOLTIP_ZOOM))),
+        interpolation=cv2.INTER_LANCZOS4)
+    try:
+        zitems, _ = game_map.ocr_zoom(crop_z)
+    except Exception:  # noqa: BLE001 —— 放大补识不可用按未读出处理
+        return None, [], []
+    items = []
+    for txt, rect, score in zitems or ():
+        if score < 0.55 or not txt:
+            continue
+        items.append((txt,
+                      [l + int(round(rect[0] / TOOLTIP_ZOOM)),
+                       t + int(round(rect[1] / TOOLTIP_ZOOM)),
+                       l + int(round(rect[2] / TOOLTIP_ZOOM)),
+                       t + int(round(rect[3] / TOOLTIP_ZOOM))],
+                      score))
+    items = _tooltip_lines(items, min_right=min_right)
+    seen = [txt for txt, _r, _s in items if _line_matches(txt, keyword)]
+    name = min(seen, key=len) if seen else None
+    lines = [txt for txt, _r, _s in items]
+    return name, lines, seen
+
+
+def read_tooltip_checked(win, pt, keyword, accept=None, accept_lines=None,
+                         band=None, min_right=TOOLTIP_LINE_MIN_RIGHT,
+                         retries=TOOLTIP_NAME_RETRIES):
+    """悬停读提示框并逐行复核 accept/accept_lines；异常时更新帧重新识别。
+
+    与 read_tooltip_all 的差别：
+    - 名称行不再只取最短行：带区内含 keyword 的全部行逐行判 accept
+      （2026-12-30 五环 水晶珠链 实机：更短的噪声行「转水晶」盖过真
+      标题「水晶珠链」，候选名称复核不过、面板每 5s 重试永不恢复）；
+    - 读不到通过复核的名称行（名称行未读到或均不匹配）时：park_cursor
+      移开光标清掉提示框 → 重新悬停 → 重截新帧重新识别（更新帧，不复
+      用旧帧），重试 retries 次仍异常再做一次带区 2x 放大补识。
+
+    返回 (name, lines, seen)：name 为通过复核的名称行（多条取最短；
+    accept 未通过但 accept_lines(lines) 通过时取最短 keyword 行；全不
+    通过为 None），lines 为最后一次识别的提示框文字行，seen 为识别到
+    的 keyword 行（去重保序，日志用）。
+    """
+    def _match(lines, name):
+        seen = [txt for txt in lines if _line_matches(txt, keyword)]
+        if name and name not in seen:
+            seen.append(name)  # 兼容替身：name 不在 lines 列表里的返回
+        hit = None
+        for cand in sorted(seen, key=len):
+            if accept is not None and accept(cand):
+                hit = cand
+                break
+        if (hit is None and accept_lines is not None and seen
+                and accept_lines(lines)):
+            hit = min(seen, key=len)
+        return hit, seen
+
+    def _read_once():
+        name, lines, _attr, _level = read_tooltip_all(
+            win, pt, keyword, band, min_right=min_right)
+        hit, seen = _match(lines, name)
+        return hit, seen, lines
+
+    all_seen = []
+
+    def _collect(seen):
+        for txt in seen:
+            if txt not in all_seen:
+                all_seen.append(txt)
+
+    hit, seen, lines = _read_once()
+    _collect(seen)
+    if hit is not None:
+        return hit, lines, all_seen
+    log(f"[给与] 悬停读名未通过复核（读到 {all_seen or '无'}），"
+        f"更新帧重新识别", "INFO")
+    for _ in range(max(0, int(retries or 0))):
+        park_cursor(win)  # 移开光标清提示框 → 重悬停截新帧
+        hit, seen, lines = _read_once()
+        _collect(seen)
+        if hit is not None:
+            return hit, lines, all_seen
+    # 2x 放大补识兜底：重新悬停截新帧
+    zname, zlines, zseen = _tooltip_read_zoom(
+        win, pt, keyword, band=band, min_right=min_right)
+    _collect(zseen)
+    if zseen:
+        hit, _ = _match(zlines, zname)
+        if hit is not None:
+            return hit, zlines, all_seen
+    return None, lines, all_seen
+
+
 # 给与面板「给与」按钮模板（与五环/客栈共用同一美术，res/img/give_btn.png）
 GIVE_BTN_ICON = "give_btn.png"
 
@@ -912,6 +1044,7 @@ def pick_and_give_status(win, icon, accept, keyword, prefix="",
       按钮未定位——面板仍在，调用方可下一轮重试，不能当缺物处理。
     accept_lines(lines) → bool：按提示框整框文本行复核（天书残卷标题行
     OCR 偶发丢卷号时用描述行「残卷第X卷」兜底，见 task_info.volume_any）。
+    悬停读名走 read_tooltip_checked（多行逐行 accept + 异常更新帧重读）。
     """
     tried, hit_pts = [], 0
     scanned = 0
@@ -919,15 +1052,11 @@ def pick_and_give_status(win, icon, accept, keyword, prefix="",
         scanned += 1
         for pt in hits.get(icon, []):
             hit_pts += 1
-            name, lines, _attr, _level = read_tooltip_all(win, pt, keyword)
+            name, _lines, seen = read_tooltip_checked(
+                win, pt, keyword, accept=accept, accept_lines=accept_lines)
             time.sleep(CANDIDATE_GAP)
             if not name:
-                continue
-            tried.append(name)
-            matched = accept(name)
-            if not matched and accept_lines is not None:
-                matched = accept_lines(lines)
-            if not matched:
+                tried.extend(t for t in seen if t not in tried)
                 continue
             ok, info = _click_and_give(win, pt, name, prefix)
             return ("given" if ok else "transient"), info
@@ -969,6 +1098,10 @@ def pick_and_give_any_of(win, candidates, prefix=""):
     - "given"：已选中并点击给与；
     - "absent"：逐储物格扫描后所有候选图标一个都没命中（可判缺物）；
     - "transient"：图标命中但名称未读到/不匹配，或给与按钮未定位。
+    悬停读名走 read_tooltip_checked：带区内全部含关键词行逐行判 accept
+    （更短的噪声行不再盖过真标题），读不到通过行时更新帧重新识别（移开
+    光标重悬停 + 重截新帧重读 + 带区 2x 补识），避免读到同一异常帧、
+    面板每 5s 重试永不恢复（2026-12-30 实机 水晶珠链 被读成 转水晶）。
     """
     icons = [icon for icon, _kw, _acc in candidates]
     tried, hit_pts = [], 0
@@ -978,12 +1111,11 @@ def pick_and_give_any_of(win, candidates, prefix=""):
         for icon, keyword, accept in candidates:
             for pt in hits.get(icon, []):
                 hit_pts += 1
-                name = hover_item_name(win, pt, keyword)
+                name, _lines, seen = read_tooltip_checked(
+                    win, pt, keyword, accept=accept)
                 time.sleep(CANDIDATE_GAP)
                 if not name:
-                    continue
-                tried.append(name)
-                if not accept(name):
+                    tried.extend(t for t in seen if t not in tried)
                     continue
                 ok, info = _click_and_give(win, pt, name, prefix)
                 return ("given" if ok else "transient"), info
