@@ -63,13 +63,37 @@ class _PhaseWin:
 
 # ---- 战斗结束证据推进（_end_poll_advance：坐标快速结束信号 + 模板路径） ----
 
-def test_end_poll_advance_pos_signal_shortcuts_end():
-    """坐标可读（战斗实质结束）连续 2 轮询即确认，比模板路径（4 轮询）快。"""
+def test_end_poll_advance_pos_signal_and_coords_veto():
+    """战斗结束证据：坐标信号 2 轮询快速确认；模板路径保持 4 轮询 2s 窗口，
+    且凑满轮数后过坐标否决——无 UI 过渡帧（战斗场景仍在、坐标不可读）不判
+    结束，无 UI 持续满 BATTLE_END_ABSENT_CAP 才兜底放行（2026-12-30 捕捉环
+    提交动作后约 4s 过渡帧误判第 3 场战斗结束教训）。"""
     out = 0
     out, ended = battle._end_poll_advance(True, True, True, 60.0, out)
     assert (out, ended) == (1, False)
     out, ended = battle._end_poll_advance(True, True, True, 60.0, out)
     assert (out, ended) == (2, True)
+    # 启用门（10s）不得放宽：进场 10s 内坐标可读按战斗帧清零
+    out, ended = battle._end_poll_advance(True, True, True, 5.0, out)
+    assert (out, ended) == (0, False)
+    # 模板路径：无否决 4 轮询确认（2s 窗口不变）
+    out = 0
+    for _ in range(battle.BATTLE_END_CONFIRM_POLLS - 1):
+        out, ended = battle._end_poll_advance(True, False, False, 5.0, out)
+        assert ended is False
+    out, ended = battle._end_poll_advance(True, False, False, 5.0, out)
+    assert ended is True
+    # 坐标否决：过渡帧凑满/超过确认轮数也不结束，满硬上限才放行
+    out = 0
+    for _ in range(battle.BATTLE_END_CONFIRM_POLLS + 1):
+        out, ended = battle._end_poll_advance(
+            True, False, False, 5.0, out, coords_veto=True, absent_for=3.0)
+        assert ended is False
+    assert out == battle.BATTLE_END_CONFIRM_POLLS + 1
+    out, ended = battle._end_poll_advance(
+        True, False, False, 11.0, out, coords_veto=True,
+        absent_for=battle.BATTLE_END_ABSENT_CAP)
+    assert ended is True
 
 
 # ---- 巫医选项定位 ----
@@ -188,12 +212,16 @@ def _battle_frame():
     return np.zeros((831, 1378, 3), dtype=np.uint8)
 
 
-def test_cancel_auto_frame_green_link_overrides_weak_gray(monkeypatch):
+def test_cancel_auto_frame_green_link_and_vegetation_rejected(monkeypatch):
     """2026-11-28 捕捉环实机回归：取消自动灰模板=0.845，差 0.005 未达
     0.85 点击门（自动面板半透明、后景随战斗场景漂移，灰模板实测
     0.687~0.883），但面板「取消」绿字链接覆盖率 1.000——绿字路径须
     点击取消，否则自动战斗抢走捕捉操作（21:04:56 实机）。
-    自动模板达标但取消链接/模板都未达可点击阈值：不盲点弱匹配坐标。"""
+    自动模板达标但取消链接/模板都未达可点击阈值：不盲点弱匹配坐标。
+    2026-12-03 天下无贼采药丛林图实机回归：面板条带 (0,660,360,831)
+    同时覆盖世界场景，成片亮绿植被让纯覆盖率给 1.000，旧实现反复点击
+    战场 @(192,670)/(200,670)。形状校验须拒绝实心绿块：不点击、不报
+    检测到自动战斗（真实模板 + 合成帧走真实掩码匹配）。"""
     clicks, logs = _cancel_auto_env(monkeypatch, {
         battle.AUTO_CANCEL_ICON: (0.845, (76, 780)),
         battle.AUTO_ICON: (1.000, (1341, 678)),
@@ -209,13 +237,7 @@ def test_cancel_auto_frame_green_link_overrides_weak_gray(monkeypatch):
     })
     assert battle._cancel_auto_frame(object(), _battle_frame()) is False
     assert clicks == []
-
-
-def test_cancel_auto_frame_band_green_vegetation_rejected(monkeypatch):
-    """2026-12-03 天下无贼采药丛林图实机回归：面板条带 (0,660,360,831)
-    同时覆盖世界场景，成片亮绿植被让纯覆盖率给 1.000，旧实现反复点击
-    战场 @(192,670)/(200,670)。形状校验须拒绝实心绿块：不点击、不报
-    检测到自动战斗（真实模板 + 合成帧走真实掩码匹配）。"""
+    # 成片亮绿植被（世界场景）：形状校验拒绝，不点击不报自动战斗
     clicks, logs = [], []
     monkeypatch.setattr(battle.game_map, "best_match_np",
                         lambda img, icon, region=None: (0.0, (0, 0)))
@@ -233,6 +255,44 @@ def test_cancel_auto_frame_band_green_vegetation_rejected(monkeypatch):
 
 
 # ---- 捕捉战斗计划：第 2 回合人物逃跑 + 召唤兽防御（用户 2026-11-27 规则） ----
+
+def test_wait_helpers_and_capture_plan_tolerate_ui_gap(monkeypatch):
+    """2026-12-30 15:56 五指山捕捉环实机：点选宝宝后人物→召唤兽阶段切换
+    出现约 4s「战斗 UI 全隐藏」过渡帧（回合横幅/动作栏/自动按钮全不在，
+    战斗场景仍在、地图坐标不可读）。等待助手/结束判定不得把过渡帧当战斗
+    结束；4 按钮召唤兽栏出现后照常点防御，逃跑后同样经 _run_beast_stage。"""
+    monkeypatch.setattr(battle.time, "sleep", lambda s: None)
+    gap = _battle_frame()
+    beast = _battle_frame() + 1
+    end = _battle_frame() + 2
+    monkeypatch.setattr(battle, "is_in_battle_frame",
+                        lambda img: img is beast)
+    monkeypatch.setattr(battle, "bar_phase",
+                        lambda img: "beast" if img is beast else None)
+    monkeypatch.setattr(battle, "log", lambda *a, **k: None)
+    # 过渡帧（战斗场景仍在）：坐标不可读 → 连续非战斗帧被否决，继续等
+    monkeypatch.setattr(battle, "_frame_coords_readable",
+                        lambda win, img: img is end)
+    win = _PhaseWin([gap, gap, gap, gap, beast])
+    res, img, phase, present = battle._wait_bar_phase(win, "beast", 10)
+    assert res == "ok" and img is beast and phase == "beast" and present
+    # 真结束（场景恢复、坐标可读）：仍快速返回 ended
+    assert battle._wait_bar_phase(_PhaseWin([end, end]), "beast", 10)[0] \
+        == "ended"
+    # _battle_ended：过渡帧 2 连非战斗不判结束；场景恢复才判结束
+    assert battle._battle_ended(_PhaseWin([gap, gap])) is False
+    assert battle._battle_ended(_PhaseWin([end, end])) is True
+    # 逃跑阶段经 _run_beast_stage 等 4 按钮召唤兽栏再点防御（8 按钮人物栏
+    # 上不抢点），不再直接 _do_action
+    calls = []
+    monkeypatch.setattr(battle, "_click_template", lambda w, icon: True)
+    monkeypatch.setattr(battle, "_wait_icon", lambda *a, **k: True)
+    monkeypatch.setattr(
+        battle, "_run_beast_stage",
+        lambda w, action, round_no=None:
+        calls.append((action, round_no)) or True)
+    battle._capture_flee(win, 2)
+    assert calls == [("防御", 2)]
 
 
 # ---- 队员配置动作：先等操作条再取消自动（2026-11-24 顺序修正） ----

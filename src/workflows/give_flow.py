@@ -297,16 +297,35 @@ def tooltip_band(pt, size):
             min(w, x + TOOLTIP_DX1), min(h, y + TOOLTIP_DY1))
 
 
-# 提示框属性行：「抗水 +9.0%」「抗封印 +9.0%」。百分号优先；OCR 偶发
-# 丢百分号时用「抗X +N」形态兜底（炼妖石描述行不含「抗」，只有属性行有）
-_ATTR_PCT_RE = re.compile(r"[+＋]\s*(\d+)\s*(?:\.\d+)?\s*[%％]")
-_ATTR_KW_RE = re.compile(r"抗\S{0,4}\s*[+＋]\s*(\d+)")
+# 提示框属性行：「抗水 +9.0%」「抗封印 +9.0%」「抗昏睡+13.0%」。炼妖石
+# 属性固定是「抗X +整数(.0)%」：属性值是整数、不会出现带小数的百分比
+# （「物理吸收率 +11.3%」是人物装备属性，用户 2026-12-30 确认炼妖石不会
+# 有 +11.3%——实机 462339810 背包全格悬停兜底把它当 9-12 炼妖石判
+# 「已有」，跳过打造且 done=True 锁死给与兜底，卡死 3h45m）。只认「抗」
+# 开头的抗性行且小数为空/全 0；OCR 偶发丢百分号时用无 % 形态兜底
+# （炼妖石描述行不含「抗」，只有属性行有）。
+_ATTR_PCT_RE = re.compile(
+    r"抗[^+＋%％\n]{0,5}?[+＋]\s*(\d+)(?:\.(\d+))?\s*[%％]")
+_ATTR_KW_RE = re.compile(
+    r"抗[^+＋%％\n]{0,5}?[+＋]\s*(\d+)(?:\.(\d+))?")
 
 
 def parse_attr_from_text(text):
-    """提示框/文本行 → 属性值（「抗水 +9.0%」→ 9），未命中 None。"""
-    m = _ATTR_PCT_RE.search(text or "") or _ATTR_KW_RE.search(text or "")
-    return int(m.group(1)) if m else None
+    """提示框/文本行 → 属性值（「抗水 +9.0%」→ 9），未命中 None。
+
+    只认「抗X +N%」抗性行且数值必须为整数（小数为空或全 0）：带非零
+    小数的百分比（「物理吸收率 +11.3%」等人物装备属性）不是炼妖石
+    属性，不认（2026-12-30 实机 462339810 误判教训）。
+    """
+    for pat in (_ATTR_PCT_RE, _ATTR_KW_RE):
+        m = pat.search(text or "")
+        if m is None:
+            continue
+        frac = m.group(2)
+        if frac and int(frac) != 0:
+            continue
+        return int(m.group(1))
+    return None
 
 
 def _tooltip_attr(items):

@@ -247,15 +247,67 @@ def _parse_int(text):
         return None
 
 
+def _ocr_zoom_text(img, box, scale):
+    """裁剪数值框放大 scale 倍后 OCR（小字数字 1x 偶发漏读/掉尾截断兜底）。"""
+    try:
+        l, t, r, b = box
+        crop = img.crop((max(0, l), max(0, t),
+                         min(img.size[0], r), min(img.size[1], b)))
+        if crop.size[0] <= 0 or crop.size[1] <= 0:
+            return ""
+        big = crop.resize((crop.size[0] * scale, crop.size[1] * scale))
+        return _ocr_text(big, (0, 0, big.size[0], big.size[1]))
+    except Exception:  # noqa: BLE001 —— 放大识别失败按未读到处理
+        return ""
+
+
+def _pick_int(vals):
+    """多档 OCR 整数读数合并：剔除掉尾截断（短读数是长读数前缀）后取众数。
+
+    2026-12-30 实机（462352610）：灵力 964276 被 1x 读成「964」、单价
+    14340 读成「14」——掉尾截断的短读数恰是真实值的前缀，连续误判「灵力
+    不足」空转 28 分钟。短值是长值前缀时丢弃短值，其余取众数（并列取
+    先出现者，1x 优先）。
+    """
+    ints = [v for v in vals if v is not None]
+    if not ints:
+        return None
+    full = [v for v in ints
+            if not any(len(str(o)) > len(str(v))
+                       and str(o).startswith(str(v)) for o in ints)]
+    pool = full or ints
+    best, best_n = pool[0], 0
+    for v in pool:
+        n = pool.count(v)
+        if n > best_n:
+            best, best_n = v, n
+    return best
+
+
+def _read_int_box(img, box, cross_check=False):
+    """读数值框 → (int | None, OCR 原文)。
+
+    1x 读不到 → 3x 放大兜底（2026-12-23 实机）；cross_check=True 时另做
+    2x/3x 放大交叉读数并按 _pick_int 合并（防 1x 掉尾截断）。
+    """
+    raw = _ocr_text(img, box)
+    val = _parse_int(raw)
+    if val is not None and not cross_check:
+        return val, raw
+    raws, vals = [raw], [val]
+    for scale in ((3,) if val is None else (2, 3)):
+        zr = _ocr_zoom_text(img, box, scale)
+        zv = _parse_int(zr)
+        if not cross_check and zv is not None:
+            return zv, zr
+        raws.append(zr)
+        vals.append(zv)
+    return _pick_int(vals), " | ".join(r for r in raws if r)
+
+
 def _read_qty(img, anchor):
     """读「数量」值：1x OCR 读不出 0（实测），固定 2x 裁剪放大识别。"""
-    l, t, r, b = _box_at(anchor, QTY_BOX)
-    crop = img.crop((max(0, l), max(0, t), min(img.size[0], r),
-                     min(img.size[1], b)))
-    if crop.size[0] <= 0 or crop.size[1] <= 0:
-        return None
-    big = crop.resize((crop.size[0] * 2, crop.size[1] * 2))
-    return _parse_int(_ocr_text(big, (0, 0, big.size[0], big.size[1]), 0.5))
+    return _parse_int(_ocr_zoom_text(img, _box_at(anchor, QTY_BOX), 2))
 
 
 def _find_panel_anchor(img):
@@ -267,39 +319,22 @@ def _find_panel_anchor(img):
     return score, (pt if score >= PANEL_BTN_THRESHOLD else None)
 
 
-def _read_lingli(img, anchor):
-    """读「灵力」当前值 → (值 | None, OCR 原文)。1x 读不到时 3x 放大重识别。
+def _read_lingli(img, anchor, cross_check=False):
+    """读「灵力」当前值 → (值 | None, OCR 原文)；见 _read_int_box。
 
-    2026-12-23 实机：15:46 之后每次「未读到当前灵力值」（单价同框读数
-    正常），1x 小字数字 OCR 对深色输入框里的白字偶发漏读；放大 3x 兜底
-    并保留原始 OCR 文本便于日志排查。
+    2026-12-23 实机：1x 小字数字偶发漏读 → 3x 放大兜底。2026-12-30
+    实机：1x 读出「964」（实为 964276 掉尾）导致误判灵力不足 → 关键
+    判定前传 cross_check=True 多档交叉读数。
     """
-    box = _box_at(anchor, LINGLI_BOX)
-    raw = _ocr_text(img, box)
-    val = _parse_int(raw)
-    if val is not None:
-        return val, raw
-    try:
-        l, t, r, b = box
-        crop = img.crop((max(0, l), max(0, t),
-                         min(img.size[0], r), min(img.size[1], b)))
-        if crop.size[0] > 0 and crop.size[1] > 0:
-            big = crop.resize((crop.size[0] * 3, crop.size[1] * 3))
-            raw2 = _ocr_text(big, (0, 0, big.size[0], big.size[1]))
-            val2 = _parse_int(raw2)
-            if val2 is not None:
-                return val2, raw2
-            raw = raw or raw2
-    except Exception:  # noqa: BLE001 —— 放大识别失败按未读到处理
-        pass
-    return None, raw
+    return _read_int_box(img, _box_at(anchor, LINGLI_BOX), cross_check)
 
 
-def read_panel_state(win, img=None, anchor=None):
+def read_panel_state(win, img=None, anchor=None, cross_check=False):
     """读面板状态：{anchor, page, pages, lingli, cost, qty, total}。
 
     面板不在场/按钮模板不命中返回 None。cost/total/qty 未选物品时
     为 None（或 0）。lingli_raw 为灵力字段 OCR 原文（诊断用）。
+    cross_check=True 时「灵力」「单价」多档放大交叉读数（见 _read_int_box）。
     """
     if img is None:
         img = win.capture(force_activate=False)
@@ -313,8 +348,9 @@ def read_panel_state(win, img=None, anchor=None):
     m = _PAGE_RE.search(page_txt.replace(" ", ""))
     page = int(m.group(1)) if m else None
     pages = int(m.group(2)) if m else None
-    lingli, lingli_raw = _read_lingli(img, anchor)
-    cost = _parse_int(_ocr_text(img, _box_at(anchor, COST_BOX)))
+    lingli, lingli_raw = _read_lingli(img, anchor, cross_check=cross_check)
+    cost, _cost_raw = _read_int_box(
+        img, _box_at(anchor, COST_BOX), cross_check=cross_check)
     total = _parse_int(_ocr_text(img, _box_at(anchor, TOTAL_BOX)))
     qty = _read_qty(img, anchor)
     return {"anchor": anchor, "page": page, "pages": pages,
@@ -610,11 +646,22 @@ def _slot_tooltip_lines(win, slot_pt, row):
 
 
 def _lines_match_name(lines, name):
+    """悬停 tooltip 行是否含条目名：逐行命中，或整框拼接后命中。
+
+    逐行先判（工具行/描述行各看各的，防跨行拼出无关词）；整框拼接兜底
+    标题掉首字 + 描述拆行：2026-12-30 实机灵力打造「一级孩子装备」，
+    OCR 把标题行读成「级孩子装备」（丢首字「一」），描述行又拆成
+    「使用灵力(阴阳解卦)凝结的一级」/「孩子装备，可以在江湖历练任务」
+    两行，逐行永远匹配不上（26/300 环卡 3.5 小时、连续失败 67 次）；
+    拼接后「一级孩子装备」完整出现。
+    """
     want = _panel_name_norm(name)
-    for ln in lines or ():
-        if want and want in _panel_name_norm(ln):
-            return True
-    return False
+    if not want:
+        return False
+    parts = [_panel_name_norm(ln) for ln in lines or ()]
+    if any(want in p for p in parts):
+        return True
+    return want in "".join(parts)
 
 
 def _lines_match_entry(lines, name):
@@ -635,6 +682,18 @@ def _lines_match_entry(lines, name):
     if any(task_info.volume_any(t) == req for t in texts):
         return True
     return task_info.volume_any("".join(texts)) == req
+
+
+def _cost_plausible(cost, ref):
+    """单价读数是否落在录入快照的合理波动区间（防 OCR 掉尾截断误读）。
+
+    面板单价小幅波动（实测天外飞石 14625→14340~14640、天书残卷五
+    6804→5840，约 ±15%）；按 0.5~2.0 倍宽容区间判：掉尾截断
+    （14340→14）远低于下限，命中后走多档放大交叉重读。
+    """
+    if cost is None or not ref or ref <= 0:
+        return True
+    return ref * 0.5 <= cost <= ref * 2.0
 
 
 def _select_item(win, anchor, entry, tag):
@@ -658,6 +717,13 @@ def _select_item(win, anchor, entry, tag):
         cost = state.get("cost") if state else None
     if state is None or cost is None:
         return None, "未读到「单价」（物品未选中？）"
+    if not _cost_plausible(cost, entry.cost):
+        # 单价与录入快照差出数量级（如 14340 被读成 14）：1x 掉尾截断 →
+        # 多档放大交叉重读（2026-12-30 实机）
+        st_x = read_panel_state(win, anchor=anchor, cross_check=True)
+        if st_x is not None:
+            state = st_x
+            cost = st_x.get("cost") or cost
     # 名称复核（悬停 tooltip）：防面板清单变动选错物品
     matched = False
     lines = []
@@ -672,17 +738,18 @@ def _select_item(win, anchor, entry, tag):
     if not matched:
         return None, (f"选中物品名称复核失败（期望「{entry.name}」，"
                       f"tooltip {lines[:4]}）")
+    time.sleep(0.2)
+    state = read_panel_state(win, anchor=anchor, cross_check=True) or state
+    cost = state.get("cost") or cost
     if cost != entry.cost:
         log(f"{tag}单价与录入清单不一致（实读 {cost}，录入 {entry.cost}），"
             f"按实读单价继续", "WARN")
-    time.sleep(0.2)
-    state = read_panel_state(win, anchor=anchor) or state
     lingli = state.get("lingli")
     if lingli is None:
         # 新帧重读两次（面板刚渲染/截帧抖动），仍读不到返回 OCR 原文
         for _ in range(2):
             time.sleep(0.4)
-            st2 = read_panel_state(win, anchor=anchor)
+            st2 = read_panel_state(win, anchor=anchor, cross_check=True)
             if st2 is not None:
                 state = st2
                 lingli = state.get("lingli")
@@ -691,6 +758,17 @@ def _select_item(win, anchor, entry, tag):
     if lingli is None:
         return None, (f"未读到当前灵力值"
                       f"（OCR 原文 {state.get('lingli_raw', '')!r}）")
+    if lingli < cost:
+        # 灵力不足前复核一次：读数可能被截断（2026-12-30 实机 964276 被
+        # 读成 964，误判灵力不足空转 28 分钟）→ 新帧多档放大交叉重读
+        time.sleep(0.3)
+        st2 = read_panel_state(win, anchor=anchor, cross_check=True)
+        if st2 is not None:
+            state = st2
+            l2 = st2.get("lingli")
+            if l2 is not None:
+                lingli = l2
+            cost = st2.get("cost") or cost
     if lingli < cost:
         return None, (f"灵力不足：当前灵力 {lingli}，需要 {cost}"
                       f"（{entry.name}）")
@@ -746,8 +824,16 @@ def _click_craft(win, anchor, before_lingli, cost, tag):
         missing = 0
         now_lingli = state.get("lingli")
         if now_lingli is not None and now_lingli <= before_lingli - cost:
+            spent = before_lingli - now_lingli
+            if spent != cost and img is not None:
+                # 扣减量与单价不一致：读数可能掉尾截断（如 949936 读成
+                # 964，2026-12-30 实机）→ 多档放大交叉复核后再记日志
+                fixed, _raw = _read_lingli(img, anchor, cross_check=True)
+                if fixed is not None and fixed <= before_lingli:
+                    now_lingli = fixed
+                    spent = before_lingli - now_lingli
             return True, (f"灵力打造完成：灵力 {before_lingli} → "
-                          f"{now_lingli}（消耗 {before_lingli - now_lingli}）")
+                          f"{now_lingli}（消耗 {spent}）")
     return False, (f"点击「打造」后 {CRAFT_RESULT_TIMEOUT:.0f}s 内未检测到"
                    f"灵力扣除（打造前 {before_lingli}，需 {cost}）")
 

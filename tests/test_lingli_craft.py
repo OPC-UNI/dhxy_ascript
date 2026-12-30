@@ -21,6 +21,7 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
     monkeypatch.setattr(lc, "log", lambda *a, **k: None)
     monkeypatch.setattr(lc, "_ocr_text", lambda img, box, min_score=0.5: "")
     slot_tooltip_lines = lc._slot_tooltip_lines  # 下方 ⑤b 用原函数（46 行会打桩）
+    real_select_item = lc._select_item  # 下方 ①b 用原函数（① 会打桩）
 
     # ① 灵力不足：不点打造、关残留面板、失败返回
     clicks, closed = [], []
@@ -37,18 +38,68 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
     assert not ok and "灵力不足" in info
     assert closed == [1] and clicks == []
 
-    # ①b _select_item 的灵力核对：单价 > 灵力 → 失败不返回 state
+    # ①b _select_item 的灵力/单价核对：单价 > 灵力 → 失败不返回 state；
+    # 1x 掉尾截断（灵力 964276→964、单价 14340→14，2026-12-30 实机）
+    # 由多档放大交叉读数/复核兜底，不误判灵力不足
     monkeypatch.setattr(lc, "_switch_page", lambda *a, **k: (True, "ok"))
-    monkeypatch.setattr(
-        lc, "read_panel_state",
-        lambda win, img=None, anchor=None: {
-            "anchor": anchor or (689, 616), "page": 1, "pages": 2,
-            "lingli": 100, "cost": 1920, "qty": 0, "total": None})
     monkeypatch.setattr(lc, "_slot_tooltip_lines",
                         lambda win, pt, row: ["内丹精华"])
-    state, sinfo = lc._select_item(
+    base_st = {"anchor": (689, 616), "page": 1, "pages": 2, "qty": 0,
+               "total": None}
+
+    def _seq_reader(states):
+        seq = iter(states)
+        return lambda win, img=None, anchor=None, cross_check=False: (
+            next(seq, None))
+
+    monkeypatch.setattr(lc, "read_panel_state", _seq_reader([
+        dict(base_st, lingli=100, cost=1920),
+        dict(base_st, lingli=100, cost=1920),
+        dict(base_st, lingli=100, cost=1920)]))
+    state, sinfo = real_select_item(
         _Win(), (689, 616), lc.find_item("内丹精华"), "[测试] ")
     assert state is None and "灵力不足" in sinfo
+
+    # 灵力被截断读成 964：末次复核读到 964276 → 正常选中
+    monkeypatch.setattr(lc, "read_panel_state", _seq_reader([
+        dict(base_st, lingli=964, cost=1920),
+        dict(base_st, lingli=964, cost=1920),
+        dict(base_st, lingli=964276, cost=1920, qty=1)]))
+    state, sinfo = real_select_item(
+        _Win(), (689, 616), lc.find_item("内丹精华"), "[测试] ")
+    assert state and state["lingli"] == 964276 and "灵力不足" not in sinfo
+
+    # 单价被截断读成 14（录入 14625）→ 触发交叉重读回 14340
+    monkeypatch.setattr(lc, "_slot_tooltip_lines",
+                        lambda win, pt, row: ["天外飞石"])
+    monkeypatch.setattr(lc, "read_panel_state", _seq_reader([
+        dict(base_st, lingli=964276, cost=14),
+        dict(base_st, lingli=964276, cost=14340, qty=1),
+        dict(base_st, lingli=964276, cost=14340, qty=1)]))
+    state, sinfo = real_select_item(
+        _Win(), (689, 616), lc.find_item("天外飞石"), "[测试] ")
+    assert state and state["cost"] == 14340 and "14340" in sinfo
+    monkeypatch.setattr(lc, "_slot_tooltip_lines",
+                        lambda win, pt, row: ["内丹精华"])
+
+    # ①c 多档读数合并：短读数是长读数前缀（掉尾截断）→ 丢弃短值
+    assert lc._pick_int([964, 964276, 964276]) == 964276
+    assert lc._pick_int([14, 14340, 14340]) == 14340
+    assert lc._pick_int([970116, 970116, None]) == 970116
+    assert lc._pick_int([None, None]) is None
+    assert not lc._cost_plausible(14, 14625)
+    assert lc._cost_plausible(14340, 14625) and lc._cost_plausible(5840, 6804)
+    from PIL import Image
+    _frame = Image.new("RGB", (1378, 831), "black")
+    monkeypatch.setattr(
+        lc, "_ocr_text",
+        lambda img, box, min_score=0.5:
+        "964" if img.size[0] == 1378 else "964276")
+    assert lc._read_int_box(_frame, (700, 560, 800, 590))[0] == 964
+    assert lc._read_int_box(
+        _frame, (700, 560, 800, 590), cross_check=True)[0] == 964276
+    monkeypatch.setattr(lc, "_ocr_text",
+                        lambda img, box, min_score=0.5: "")
 
     # ② 灵力足够：点「打造」→ 灵力 5000→3080 → 成功并关面板
     states = iter([
@@ -119,6 +170,15 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
     # 描述行被 OCR 拆行：拼接文本仍能取到卷号
     assert lc._lines_match_entry(["天书残卷", "残卷第", "一卷，可以交给NPC"],
                                  "天书残卷一")
+    # 2026-12-30 实机（26/300 环灵力打造卡 3.5h、连续失败 67 次）：标题行
+    # OCR 掉首字「一」读成「级孩子装备」，描述行又拆成「…凝结的一级」/
+    # 「孩子装备，可以…」——逐行都不含完整名，整框拼接才命中。
+    baby_lines = ["级孩子装备", "使用灵力(阴阳解卦)凝结的一级",
+                  "孩子装备，可以在江湖历练任务", "中交给需要的NPC"]
+    assert lc._lines_match_entry(baby_lines, "一级孩子装备")
+    assert not lc._lines_match_entry(baby_lines, "二级孩子装备")
+    assert not lc._lines_match_entry(
+        ["内丹精华", "使用灵力(阴阳解卦)凝结的内丹精华"], "天外飞石")
 
     # ⑤b 悬停 OCR 框须覆盖完整 tooltip 描述行（旧框 y+45 裁掉第二行
     # 「残卷第一卷」→ 2026-12-24 实机名称复核连续 6 次失败）

@@ -760,13 +760,18 @@ def scan_list_for(win, keyword, *, tab=None, anchors=(), prefix=TAG,
 
 
 def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG,
-                          abort_check=None):
+                          abort_check=None, child_keyword=None):
     """确保任务列表中的目标分组处于展开状态。
 
     判定顺序：读到子任务行 → 已展开；否则看分组图标（展开/折叠模板比
     分数）；折叠则点击图标并轮询子任务行出现。图标状态未知时按折叠处理
     点击一次；若实际是展开态会被收起，下一轮状态变为折叠后再点开（有限
     3 次，流程自愈，不会无限连点）。
+    child_keyword：要求目标子行（如「历练征程」）出现才算就绪——分组
+    可能有子行却缺目标行（只读到当前环行「急人所急」，2026-12-30 675
+    实机导致环数刷新 41 连败）：不能拿任意子行当已展开直接返回，按
+    图标状态点击（折叠→展开；图标称已展开→点击收起后下一轮重展开
+    刷新列表）。
     abort_check：每个等待轮次调用，True=立即放弃（战斗中止损）。
     返回 (是否成功, 描述, 分组行或 None)。
     """
@@ -787,18 +792,38 @@ def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG,
                 time.sleep(TASK_PANEL_POLL_INTERVAL)
                 continue
             return False, f"任务列表中未找到「{keyword}」分组", None
-        child = first_child_row(rows, group)
+        child = first_child_row(rows, group, child_keyword)
         if child is not None:
             return True, f"「{group['text']}」已展开", group
+        any_child = (first_child_row(rows, group)
+                     if child_keyword else None)
         count = _group_count(group["text"])
         state, pt, scores = group_expanded_state(bgr, group["rect"])
         log(f"{prefix}「{group['text']}」状态={state}"
             f"（展开 {scores[0]:.2f} / 折叠 {scores[1]:.2f}）", "INFO")
         if state == "expanded":
-            if count == 0:
-                return True, f"「{group['text']}」已展开（分组下无任务）", group
-            last_info = f"「{group['text']}」图标已展开但未读到子任务行"
-            log(f"{prefix}{last_info}，重试", "WARN")
+            if child_keyword is None:
+                if count == 0:
+                    return True, (
+                        f"「{group['text']}」已展开（分组下无任务）"), group
+                last_info = f"「{group['text']}」图标已展开但未读到子任务行"
+                log(f"{prefix}{last_info}，重试", "WARN")
+                time.sleep(TASK_PANEL_POLL_INTERVAL)
+                continue
+            if count == 0 and any_child is None:
+                return True, (
+                    f"「{group['text']}」已展开（分组下无任务）"), group
+            # 图标=已展开但缺目标子行：点击图标收起，下一轮重新展开刷新
+            # 列表（实机重展开后可读到完整子行；若图标判错、实为折叠态
+            # 这次点击正好展开，下一轮即可读到目标子行）
+            click_pt = pt
+            if click_pt is None:
+                l, t, r, b = group["rect"]
+                click_pt = (l + 8, (t + b) // 2)
+            human_click(win, click_pt[0], click_pt[1])
+            last_info = (f"「{group['text']}」已展开但未找到"
+                         f"「{child_keyword}」子行")
+            log(f"{prefix}{last_info}，点击图标刷新重试", "WARN")
             time.sleep(TASK_PANEL_POLL_INTERVAL)
             continue
         click_pt = pt
@@ -821,9 +846,13 @@ def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG,
             group2 = find_group_row(rows2, keyword)
             if group2 is None:
                 continue
-            if first_child_row(rows2, group2) is not None:
+            if first_child_row(rows2, group2, child_keyword) is not None:
                 return True, f"「{group2['text']}」展开成功", group2
-        last_info = f"「{group['text']}」点击后未出现子任务行"
+        if child_keyword:
+            last_info = (f"「{group['text']}」点击后未出现"
+                         f"「{child_keyword}」子任务行")
+        else:
+            last_info = f"「{group['text']}」点击后未出现子任务行"
         log(f"{prefix}{last_info}，重试", "WARN")
     return False, f"三次尝试后仍未展开：{last_info}", None
 

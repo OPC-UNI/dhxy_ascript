@@ -456,13 +456,40 @@ def test_special_dialog_entry_orders_plaque_and_switches(monkeypatch):
     assert events[2:] == [("click", 300, 400), ("click", 200, 500)]
     assert state["options"] == ["我还是去找别的使者吧", "天宫"]
 
-    # 找不到牌匾 → 明确失败
+    # 放宽阈值重扫（2026-12-30 实机 462352610 连续 8 次「已尝试全部 1 块
+    # 门派牌匾」）：高阈值只匹配到 1 块其他使者牌匾（头像不对），全试错
+    # 后 0.6 档补出太上老君牌匾 → 头像匹配成功
+    state.update(dialog=False, plaque_clicks=[], options=[])
+    relaxed_th = []
+
+    def fake_match_relaxed(bgr, icon, threshold=0.8, **kw):
+        relaxed_th.append(threshold)
+        if threshold >= 0.8:
+            return [(0.99, 460, 324)]
+        return [(0.99, 460, 324), (0.95, 720, 497)]
+
+    monkeypatch.setattr(map_nav.game_map, "match_frame_all",
+                        fake_match_relaxed)
+    ok, info = map_nav._enter_special_by_dialog(
+        _W(), "老君丹房", entry, lambda m: None)
+    assert ok and state["plaque_clicks"] == [(460, 324), (720, 497)]
+    assert relaxed_th[:3] == [0.8, 0.8, 0.6]
+    assert state["options"] == ["我还是去找别的使者吧", "天宫"]
+
+    # 找不到牌匾 → 多帧重查 + 放宽重扫后换位重走入口，仍失败 → 明确失败
+    monkeypatch.setattr(map_nav, "SPECIAL_DIALOG_BOARD_POLL", 0.0)
     state.update(dialog=False, plaque_clicks=[], options=[])
     monkeypatch.setattr(map_nav.game_map, "match_frame_all",
                         lambda *a, **k: [])
+    repos_calls = []
+    monkeypatch.setattr(
+        map_nav, "_navigate_impl",
+        lambda win, target, x, y, emit, **kw:
+        (repos_calls.append((target, x, y)), (False, "无位移"))[1])
     ok, info = map_nav._enter_special_by_dialog(
         _W(), "老君丹房", entry, lambda m: None)
     assert not ok and "门派" in info
+    assert repos_calls[0] == ("长安城", 385, 31)   # 换位偏移点（入口+22格）
 
     # _navigate_special_map：到父地图入口（长安城 385,9）后走门派对话入口
     pos_seq = [("宝象国", 100, 100), ("长安", 385, 9)]

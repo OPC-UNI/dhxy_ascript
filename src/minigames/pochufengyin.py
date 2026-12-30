@@ -281,6 +281,69 @@ def pochu_tick(x):
     return (x - POCHU_SCALE_X0) / POCHU_SCALE_W * 10.0
 
 
+def pochu_panel_present(bgr, title_icon, region=POCHU_REGION,
+                        threshold=POCHU_THRESHOLD):
+    """进度条小游戏弹窗（任意状态）在场：窗口标题模板在条带内命中。"""
+    return bgr is not None and game_map.match_frame_np(
+        bgr, title_icon, threshold=threshold, region=region,
+        fallback=False) is not None
+
+
+def pochu_fail_panel_present(bgr, title_icon, region=POCHU_REGION,
+                             threshold=POCHU_THRESHOLD):
+    """进度条小游戏「游戏失败」结果态：标题 + 游戏失败双模板同一帧命中。
+
+    只凭标题判在场不够（正常游戏中也有标题，X 不可用于关闭）；失败
+    结果态的区分信号是进度条下方的红字（模板 pochu_youxishibai.png，
+    真机交叉验证正样本 0.99~1.00 / 非面板帧 ≤0.10）。
+    """
+    if not pochu_panel_present(bgr, title_icon, region, threshold):
+        return False
+    return game_map.match_frame_np(
+        bgr, POCHU_FAIL_ICON, threshold=POCHU_FAIL_THRESHOLD,
+        region=POCHU_FAIL_REGION, fallback=False) is not None
+
+
+def close_pochu_fail_panel(win, title_icon, prefix="", label="",
+                           timeout=4.0, interval=0.5):
+    """点面板右上角 X 关闭「游戏失败」结果面板，轮询标题模板确认关闭。
+
+    失败结果面板不会自动关闭、面板在场时任务追踪点击会被拦住，重走前
+    必须先关面板（用户 2026-11-20 实测规则）。每轮点击前复查「标题 +
+    游戏失败」双模板（场景锚点 + 目标唯一性；X 模板 16×20 单独使用
+    不做唯一性假设）：面板已不在场按成功返回、正常游戏中的面板拒绝
+    点 X。返回 (是否已关闭, 描述)。
+    """
+    tag = f"[{prefix}] " if prefix else ""
+    deadline = time.time() + timeout
+    clicks = 0
+    while time.time() < deadline:
+        img = win.capture(force_activate=False)
+        if img is None:
+            time.sleep(interval)
+            continue
+        bgr = cv2.cvtColor(np.asarray(img)[:, :, :3], cv2.COLOR_RGB2BGR)
+        if not pochu_panel_present(bgr, title_icon):
+            return True, f"{label}失败面板已关闭（X 点击 {clicks} 次）"
+        if not pochu_fail_panel_present(bgr, title_icon):
+            # 面板在场但不是失败结果态（防御：正常游戏中的面板不得点 X）
+            return False, f"{label}面板在场但非失败结果态，未点击 X"
+        score, pt = game_map.best_match_np(
+            bgr, POCHU_CLOSE_ICON, region=POCHU_CLOSE_REGION)
+        if pt is None or score < POCHU_FAIL_THRESHOLD:
+            log(f"{tag}{label}失败：面板 X 未识别（分数 {score:.2f}），"
+                f"下轮重试", "WARN")
+            time.sleep(interval)
+            continue
+        human_click(win, pt[0], pt[1])
+        clicks += 1
+        log(f"{tag}{label}失败：已点击面板 X 关闭 @({pt[0]},{pt[1]})"
+            f"（第 {clicks} 次）", "SYS")
+        time.sleep(interval)
+    return False, (f"{label}点击 X {clicks} 次后面板仍未关闭"
+                   f"（{timeout:.0f}s 超时）")
+
+
 def pochu_fill_edge(bgr):
     """进度条金色填充右边缘窗口 x（HSV 金掩码 + 从左起连通段）。
 

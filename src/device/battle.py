@@ -163,6 +163,16 @@ BATTLE_END_POS_AFTER = 10.0  # 进场多久后才启用坐标快速结束信号�
                              # 过渡帧可能「战斗 UI 已现、场景坐标仍可读」，提前启用
                              # 会把开场误判成结束；实测战斗均 ≥30s，秒杀级短战斗
                              # 走原模板路径
+BATTLE_END_ABSENT_CAP = 8.0  # 模板路径「无战斗 UI」硬上限（秒，2026-12-30 新增）：
+                             # 模板凑满确认轮数后还要过坐标否决——地图坐标不可读
+                             # （战斗场景仍在=未结束）时，无 UI 须持续满该上限才允许
+                             # 确认结束。2026-12-30 15:56 五指山捕捉环实机：点选宝宝
+                             # 后人物阶段→召唤兽阶段切换出现约 4s「战斗 UI 全隐藏」
+                             # 过渡帧（回合横幅/右侧动作栏/自动按钮全不在，战斗场景
+                             # 仍在），旧模板确认 2s 窗口判了战斗结束——捕捉计划提前
+                             # 退出（未给召唤兽点防御）、第 3 场整场捕捉失败。上限
+                             # 8s 覆盖该过渡并兜底坐标 OCR 失效（场景恢复后坐标可读
+                             # 即按原窗口确认，不增加真实结束的时延）
 
 # ---- 自动按钮高性能缓存（位置固定：操作条在窗口底部，按钮布局不变） ----
 AUTO_POS_CACHE_KEY = "battle_auto"  # 固定位置缓存键（识别成功后 fixed_pos_set）
@@ -549,15 +559,45 @@ def _norm_text(s):
     return re.sub(r"[^\w]", "", s)
 
 
+def _frame_coords_readable(win, img):
+    """帧上地图坐标是否可读（场景恢复=战斗结束的独立证据）。
+
+    img 可为 BGR numpy（内部轮询帧）或 PIL 帧；OCR 异常按不可读处理。
+    只在疑似战斗结束的帧上调用（非轮询热路径）。
+    """
+    try:
+        if not isinstance(img, Image.Image):
+            img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+        return game_map.read_map_position(win, img=img) is not None
+    except Exception:
+        return False
+
+
+def _battle_end_veto(win, img, absent_for):
+    """模板「无战斗 UI」凑满确认轮数后的坐标否决：True=否决结束结论。
+
+    战斗场景下地图坐标不可读，场景恢复（战斗真结束）后坐标可读——
+    模板路径确认前用本帧补读一次坐标：不可读即仍在战斗画面（如提交
+    动作后的无 UI 过渡帧，见 BATTLE_END_ABSENT_CAP 说明），否决；
+    无 UI 持续满 BATTLE_END_ABSENT_CAP 后兜底放行（防坐标 OCR 失效
+    时永远判不了结束）。
+    """
+    if absent_for >= BATTLE_END_ABSENT_CAP:
+        return False
+    return not _frame_coords_readable(win, img)
+
+
 def _wait_icon(win, icon, timeout, want_found=True):
     """轮询模板出现（want_found=True）或消失（False），战斗结束提前返回 False。
 
     单帧判定：每轮询只截一帧（BGR），战斗状态与图标匹配共用（原先
     每轮询截 2 次窗且 find_template 带激活抢前台焦点）。
-    战斗结束判定连续两次轮询不在战斗（防回合间隙误判，回合变化不算战斗）。
+    战斗结束判定连续两次轮询不在战斗（防回合间隙误判，回合变化不算战斗），
+    且需过坐标否决（_battle_end_veto：战斗场景仍在时继续等，不提前放弃）。
     """
     deadline = time.time() + timeout
     out_polls = 0
+    absent_since = 0.0
     while time.time() < deadline:
         img = win.capture(force_activate=False, format=WindowCaptureFormat.OPENCV)
         if img is None:
@@ -565,10 +605,17 @@ def _wait_icon(win, icon, timeout, want_found=True):
             continue
         if is_in_battle_frame(img):
             out_polls = 0
+            absent_since = 0.0
         else:
+            now = time.time()
+            if not absent_since:
+                absent_since = now
             out_polls += 1
             if out_polls >= BATTLE_CONFIRM_POLLS:
-                return False
+                if _battle_end_veto(win, img, now - absent_since):
+                    out_polls = 0  # 仍在战斗画面（无 UI 过渡帧）：继续等
+                else:
+                    return False
         pt = _find_in_frame(win, img, icon)
         if (pt is not None) == want_found:
             return True
@@ -600,13 +647,15 @@ def _wait_bar_phase(win, want, timeout):
 
     返回 (result, img, last_phase, bar_present)：
       result='ok'       命中（img 为该帧，供随后的动作定位复用）
-      result='ended'    战斗结束（连续 BATTLE_CONFIRM_POLLS 轮询不在战斗）
+      result='ended'    战斗结束（连续 BATTLE_CONFIRM_POLLS 轮询不在战斗，
+                        且过坐标否决——无 UI 过渡帧不算结束）
       result='timeout'  超时（last_phase/bar_present 为最后一帧状态）
     bar_present = 底部操作条法术按钮在场——阶段模板未命中时区分「条还在
     但模板不认识」（旧行为兜底）与「条已关」（无该阶段/战斗将结束）。
     """
     deadline = time.time() + timeout
     out_polls = 0
+    absent_since = 0.0
     last_phase = None
     last_img = None
     last_present = False
@@ -624,21 +673,39 @@ def _wait_bar_phase(win, want, timeout):
         # is_in_battle_frame 条带覆盖不到时被误判为战斗结束
         if is_in_battle_frame(img):
             out_polls = 0
+            absent_since = 0.0
         else:
+            now = time.time()
+            if not absent_since:
+                absent_since = now
             out_polls += 1
             if out_polls >= BATTLE_CONFIRM_POLLS:
-                return "ended", None, phase, False
+                if _battle_end_veto(win, img, now - absent_since):
+                    out_polls = 0  # 仍在战斗画面（无 UI 过渡帧）：继续等
+                else:
+                    return "ended", None, phase, False
         last_present = _bar_present(img)
         time.sleep(BAR_POLL_INTERVAL)
     return "timeout", last_img, last_phase, last_present
 
 
 def _battle_ended(win):
-    """战斗结束判定：连续两次轮询不在战斗（防回合间隙误判，回合变化不算）。"""
-    if is_in_battle(win):
+    """战斗结束判定：连续两次轮询不在战斗（防回合间隙误判，回合变化不算）。
+
+    模板确认后过坐标否决（_battle_end_veto）：无 UI 过渡帧（战斗场景仍在、
+    坐标不可读）不算结束——2026-12-30 捕捉环 4s 过渡帧误判结束教训。
+    """
+    if tab_group.pass_active:
         return False
+    img = win.capture(force_activate=False, format=WindowCaptureFormat.OPENCV)
+    if img is None or is_in_battle_frame(img):
+        return False
+    t0 = time.time()
     time.sleep(BAR_POLL_INTERVAL)
-    return not is_in_battle(win)
+    img = win.capture(force_activate=False, format=WindowCaptureFormat.OPENCV)
+    if img is None or is_in_battle_frame(img):
+        return False
+    return not _battle_end_veto(win, img, time.time() - t0)
 
 
 def battle_ended(win):
@@ -1031,16 +1098,18 @@ def _capture_flee(win, round_no):
     选完游戏仍要求召唤兽出手，不点防御会空等到 30s 倒计时（实机
     19:17:19 点逃跑、19:18:00 才进下一回合；旧实现只等人物操作条消失，
     而召唤兽条同样带 FASHU 图标，永远等不到消失）。逃跑立即结束战斗时
-    等不到召唤兽条，_wait_icon 由战斗结束提前返回。
+    等不到召唤兽条，等待助手由战斗结束提前返回。
+    召唤兽阶段用 _run_beast_stage（等 4 按钮栏出现再点）：人物动作
+    提交后的阶段切换可能有无 UI 过渡帧，且 8 按钮人物栏上也有「防御」
+    同款按钮——必须先确认切到 4 按钮栏再点，防误改人物动作。
     """
     if _click_template(win, TAOPAO_ICON):
         log(f"[战斗] 捕捉：第 {round_no} 回合已点「逃跑」", "SYS")
     else:
         log(f"[战斗] 捕捉：第 {round_no} 回合未识别到「逃跑」按钮", "WARN")
     time.sleep(PHASE_SWITCH_DELAY)  # 人物操作条关闭，召唤兽条出现
-    if _wait_icon(win, FASHU_ICON, BEAST_BAR_TIMEOUT, want_found=True):
-        if _do_action(win, "防御", "召唤兽", round_no=round_no):
-            time.sleep(PHASE_SWITCH_DELAY)
+    if _run_beast_stage(win, "防御", round_no=round_no):
+        time.sleep(PHASE_SWITCH_DELAY)
     _wait_icon(win, FASHU_ICON, BAR_GONE_TIMEOUT, want_found=False)
 
 
@@ -1076,9 +1145,13 @@ def _run_capture_plan(win, plan):
             if not captured:
                 _capture_flee(win, rounds)
                 continue
-            # 召唤兽阶段：有召唤兽才出现操作条，统一选「防御」保宝宝
-            _wait_icon(win, FASHU_ICON, BEAST_BAR_TIMEOUT, want_found=True)
-            if _do_action(win, "防御", "召唤兽", round_no=rounds):
+            # 召唤兽阶段：有召唤兽才出现 4 按钮动作栏，统一选「防御」保宝宝。
+            # 用 _run_beast_stage 等 4 按钮栏出现再点：点选捕捉目标后人物→
+            # 召唤兽阶段切换可能有无 UI 过渡帧（2026-12-30 15:56 实机约 4s），
+            # 旧实现 _wait_icon(法术) 会在未切换的人物栏上抢先命中、一次性
+            # _do_action 在过渡帧里报「未识别到防御按钮」并放弃本场（随后
+            # 战斗线程 2s 模板窗口误判第 3 场战斗结束）。
+            if _run_beast_stage(win, "防御", round_no=rounds):
                 time.sleep(PHASE_SWITCH_DELAY)
             _wait_icon(win, FASHU_ICON, BAR_GONE_TIMEOUT, want_found=False)
             continue
@@ -1863,7 +1936,7 @@ def _subsequent_battle_entry(win, battle_no, pending_auto):
 
 
 def _end_poll_advance(in_battle, battle_frame, pos_readable, battle_elapsed,
-                      out_polls):
+                      out_polls, coords_veto=False, absent_for=0.0):
     """单轮询战斗结束证据推进（纯函数，watch_loop 调用，便于单测）。
 
     返回 (out_polls, ended)：
@@ -1876,7 +1949,10 @@ def _end_poll_advance(in_battle, battle_frame, pos_readable, battle_elapsed,
       坐标可读同样累积）
     - 其余（坐标不可读）：战斗帧清零，非战斗帧累积模板证据，连续
       BATTLE_END_CONFIRM_POLLS 轮询确认结束（防回合间隙误判——回合
-      变化时场景不恢复，坐标信号天然免疫）
+      变化时场景不恢复，坐标信号天然免疫）。凑满确认轮数后还须过坐标
+      否决 coords_veto：本帧坐标不可读（战斗场景仍在）且无战斗 UI 持续
+      absent_for 未满 BATTLE_END_ABSENT_CAP 时不确认结束——2026-12-30
+      捕捉环提交动作后约 4s 无 UI 过渡帧误判结束教训
     """
     if not in_battle:
         return 0, False
@@ -1886,7 +1962,11 @@ def _end_poll_advance(in_battle, battle_frame, pos_readable, battle_elapsed,
     if battle_frame:
         return 0, False
     out_polls += 1
-    return out_polls, out_polls >= BATTLE_END_CONFIRM_POLLS
+    if out_polls < BATTLE_END_CONFIRM_POLLS:
+        return out_polls, False
+    if coords_veto and absent_for < BATTLE_END_ABSENT_CAP:
+        return out_polls, False  # 坐标否决：战斗场景仍在，不判结束
+    return out_polls, True
 
 
 def watch_loop(win):
@@ -1918,6 +1998,7 @@ def watch_loop(win):
     last_repair_check = 0.0  # 上次修理对话框检查时间（仅预期窗口内）
     repair_click_at = 0.0    # 上次点击修理选项时间（冷却）
     battle_enter_at = 0.0  # 本场战斗进场时刻（坐标快速结束信号的启用门）
+    battle_absent_since = 0.0  # 连续无战斗 UI 帧起点（坐标否决硬上限计时）
     pos_hold = False       # 坐标路径结束确认后置位：先见一帧非战斗画面才允许
                            # 重新进入判定（胜利画面残留回合横幅可能仍匹配战斗
                            # 模板，防把残留横幅误判成新战斗开场）
@@ -1955,14 +2036,28 @@ def watch_loop(win):
             # （地图坐标）与战斗 UI 模板几乎同时恢复，坐标可读即战斗
             # 实质结束。战斗中每轮询复用本帧 OCR 地图位置区域（区域
             # OCR 约 0.1s；进场 10s 内跳过，防过渡帧把开场误判成结束）
+            now_poll = time.time()
+            elapsed = now_poll - battle_enter_at
             pos_readable = False
-            if in_battle \
-                    and time.time() - battle_enter_at >= BATTLE_END_POS_AFTER:
+            if in_battle and elapsed >= BATTLE_END_POS_AFTER:
                 pos_readable = game_map.read_map_position(win, img=img) is not None
-            out_polls, ended = _end_poll_advance(in_battle, battle_frame,
-                                                 pos_readable,
-                                                 time.time() - battle_enter_at,
-                                                 out_polls)
+            if not in_battle or battle_frame:
+                battle_absent_since = 0.0
+            elif not battle_absent_since:
+                battle_absent_since = now_poll
+            absent_for = (now_poll - battle_absent_since
+                          if battle_absent_since else 0.0)
+            # 模板路径凑满确认轮数时补坐标否决（2026-12-30 捕捉环 4s 无 UI
+            # 过渡帧误判结束教训）：战斗场景坐标不可读→不判结束。进场满 10s
+            # 时本帧坐标已读（pos_readable=False 即不可读），不重复 OCR
+            coords_veto = False
+            if in_battle and not battle_frame and not pos_readable \
+                    and out_polls + 1 >= BATTLE_END_CONFIRM_POLLS:
+                coords_veto = (True if elapsed >= BATTLE_END_POS_AFTER
+                               else not _frame_coords_readable(win, img))
+            out_polls, ended = _end_poll_advance(
+                in_battle, battle_frame, pos_readable, elapsed, out_polls,
+                coords_veto=coords_veto, absent_for=absent_for)
             if battle_frame:
                 if not in_battle and not pos_hold:
                     in_polls += 1

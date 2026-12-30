@@ -372,6 +372,23 @@ ITEMS = {
     "zhuizongfu": ItemDef(
         "zhuizongfu", "追踪符", "mingwang_zhuizongfu.png", TASK_BOX,
         "名望正邪可判（使用追踪符找到偷袭者位置）"),
+    # 地狱永镇（鬼族，2026-12-30 实机采集 一生所爱-子曰·某某人）：任务
+    # 储物格竖条黄牌图标，只裁图标核心区 16x37（RGB）。灰度匹配真图
+    # 1.000 / 消耗后空储物格 0.417 / 世界帧 0.376 → 阈值 0.8 余量充足。
+    "yushouling": ItemDef(
+        "yushouling", "狱守令", "mingwang_yushouling.png", TASK_BOX,
+        "名望地狱永镇（地狱迷宫一层封印点右键使用）"),
+    # 织云布雾（仙族任务储物格两件道具，2026-12-30 实机采集 佳期良年-
+    # 道影）：格子被选中/高亮时底色会变，模板只裁图标核心区（织云小舟
+    # 32x32 / 天庭彩云 36x36，RGB），灰度匹配真图 ≥0.984、异品最高
+    # 0.852 → 阈值见分项注释（任务模块显式传入）。
+    "zhiyunxiaozhou": ItemDef(
+        "zhiyunxiaozhou", "织云小舟", "item_zhiyunxiaozhou.png", TASK_BOX,
+        "名望织云布雾（2026-12-30 实机采集 32x32 去格底裁片）；已在船上"
+        "重复右键无副作用"),
+    "tiantingcaiyun": ItemDef(
+        "tiantingcaiyun", "天庭彩云", "item_tiantingcaiyun.png", TASK_BOX,
+        "名望织云布雾（2026-12-30 实机采集 36x36 裁片）；右键布云"),
     "xianxingjing": ItemDef(
         "xianxingjing", "显形镜", "wubei_xianxingjing.png", TASK_BOX,
         "五倍宝象迷情（手动寻路右键使用）"),

@@ -201,6 +201,50 @@ def test_read_first_group_task_expands_and_skips_selected_child(monkeypatch):
     assert rec["coords"] == [(37, 11)]
     assert rec["target"] == "天眼魔尊"
 
+    # 分组子行只有当前环行「急人所急」、缺「历练征程」（2026-12-30 675
+    # 实机环数刷新 41 连败）：child_keyword 指定时不能拿任意子行当已
+    # 展开直接返回——按图标状态点击展开，等到目标子行才算就绪。
+    GROUP_PV = _items(
+        ("江湖历练任务[2]", (437, 419, 541, 441)),
+        ("急人所急", (451, 438, 520, 460)),
+    )
+    GROUP_FULL = _items(
+        ("江湖历练任务[2]", (437, 419, 541, 441)),
+        ("历练征程", (451, 438, 520, 460)),
+        ("急人所急", (451, 457, 520, 479)),
+    )
+    seq = {"n": 0}
+
+    def fake_ocr_kw(_img, region):
+        if tuple(region) == tuple(panel["list_region"]):
+            seq["n"] += 1
+            return list(GROUP_PV if seq["n"] == 1 else GROUP_FULL), None
+        return list(DETAIL_ITEMS), None
+    monkeypatch.setattr(game_map, "ocr_region", fake_ocr_kw)
+    monkeypatch.setattr(tp, "group_expanded_state",
+                        lambda _b, _r: ("collapsed", (446, 430),
+                                        (0.80, 0.97)))
+    clicks.clear()
+    ok, ekw_info, grp = tp.ensure_group_expanded(
+        object(), "江湖历练任务", child_keyword="历练征程")
+    assert ok and grp is not None and clicks == [(446, 430)], ekw_info
+
+    # 图标称已展开但缺目标子行：点图标收起刷新后重展开（有限次，不
+    # 无限连点）；一直缺则失败并保留目标子行关键字原因。
+    def fake_ocr_bad(_img, region):
+        if tuple(region) == tuple(panel["list_region"]):
+            return list(GROUP_PV), None
+        return list(DETAIL_ITEMS), None
+    monkeypatch.setattr(game_map, "ocr_region", fake_ocr_bad)
+    monkeypatch.setattr(tp, "group_expanded_state",
+                        lambda _b, _r: ("expanded", (446, 430),
+                                        (0.97, 0.80)))
+    clicks.clear()
+    ok, bad_info, _grp = tp.ensure_group_expanded(
+        object(), "江湖历练任务", child_keyword="历练征程")
+    assert ok is False and len(clicks) == 3, bad_info
+    assert "历练征程" in bad_info
+
 
 NO_MARKER_ITEMS = [it for it in EXPANDED_ITEMS if it[0] != "[~]"]
 

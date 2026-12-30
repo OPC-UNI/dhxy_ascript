@@ -130,6 +130,49 @@
    → 近身后追踪变「恭喜少侠成功找到偷袭者，击败他…」点绿字「偷袭者」
    → 战斗（诡秘修罗/莫州修罗/修罗侍从，battle 线程托管）→ 战斗胜利
    弹出剧情台词后任务完成（今日已完成 +1）。
+   织云布雾（仙族，2026-12-30 实机全流程）：领取后武尊神「那你便去看看
+   天庭的织云女仙遇到什么麻烦了。」→ 追踪点绿字「织云女仙」自动寻路到
+   天宫 → 对话选「武尊神遣我过来帮忙一下。」→ 追踪「进入蟠桃园后，使用
+   背包中的织云小舟，再使用天庭彩云在（…）处布下云雾」→ 逐个点待布
+   坐标链接（亮绿下划线；已布点变红）寻路到蟠桃园坐标 → 任务储物格
+   依次右键织云小舟 + 天庭彩云 → 三处布完「已布好全部云雾了~」任务
+   完成。状态机见 minigames/mingwang_zhiyun.py。
+   地狱永镇（鬼族，2026-12-30 实机全流程）：领取后追踪「马面遇到一些
+   麻烦了，少侠可否助上一臂之力？」点绿字「马面」自动寻路（地府 →
+   地狱迷宫四层(6,19)）→ 马面对话选「谛听大人派我来帮您。」→ 拿狱守令
+   → 台词「麻烦少侠拿上这枚狱守令，加固地狱迷宫一层（22，5）、地狱
+   迷宫一层（19，7）的封印。」（正文内嵌绿色链接，只点白色正文行推进）
+   → 追踪「前往地狱迷宫一层(22,5)、地狱迷宫一层(19,7)，使用狱守令，
+   修补地狱的封印。」点坐标链接下划线寻路到地狱迷宫一层 → 任务储物格
+   右键狱守令（第 1 次触发暗雷战斗 → 战后剧情对话 → 再右键一次加固
+   生效）→ 封印加固成功对话/奖励 → 任务完成。状态机与特殊对话处理见
+   minigames/mingwang_diyu.py。
+   取人参果（仙族，2026-12-30 实机全流程）：领取后追踪「看看五庄观的
+   清风遇到什么麻烦了。」点绿字「清风」自动寻路到五庄观 → 对话选
+   「武尊神遣我过来帮忙一下。」→ 追踪「点击人参果树，催动法力将奇怪
+   的人参果摇下来。」点绿字「人参果树」自动寻路到人参果园 → 人参果树
+   对话选「开始打坐催动法力。」→ 「摇落人参果」长按小游戏（长按保持
+   游标在目标区间 10 秒，失败自动关面板重走，见
+   minigames/mingwang_renshenguo.py）→ 摇落成功任务完成。
+   不灭明灯（鬼族，2026-12-30 实机全流程）：领取后追踪「兰若寺大师姐
+   正在请求少侠帮助，请少侠前往助之。」点绿字「兰若寺大师姐」自动寻路
+   到兰若寺 → 对话选「谛听大人派我前来帮忙。」→ 无选项台词点屏推进 →
+   追踪「前往地下鬼岛处，汲取东方鬼水和南方鬼水。」点绿字「地下鬼岛」
+   自动寻路（重放对话只点白字行「这方寸水壶便有用了。」关闭）→ 到达
+   地下鬼岛后中央提示「现在X方鬼水过来了！」（按 东方→南方→西方→
+   北方 轮换，每次停留 15s）→ 仅对追踪状态未集满的方位（实测默认
+   东方 2 份、南方 1 份）点 NPC 浮名「X方鬼水」→ 对话点「汲取X方鬼水。」
+   → 计数 +1；全部集满即任务完成（奖励飘字 + 无选项台词，追踪面板消失）。
+   状态机见 minigames/mingwang_mingdeng.py。
+   钓者丹心（人族，2026-12-30 实机全流程）：看板接取后瑶姬之魂台词
+   「少侠可前去女儿村，看看翠花遇到什么麻烦了。」→ 追踪点绿字「翠花」
+   自动寻路（长安经驿站传送到女儿村）→ 翠花对话选「是瑶姬大人遣我过来
+   帮忙的。」→ 无选项台词（内嵌绿字 姜小丫/莲星草）点文字行推进 →
+   追踪「找到姜小丫，讨要几株莲星草。」点绿字「姜小丫」（「莲星草」是
+   物品说明链接严禁点击）自动寻路到姜小丫 → 对话选「看我的吧！」→
+   「钓鱼」长按小游戏（复用玄枢钓鱼/客栈愿者上钩同款窗口与
+   pochufengyin hold_catch 闭环，失败重走，见
+   minigames/mingwang_diaozhe.py）→ 钓鱼成功即任务完成。
 5. 领取后（用户 2026-11-10 规则）：接取后出现对话框——对话框模板
    门控命中则点屏幕中间关闭；任务追踪出现「山河名望」→ 复用
    workflows.follow.follow_task 跟踪到任务完成（每轮点击追踪绿字推进）。
@@ -201,17 +244,24 @@ from ..device.dialog_common import (_click_green_option_once,
 # 名望具体子任务的状态机/小游戏闭环在 minigames/mingwang_*.py（2026-12-20）：
 # 模板名、时序常量、内部状态归小游戏模块，本任务文件只负责编排与触发。
 from ..minigames import (mingwang_diaoyu as diaoyu,
+                         mingwang_diaozhe as diaozhe,
+                         mingwang_diyu as diyu,
                          mingwang_guishou as guishou,
                          mingwang_jiamo as jiamo,
                          mingwang_lingligao as lingligao,
+                         mingwang_mingdeng as mingdeng,
+                         mingwang_renshenguo as renshenguo,
                          mingwang_shadu as shadu,
                          mingwang_shahai as shahai,
                          mingwang_tiangong as tiangong,
                          mingwang_wuzhuang as wuzhuang,
-                         mingwang_zhengxie as zhengxie)
+                         mingwang_zhengxie as zhengxie,
+                         mingwang_zhiyun as zhiyun)
 from ..minigames.mingwang_common import (TASK_MODE, TASK_TITLE, _seal_frame,
                                          _seal_sig)
 from ..minigames.mingwang_diaoyu import _arm_mingwang_diaoyu_check
+from ..minigames.mingwang_diaozhe import _arm_diaozhe_check
+from ..minigames.mingwang_renshenguo import _arm_renshenguo_check
 from ..minigames.mingwang_shahai import (_arm_qingxi_start,
                                          _arm_shahai_start,
                                          QINGXI_DIALOG_TEXT,
@@ -700,7 +750,48 @@ CLAIM_TASKS = (
     {"title": "正邪可判", "level": "高级"},
     # 追凶寻恶（2026-12-29 新增）：高级卡片；先登记领取以便实机观察
     # 任务追踪与完成流程，执行流程待实机标定后补充。
-    {"title": "追凶寻恶", "level": "高级"},
+    # {"title": "追凶寻恶", "level": "高级"},
+    # 织云布雾（仙族，2026-12-30 实机全流程标定，佳期良年-道影）：初级
+    # 卡片；武尊神「那你便去看看天庭的织云女仙遇到什么麻烦了。」→ 追踪
+    # 点绿字「织云女仙」自动寻路到天宫 → 对话选「武尊神遣我过来帮忙
+    # 一下。」→ 追踪「进入蟠桃园后，使用背包中的织云小舟，再使用天庭
+    # 彩云在（…）处布下云雾」→ 逐个点亮绿坐标链接寻路到蟠桃园待布点 →
+    # 任务储物格右键织云小舟 + 天庭彩云（链接亮绿变红）→ 三处布完
+    # 「已布好全部云雾了~」任务完成。状态机见 minigames/mingwang_zhiyun.py。
+    {"title": "织云布雾", "level": "初级"},
+    # 取人参果（仙族，2026-12-30 实机全流程标定，佳期良年-道影）：初级
+    # 卡片；追踪点绿字「清风」自动寻路到五庄观 → 对话选「武尊神遣我过来
+    # 帮忙一下。」→ 追踪点绿字「人参果树」自动寻路到人参果园 → 对话选
+    # 「开始打坐催动法力。」→ 「摇落人参果」长按小游戏（长按运输+短段
+    # 长按维持，复用 pochufengyin hold_catch；失败关面板重走）→ 摇落成功
+    # 一次即任务完成。小游戏接入见 minigames/mingwang_renshenguo.py。
+    {"title": "取人参果", "level": "初级"},
+    # 地狱永镇（鬼族，2026-12-30 实机全流程标定，一生所爱-子曰·某某人）：
+    # 高级卡片；追踪点绿字「马面」自动寻路到地狱迷宫四层(6,19) → 马面
+    # 对话选「谛听大人派我来帮您。」→ 拿狱守令 → 追踪「前往地狱迷宫一层
+    # (22,5)、地狱迷宫一层(19,7)，使用狱守令，修补地狱的封印。」点坐标
+    # 链接寻路到一层 → 任务储物格右键狱守令（第 1 次触发暗雷战斗 → 战后
+    # 对话 → 再右键一次加固生效）→ 任务完成。状态机与特殊对话处理见
+    # minigames/mingwang_diyu.py。
+    {"title": "地狱永镇", "level": "高级"},
+    # 不灭明灯（鬼族，2026-12-30 实机全流程标定，一生所爱-子曰·某某人）：
+    # 高级卡片；追踪点绿字「兰若寺大师姐」自动寻路到兰若寺 → 对话选
+    # 「谛听大人派我前来帮忙。」→ 追踪「前往地下鬼岛处，汲取东方鬼水和
+    # 南方鬼水。」点绿字「地下鬼岛」自动寻路到 地下鬼岛(1,137) → 中央
+    # 提示「现在X方鬼水过来了！」（东方→南方→西方→北方轮换，每次停留
+    # 15s）→ 仅对追踪状态未集满的方位点 NPC 浮名「X方鬼水」→ 对话选
+    # 「汲取X方鬼水。」→ 计数 +1；全部集满即任务完成。状态机见
+    # minigames/mingwang_mingdeng.py。
+    {"title": "不灭明灯", "level": "高级"},
+    # 钓者丹心（人族，2026-12-30 实机全流程标定，佳期良年-道影）：中级
+    # 卡片；看板接取后瑶姬之魂台词「少侠可前去女儿村…」→ 追踪点绿字
+    # 「翠花」自动寻路（经驿站到女儿村）→ 翠花对话选「是瑶姬大人遣我过来
+    # 帮忙的。」→ 台词点屏推进 → 追踪「找到姜小丫，讨要几株莲星草。」点
+    # 绿字「姜小丫」（「莲星草」物品说明链接严禁点击）自动寻路到姜小丫
+    # → 对话选「看我的吧！」→ 「钓鱼」长按小游戏（复用 pochufengyin
+    # hold_catch，失败重走；与玄枢钓鱼/客栈愿者上钩同款窗口）→ 成功即
+    # 任务完成。小游戏接入见 minigames/mingwang_diaozhe.py。
+    {"title": "钓者丹心", "level": "中级"},
 )
 
 
@@ -1591,7 +1682,34 @@ DIALOG_OPTION_MAP = {
     # 正邪可判（鬼族，2026-12-28 实机）：被偷袭 NPC（影长叹/阴三川，
     # 文案一致）开场三选项（究竟发生了什么/谛听大人派我来帮您/我只是
     # 路过）选「谛听大人派我来帮您。」（注意与三尸为乱「帮忙」用字不同）
-    "竟然有人偷袭我，明明不该有人知道我来了这里。":"谛听大人派我来帮您。"
+    "竟然有人偷袭我，明明不该有人知道我来了这里。":"谛听大人派我来帮您。",
+    # 织云布雾（仙族，2026-12-30 实机）：天宫织云女仙三选项（天界云雾
+    # 竟是人工布下的？/武尊神遣我过来帮忙一下。/我路过，溜达溜达。）
+    # 选第二个 → 无选项台词「请乘上织云小舟在蟠桃园的（…）处布下云雾。」
+    "近日沾染上浊气的彩云越来越多":"武尊神遣我过来帮忙一下。",
+    # 地狱永镇（鬼族，2026-12-30 实机）：地狱迷宫四层(6,19)马面开场三
+    # 选项（地狱封印是什么？/谛听大人派我来帮您。/我只是路过，不关我事）
+    # 选第二个拿狱守令去地狱迷宫一层修补封印
+    "少侠来得及时，请少侠助我加固地狱之封印。":"谛听大人派我来帮您。",
+    # 取人参果（仙族，2026-12-30 实机）：五庄观清风三选项（人参果和西方
+    # 魔窟有什么关系？/武尊神遣我过来帮忙一下。/我路过，溜达溜达。）选
+    # 第二个；人参果树对话「请在人参果树下打坐，催动法力将奇怪的人参果
+    # 摇下来。」两选项选「开始打坐催动法力。」（点击后 arm 小游戏窗口）
+    "人参果三千年一开花":"武尊神遣我过来帮忙一下。",
+    "请在人参果树下打坐":"开始打坐催动法力。",
+    # 不灭明灯（鬼族，2026-12-30 实机）：兰若寺(144,80)兰若寺大师姐开场
+    # 三选项（业火灯为何燃烧的如此凶猛？/谛听大人派我前来帮忙。/我只是
+    # 路过，不关我事。）选第二个 → 无选项台词「我兰若寺湖水能缓和业火
+    # 之力…」（DIALOG_SKIP_TEXTS 点屏推进）
+    "业火灯近日燃烧的越来越猛烈了":"谛听大人派我前来帮忙。",
+    # 钓者丹心（人族，2026-12-30 实机）：女儿村翠花三选项（女儿村的草药
+    # 都有剧毒吗？/是瑶姬大人遣我过来帮忙的。/我路过，溜达溜达。）选第二
+    # 个 → 无选项台词「原来是少侠…找到姜小丫那丫头，取几株莲星草回来吧。」
+    # （正文内嵌绿字 姜小丫/莲星草，剧情兜底点文字行推进）；姜小丫三选项
+    # （钓鱼跟大英雄有什么关系？/看我的吧！/还是先做一下心理准备吧！）
+    # 选「看我的吧！」→ 弹出钓鱼小游戏窗口（点击后 arm 窗口检测）
+    "药园里那些平时没有毒性的药草":"是瑶姬大人遣我过来帮忙的。",
+    "小鱼儿呀小鱼儿":"看我的吧！"
 }
 
 # ---- 点击屏幕中间推进的对话（同玄枢轶闻/客栈的跳过对话表机制）----
@@ -1619,6 +1737,22 @@ DIALOG_SKIP_TEXTS = {
     # 正邪可判（2026-12-28 实机）：被偷袭 NPC 交代台词（无选项，点屏
     # 推进后追踪切换到「使用追踪符…」阶段）
     "咳咳，虽然我是被偷袭": 1,
+    # 织云布雾（2026-12-30 实机）：织云女仙交代布云坐标台词与三处布完
+    # 收尾台词（均无选项，点屏 1 次推进；布云阶段主要由状态机共享
+    # _seal_dialog_blocking 推进，本表作通用对话链兜底）
+    "请乘上织云小舟在蟠桃园的": 1,
+    "有劳少侠，云雾已全部布好": 1,
+    # 取人参果（2026-12-30 实机）：清风交代台词、摇落失败的复挑对话
+    # （「这次没有成功摇落人参果，请少侠再接再厉，不屈不挠，再次挑战！」
+    # ——点屏关闭后失败面板标题重新可见，看门狗才关面板重走）、摇落
+    # 成功收尾台词（均无选项，点屏 1 次推进）
+    "三界上下，人参果树便只有这一棵": 1,
+    "这次没有成功摇落人参果": 1,
+    "少侠已成功将奇怪的人参果摇落": 1,
+    # 不灭明灯（鬼族，2026-12-30 实机）：选「谛听大人派我前来帮忙。」后
+    # 兰若寺大师姐的无选项交代台词（实测全白字，屏幕中心 (689,415) 落在
+    # 第二行正文上点屏即关；鬼水/回放对话由状态机 mingwang_mingdeng 处理）
+    "我兰若寺湖水能缓和业火之力": 1,
 }
 
 
@@ -1652,6 +1786,8 @@ def _click_known_dialog_option(win, items, img_np):
                 if dtxt == guishou.GUISHOU_DIALOG_TEXT:
                     guishou._arm_guishou_check()
                 _arm_mingwang_diaoyu_check(opt)
+                _arm_renshenguo_check(opt)
+                _arm_diaozhe_check(opt)
                 return True
     return False
 
@@ -1666,11 +1802,23 @@ def _mingwang_green_picker(items, img_np):
 
     星魂归位（minigames/xinghun.green_picker）：四象禁地阶段引擎若补点
     追踪绿字，只允许点「四象禁地」回中心，绝不点星宿石链接。
+    织云布雾（minigames/mingwang_zhiyun._zhiyun_green_picker）：只点坐标
+    链接下划线（「织云小舟」「天庭彩云」物品说明链接严禁点击）。
+    地狱永镇（minigames/mingwang_diyu._diyu_green_picker）：只点坐标链接
+    下划线（「狱守令」物品说明链接严禁点击）。
+    不灭明灯（minigames/mingwang_mingdeng._mingdeng_green_picker）：只点
+    「地下鬼岛」绿字链接（「东方鬼水」「南方鬼水」绿字说明严禁点击）。
+    钓者丹心（minigames/mingwang_diaozhe._dz_green_picker）：只点「姜小丫」
+    导航绿字（「莲星草」物品说明链接严禁点击）。
     """
     for picker in (wuzhuang._seal_green_picker,
                    lingligao._pick_green_picker,
                    tiangong._tgqy_green_picker,
-                   _xinghun_minigame.green_picker):
+                   _xinghun_minigame.green_picker,
+                   zhiyun._zhiyun_green_picker,
+                   diyu._diyu_green_picker,
+                   mingdeng._mingdeng_green_picker,
+                   diaozhe._dz_green_picker):
         pt = picker(items, img_np)
         if pt is not None:
             return pt
@@ -1699,8 +1847,10 @@ def _handle_dialog_options(win, items, img_np):
     （追踪「请在<地图>仔细搜查（暗雷战斗）」→ 到达目标地图后降落）、
     沙都修罗搜索状态机（追踪文案触发 → 蟠桃园固定路点/全图巡查找 NPC）与星魂归位
     四象禁地闭环（minigames/xinghun.handle：找星魂→星宿石→归位，
-    追踪含「星宿石」时触发）在最前面处理；其余任务无对应追踪文案时
-    零操作。
+    追踪含「星宿石」时触发）在最前面处理；不灭明灯状态机
+    （minigames/mingwang_mingdeng._handle_mingdeng：地下鬼岛轮换鬼水
+    到达提示 → 需要方位点浮名标签 → 对话汲取；回放对话只点白字行）
+    同样在前；其余任务无对应追踪文案时零操作。
     开采石头窗口检测排在灵力镐状态机之前：窗口在场时须先阻塞执行
     小游戏，防状态机同时重试用镐（打开背包干扰小游戏）；魔取仙丹
     窗口检测同理排在天宫奇遇状态机之前。沙海迷踪小游戏弹窗为模态
@@ -1709,9 +1859,15 @@ def _handle_dialog_options(win, items, img_np):
     """
     if shahai._maybe_play_shahai(win):
         return True
+    if diyu._handle_diyu_dialog(win, items, img_np):
+        return True
     if guishou._maybe_play_guishou(win):
         return True
     if diaoyu._maybe_retry_diaoyu_fail(win, items):
+        return True
+    if renshenguo._maybe_retry_renshenguo_fail(win, items):
+        return True
+    if diaozhe._maybe_retry_diaozhe_fail(win, items):
         return True
     if wuzhuang._handle_wuzhuang_seal(win, items, img_np):
         return True
@@ -1735,11 +1891,21 @@ def _handle_dialog_options(win, items, img_np):
         return True
     if shadu._handle_shadu_xiuluo(win, items, img_np):
         return True
+    if zhiyun._handle_zhiyun(win, items, img_np):
+        return True
+    if diyu._handle_diyu_yongzhen(win, items, img_np):
+        return True
+    if mingdeng._handle_mingdeng(win, items, img_np):
+        return True
     if shahai._maybe_click_shahai_start(win):
         return True
     if shahai._maybe_click_qingxi_start(win):
         return True
     if diaoyu._mingwang_diaoyu_window_check(win):
+        return True
+    if renshenguo._renshenguo_window_check(win):
+        return True
+    if diaozhe._diaozhe_window_check(win):
         return True
     return _click_known_dialog_option(win, items, img_np)
 
@@ -1764,6 +1930,12 @@ def _stall_veto_handler(win, items, img_np, img=None):
     if shadu._shadu_trigger(sig):
         return True
     if _mowang_minigame._trigger(sig) or zhengxie._trigger(sig):
+        return True
+    if zhiyun._zy_trigger(sig):
+        return True
+    if diyu._diyu_trigger(sig):
+        return True
+    if mingdeng._md_stall_veto(sig):
         return True
     return False
 
@@ -1867,6 +2039,11 @@ def _post_claim_flow(win):
     shadu._reset_shadu_state()  # 新任务领取：全图巡查模式/已扫点复位
     diaoyu._reset_diaoyu_fail_state()  # 新任务领取：钓鱼失败重试计数清零
     guishou._reset_guishou_state()  # 三尸为乱：鬼手寻踪 armed 复位
+    zhiyun._reset_zhiyun_state()  # 织云布雾：新任务防上一轮状态残留
+    renshenguo._reset_renshenguo_state()  # 取人参果：小游戏 armed/失败计数复位
+    diyu._reset_diyu_state()  # 地狱永镇：新任务防上一轮状态残留
+    mingdeng._reset_mingdeng_state()  # 不灭明灯：新任务防上一轮状态残留
+    diaozhe._reset_diaozhe_state()  # 钓者丹心：钓鱼 armed/失败计数复位
     dismissed, dinfo = _dismiss_claim_dialog(win)
     log(f"[名望] {dinfo}", "SYS" if dismissed else "INFO")
     ok, info, seen = _resume_tracking(win)

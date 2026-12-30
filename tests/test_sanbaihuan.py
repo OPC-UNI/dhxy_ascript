@@ -348,8 +348,11 @@ def _probe_env(monkeypatch, group, children, detail):
 
 
 def test_run_loop_week_done_dialog_marks_week_and_ends(monkeypatch):
-    """领取时游戏提示本周已完成：补记周记录、结束本次 300环
-    （不进 fail_streak 重试空领，不进入跟踪）。"""
+    """①领取时游戏提示本周已完成：补记周记录、结束本次 300环（不进
+    fail_streak 重试空领，不进入跟踪）；②追踪面板消失但任务栏复核失败
+    （2026-12-30 实机 462349065 天下无贼战后血蓝全空、Alt+Q 打不开任务
+    栏，旧逻辑按追踪消失计完成把 123/300 环链误记完成并写当天进度）→
+    退避重试复核，仍失败不计完成、不写当天进度，回主循环等待恢复。"""
     follow_calls, claim_calls = [], []
     _prep_run_loop(monkeypatch,
                    ("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成"),
@@ -363,6 +366,61 @@ def test_run_loop_week_done_dialog_marks_week_and_ends(monkeypatch):
     assert ret == sb.WEEK_DONE_INFO
     assert marked == [None]
     assert follow_calls == [] and claim_calls == []
+
+    # ② 追踪消失 + 任务栏复核失败 → 重试后仍失败，不计完成
+    follow_calls.clear()
+    claim_calls.clear()
+    _prep_run_loop(monkeypatch,
+                   ("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成"),
+                   follow_calls, claim_calls)
+    monkeypatch.setattr(sb.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(sb, "mark_claimed_this_week",
+                        lambda w, week=None: None)
+    monkeypatch.setattr(sb, "_ring_stats_reset", lambda: None)
+    monkeypatch.setattr(sb, "_ring_stats_note", lambda ring: None)
+    stats_complete = []
+    monkeypatch.setattr(sb, "_ring_stats_complete",
+                        lambda: stats_complete.append(1))
+    pubs = []
+    monkeypatch.setattr(
+        sb, "_publish_ring",
+        lambda w, ring=None, total=None, chains_done=None:
+        pubs.append((ring, total, chains_done)))
+    logs = []
+    monkeypatch.setattr(sb, "log",
+                        lambda msg, level="SYS": logs.append((level, msg)))
+    seq = iter([("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成")]
+               + [(None, None, None,
+                   "打开任务栏失败：两次 Alt+Q 后仍未打开任务栏")]
+               * (sb.END_VERIFY_ATTEMPTS + 1))
+
+    def _probe(w, p=sb.TAG):
+        try:
+            return next(seq)
+        except StopIteration:
+            raise _StopLoop()
+
+    monkeypatch.setattr(sb, "probe_chain", _probe)
+    n_follow = {"n": 0}
+
+    def _follow_gone(win, title, **kw):
+        n_follow["n"] += 1
+        if n_follow["n"] == 1:
+            return True, "追踪面板任务消失"
+        raise _StopLoop()
+
+    monkeypatch.setattr(sb, "follow_task", _follow_gone)
+    try:
+        sb.run_loop(object())
+    except _StopLoop:
+        pass
+    assert n_follow["n"] == 1 and claim_calls == ["none"]
+    assert stats_complete == []
+    assert all(cd != 1 for _r, _t, cd in pubs)   # 未写当天进度 chains_done=1
+    assert sum("重试复核" in m for _lv, m in logs) == sb.END_VERIFY_ATTEMPTS
+    assert any(lv == "WARN" and "任务栏复核仍失败" in m and "不计完成" in m
+               for lv, m in logs)
+    assert not any("本轮完成" in m for _lv, m in logs)
 
 
 # ---- 环数刷新止损（用户 2026-11-28：寻路不刷新 + 战斗中立即放弃） ----
@@ -583,13 +641,45 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     sb._courtyard_craft_guard_impl(None, items_jd, None)
     assert calls == ["金丹"]
 
+    # 多选一（二选一）也要背包预检 + 缺物按雅誉顺序逐个尝试打造：贵的
+    # 无法打造就换便宜的（2026-12-31 用户规则）。
     calls.clear()
+    vols_scan = []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_volumes",
+        lambda win, vols, prefix="":
+        vols_scan.append(sorted(vols)) or (False, "无"))
+
+    def fake_lingli_multi(win, name, prefix=""):
+        calls.append(name)
+        if name == "千年魂石":
+            return False, "灵力不足：当前灵力 1000，需要 57809"
+        return True, "ok"
+
+    monkeypatch.setattr(sb.lingli_craft, "craft_item", fake_lingli_multi)
     items_multi = [
         ("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
         ("快去找到一个千年魂石(40点雅誉)或天书残卷一或二(3点雅誉)"
          "，并将其交给殷丞相", (30, 252, 330, 295), 0.99)]
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
     sb._courtyard_craft_guard_impl(None, items_multi, None)
-    assert calls == [] and sb._CRAFT_TASK_STATE["key"] is None
+    assert vols_scan == [[1, 2]]
+    assert calls == ["千年魂石", "天书残卷一"]  # 贵的失败 → 换便宜的
+    assert sb._CRAFT_TASK_STATE["done"] is True
+
+    # 背包预检命中任一候选（已有天书残卷）→ 跳过打造
+    calls.clear()
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_volumes",
+        lambda win, vols, prefix="":
+        vols_scan.append(sorted(vols)) or (True, "已有"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard_impl(None, items_multi, None)
+    assert calls == [] and sb._CRAFT_TASK_STATE["done"] is True
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_volumes",
+        lambda win, vols, prefix="":
+        vols_scan.append(sorted(vols)) or (False, "无"))
 
     offers = [sb.task_info.GiveOffer(name="千年魂石", honor=40),
               sb.task_info.GiveOffer(name="天书残卷一", honor=3)]
@@ -599,6 +689,34 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
                sb.task_info.GiveOffer(name="灵宝天威印", honor=3)]
     _k, name, route = sb._choice_craft_key(offers2, "殷丞相")
     assert route == "courtyard" and name == "灵宝天威印"
+
+    # 双选一面板缺物兜底：候选顺序逐个尝试，贵项庭院/灵力都失败后换
+    # 便宜的 9-12级炼妖石成功（2026-12-31）
+    fb_cy, fb_ll, fb_closed = [], [], []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "craft_item",
+        lambda win, name, prefix="":
+        fb_cy.append(name) or (False, "灵气不足"))
+    monkeypatch.setattr(
+        sb.lingli_craft, "craft_item",
+        lambda win, name, prefix="":
+        fb_ll.append(name) or (
+            (True, "ok") if name == "9-12级炼妖石" else (False, "灵力不足")))
+    monkeypatch.setattr(sb.give_flow, "close_choice_panel",
+                        lambda win, prefix="": fb_closed.append(1) or True)
+    sb._CHOICE_CRAFT_STATE.update(key=None, done=False, fails=0,
+                                   last_try=0.0)
+    offers_z = [sb.task_info.GiveOffer(name="灵宝诸天印", honor=21),
+                sb.task_info.GiveOffer(name="9-12属性的炼妖石", honor=2)]
+    assert sb._choice_craft_fallback(None, offers_z, "小马") is True
+    assert fb_closed == [1]
+    assert fb_cy == ["灵宝诸天印", "9-12属性的炼妖石"]
+    assert fb_ll == ["灵宝诸天印", "9-12级炼妖石"]
+    assert sb._CHOICE_CRAFT_STATE["done"] is True
+    # 恢复后续 ⑥ 依赖的打桩
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: (False, "灵气不足"))
+    monkeypatch.setattr(sb.lingli_craft, "craft_item", fake_lingli)
 
     # ⑥ 打造开关（2026-12-19 用户规则，默认均开）：
     # 庭院关 → 重叠物品（灵宝天威印）直接走灵力打造
@@ -680,7 +798,8 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     # - 三级不可培养配饰：打造成品「不可培养配饰3」（模板不同）也可交；
     # - 1级或2级孩子装备：打造成品「一级孩子装备」；普通「木剑」等级1；
     # - 超级变身卡：成品名「超级变身卡」，普通为稀有xx属性卡；
-    # - 双选一孩子装备缺物直接灵力打造（庭院不可打造，不先跑庭院）。
+    # - 双选一孩子装备缺物庭院优先（2026-12-30 实机聚灵台可打造 1级
+    #   宝宝装备）、庭院失败/关闭灵力兜底。
     alias_calls = []
     monkeypatch.setattr(
         sb.courtyard_craft, "bag_has_alias",
@@ -754,7 +873,14 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
 
     _k, cname, route = sb._choice_craft_key(
         [sb.task_info.GiveOffer(name="1级或2级宝宝装备")], "村长")
+    assert route == "courtyard" and cname == "1-2级宝宝装备"
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: False)
+    _k, cname, route = sb._choice_craft_key(
+        [sb.task_info.GiveOffer(name="1级或2级宝宝装备")], "村长")
     assert route == "lingli" and cname == "一级孩子装备"
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: True)
     lvl_calls = []
     monkeypatch.setattr(
         sb.courtyard_craft, "bag_has_category_level",
@@ -775,6 +901,40 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
         "急人所急[江湖历练任务]快去找到一个11~14级装备"
         "(30点雅誉)，并将其交给空慈方丈", None)
     assert found is True and gear_calls == [(11, 14)]
+
+    # 2026-12-30 实机：守卫遇 1-2 级宝宝装备缺物 → 聚灵台先打造（背包
+    # 预检走 bag_has_category_level），庭院失败再灵力打造兜底。
+    lv_text = ("急人所急[江湖历练任务]快去找到一个1级或2级宝宝装备"
+               "(4点雅誉)，并将其交给村长")
+    lv_items = [(lv_text, (10, 252, 330, 280), 0.99)]
+    lv_scan = []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_category_level",
+        lambda win, cat, low, high, prefix="":
+        lv_scan.append((cat, low, high)) or (False, "背包未找到"))
+    cy_craft, lc_craft = [], []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "craft_item",
+        lambda win, name, prefix="":
+        cy_craft.append(name) or (False, "灵气不足"))
+    monkeypatch.setattr(
+        sb.lingli_craft, "craft_item",
+        lambda win, name, prefix="":
+        lc_craft.append(name) or (True, "ok"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard_impl(None, lv_items, None)
+    assert lv_scan == [("宝宝装备", 1, 2)]
+    assert cy_craft == ["1-2级宝宝装备"]
+    assert lc_craft == ["一级孩子装备"] and sb._CRAFT_TASK_STATE["done"]
+    # 恢复后续 ⑨ 依赖的打桩（宝宝装备预检未命中 → 庭院失败 → 灵力兜底）
+    monkeypatch.setattr(sb.lingli_craft, "craft_item", fake_lingli)
+    monkeypatch.setattr(
+        sb.courtyard_craft, "craft_item",
+        lambda win, name, prefix="":
+        called_cy.append(name) or (False, "灵气不足"))
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_category_level",
+        lambda *a, **k: (False, "无"))
 
     # ⑧ 环数刷新：站定门用 WalkGuard；读数回退按 OCR 掉位忽略；
     #    1x 小字 1/300 由 2x 放大复核纠正为 11/300
@@ -840,6 +1000,35 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
         ([("目前环数：11/300", (500, 300, 700, 320), 0.99)], "ok"))
     ring, _info = sb._read_ring_from_child(object())
     assert ring == (11, 300)
+
+    # ⑧c 分组子行只有「急人所急」缺「历练征程」（2026-12-30 675 实机
+    #    环数刷新 41 连败）：_read_ring_from_child 必须把目标子行关键字
+    #    传给 ensure_group_expanded 要求展开；缺子行时保留真实失败原因，
+    #    不被「任务详情无目前环数」覆盖（不进详情轮询）。
+    kw_seen = []
+
+    def _fake_ensure(win, keyword=None, prefix=None, abort_check=None,
+                     child_keyword=None):
+        kw_seen.append(child_keyword)
+        return True, "ok", None
+    monkeypatch.setattr(sb.task_panel, "ensure_group_expanded",
+                        _fake_ensure)
+    monkeypatch.setattr(sb.task_panel, "first_child_row",
+                        lambda rows, g, kw=None:
+                        rows[0] if kw is None or kw in rows[0]["text"]
+                        else None)
+    row_jr = _fake_row("急人所急", (450, 460, 520, 480), 470)
+    monkeypatch.setattr(sb.task_panel, "read_list_rows",
+                        lambda w: ([row_jr], "ok"))
+    detail_calls = []
+    monkeypatch.setattr(sb.task_panel, "read_detail_lines",
+                        lambda w: detail_calls.append(1) or (
+                            [("急人所急", (500, 300, 700, 320), 0.99)],
+                            "ok"))
+    ring, fail_info = sb._read_ring_from_child(object())
+    assert ring is None and kw_seen == ["历练征程"]
+    assert detail_calls == []
+    assert "未找到「历练征程」子行" in fail_info
 
     # ⑨ 缺目标 / 追踪 1x 读坏时的守卫触发（941/810 实机）：
     # 941：给与目标换行读不出（签名退回默认）；810：1x 读成「912属性
@@ -927,6 +1116,19 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     sb._extra_dialog_handler(object(), items_panel, object())
     assert len(fb_calls) == 1
 
+    # 预检误判「已有」（done=True → alt_ok）与给与面板「属性均不满足」
+    # 矛盾：以给与面板为准解锁打造兜底并清预检状态（2026-12-30 实机
+    # 462339810 预检把「物理吸收率 +11.3%」误当炼妖石，卡死 3h45m）
+    monkeypatch.setattr(sb.give_flow, "pick_and_give_attr",
+                        lambda *a, **k:
+                        (False, "候选物品属性均不满足 9-12"
+                                "（扫 5 个储物格，读到 ['忆梦符+8']）"))
+    sb._CRAFT_TASK_STATE.update(key=("x",), done=True, fails=0)
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    sb._extra_dialog_handler(object(), items_panel, object())
+    assert len(fb_calls) == 2
+    assert sb._CRAFT_TASK_STATE["done"] is False
+
     monkeypatch.setattr(sb.give_flow, "pick_and_give_attr",
                         lambda *a, **k: (True, "已给与「9-12级炼妖石」"))
     sb._CRAFT_TASK_STATE.update(key=("x",), done=True, fails=2)
@@ -936,3 +1138,62 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     sb._extra_dialog_handler(object(), items_panel, object())
     assert sb._CRAFT_TASK_STATE["done"] is False
     assert sb._CHOICE_CRAFT_STATE["done"] is False
+
+    # P0-4（2026-12-31）：已打造过仍无可交物品 → 不再静默留着给与面板
+    # 空转：关面板、WARN（连续 3 次升级一条 ERROR）、不重复打造。
+    logs4 = []
+    monkeypatch.setattr(sb, "log",
+                        lambda msg, level="INFO": logs4.append((level, msg)))
+    done_offers = [sb.task_info.GiveOffer(name="灵宝天威印", honor=7)]
+    done_cands = sb._choice_craft_candidates(done_offers, "殷丞相")
+    assert done_cands
+    sb._CHOICE_CRAFT_STATE.update(
+        key=sb._choice_craft_ring_key(done_cands), done=True, fails=0,
+        last_try=0.0, done_miss=0, alerted=False)
+    closed4, craft4 = [], []
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: craft4.append(1) or (True, "ok"))
+    for _ in range(3):
+        assert sb._choice_craft_fallback(
+            None, done_offers, "殷丞相",
+            close_fn=lambda win, prefix="": closed4.append(1) or True
+        ) is True
+    assert len(closed4) == 3 and craft4 == []
+    assert [lv for lv, _m in logs4] == ["WARN", "WARN", "ERROR"]
+    assert "已打造过仍无可交物品" in logs4[-1][1]
+    assert sb._CHOICE_CRAFT_STATE["done"] is True
+
+    # alt_ok 同时认面板兜底那本账：打造成功（_CHOICE_CRAFT_STATE.done）
+    # 后允许 allow_unknown 悬停认打造款成品（2026-12-31 P0-4）
+    seen_alt = []
+    monkeypatch.setattr(
+        sb.give_flow, "pick_and_give_attr",
+        lambda *a, **k: seen_alt.append(k.get("allow_unknown"))
+        or (True, "已给与「9-12级炼妖石」"))
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._CHOICE_CRAFT_STATE.update(key=("x",), done=True, fails=0,
+                                   last_try=0.0)
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    sb._extra_dialog_handler(object(), items_panel, object())
+    assert seen_alt == [True]
+
+    # 未登记等级类别分支补矛盾解锁（原 if not alt_ok 缺 alt_ok 解锁）：
+    # 预检假「已有」但面板明确没有 → 清预检态并照常去打造兜底
+    lv_panel_text = ("急人所急[江湖历练任务]快去找到一个11~14级装备"
+                     "(30点雅誉)，并将其交给空慈方丈")
+    monkeypatch.setattr(sb, "_give_text_best",
+                        lambda win, text: lv_panel_text)
+    lv_fb = []
+    monkeypatch.setattr(sb, "_old_give_craft_fallback",
+                        lambda win, text, target:
+                        lv_fb.append((text, target)) or True)
+    monkeypatch.setattr(sb.give_flow, "pick_and_give_level",
+                        lambda *a, **k:
+                        (False, "给与面板未找到候选物品图标"
+                                "（0 个模板，扫 5 个储物格）"))
+    sb._CRAFT_TASK_STATE.update(key=("x",), done=True, fails=0)
+    sb._CHOICE_CRAFT_STATE.update(key=None, done=False, fails=0,
+                                   last_try=0.0)
+    monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
+    sb._extra_dialog_handler(object(), items_panel, object())
+    assert len(lv_fb) == 1 and sb._CRAFT_TASK_STATE["done"] is False

@@ -34,10 +34,32 @@ _FILL_DOMINANCE = 30    # 主通道须高出其他通道的差值（蓝条对 G 
 # 格式如 "人 98/66 兽 99/99"（未检测到填充记 -）
 _last_bars = ""
 
+# 血蓝条矩形按 1378x831 窗口标定；截帧尺寸不符（窗口被缩放/最小化恢复
+# 过渡帧等）时坐标全部失效：跳过检测，既防越界打死任务线程，也防右键
+# 点到错误位置（2026-12-30 实机 462339810：13:48 窗口重开瞬间截帧
+# 1036 宽，_scan_fill_edge 越界 IndexError 打死任务线程）
+_CALIBRATED_FRAME_SIZE = (1378, 831)
+_last_size_warn = None  # 上次告警的尺寸（同尺寸只告警一次，恢复即复位）
+
 
 def last_summary():
     """最近一次血蓝检测的紧凑摘要（调试悬浮层用），未检测过返回空串。"""
     return _last_bars
+
+
+def _frame_size_ok(img_np):
+    """截帧尺寸是否与血蓝条标定窗口一致（不符时拒绝扫描/点击）。"""
+    global _last_size_warn
+    h, w = img_np.shape[:2]
+    if (w, h) == _CALIBRATED_FRAME_SIZE:
+        _last_size_warn = None
+        return True
+    if _last_size_warn != (w, h):
+        _last_size_warn = (w, h)
+        log(f"[血蓝] 截帧尺寸 {w}x{h} 与标定窗口 "
+            f"{_CALIBRATED_FRAME_SIZE[0]}x{_CALIBRATED_FRAME_SIZE[1]} 不符"
+            f"（窗口被缩放/过渡帧？），跳过血蓝检测", "WARN")
+    return False
 
 
 def beast_below_threshold(win):
@@ -51,6 +73,8 @@ def beast_below_threshold(win):
     if img is None:
         return False
     img_np = np.asarray(img)
+    if not _frame_size_ok(img_np):
+        return False
     for label, rect, mode, key in BARS:
         if key not in ("beast_hp", "beast_mp"):
             continue
@@ -75,9 +99,13 @@ def _scan_fill_edge(img_np, rect, color_mode):
     """沿条中线扫描填充右边缘（填充色 → 空槽跳变点）。
 
     连续 3 个非填充像素视为填充结束（抗锯齿容错）。
-    返回填充边缘 x 或 None（无填充=空条/不可见）。
+    返回填充边缘 x 或 None（无填充=空条/不可见；矩形越出帧范围也按
+    不可见处理，防截帧尺寸不符时 IndexError）。
     """
     l, t, r, b = rect
+    h, w = img_np.shape[:2]
+    if l < 0 or t < 0 or r > w or b > h or r <= l or b <= t:
+        return None
     y = (t + b) // 2
     edge = None
     gray_run = 0
@@ -120,6 +148,8 @@ def check_all_bars(win):
         log("[血蓝] 窗口截图失败，跳过检测", "WARN")
         return
     img_np = np.asarray(img)
+    if not _frame_size_ok(img_np):
+        return
     parts = []
     problems = []  # (label, rect, pct 或 None, threshold)
     pct_map = {}

@@ -68,6 +68,13 @@ def test_pick_and_give_attr_continues_after_bad_slot(monkeypatch):
     accept, _kw, _k = fb[0]
     assert accept("9-12级炼妖石") and accept("抗昏睡 +10.0%")
     assert not accept("抗昏睡 +8.0%") and not accept("属性13炼妖石")
+    # 炼妖石属性是整数（+N.0%）；人物装备带小数的属性（「物理吸收率
+    # +11.3%」）不能当炼妖石属性（2026-12-30 实机 462339810 预检误判）
+    assert accept("抗水 +11.0%") and not accept("物理吸收率 +11.3%")
+    assert not accept("抗昏睡 +11.3%")
+    assert give_flow.parse_attr_from_text("物理吸收率 +11.3%") is None
+    assert give_flow.parse_attr_from_text("抗混 乱 +10.0%") == 10
+    assert give_flow.parse_attr_from_text("抗水 +9") == 9
 
     # allow_unknown=False（缺物快路径）：不做全格悬停兜底
     fb.clear()

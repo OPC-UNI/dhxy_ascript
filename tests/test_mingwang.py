@@ -13,15 +13,21 @@
 2026-12-20 名望回归单文件：具体子任务状态机迁入 src/minigames/mingwang_*.py，
 任务编排（领取/种族/对话表/主循环）在 src/tasks/mingwang.py。
 """
+import time
+
 import cv2
 import numpy as np
 from PIL import Image
 
-from src.minigames import (mingwang_guishou as _mw_guishou,
+from src.minigames import (mingwang_diaozhe as _mw_diaozhe,
+                           mingwang_diyu as _mw_diyu,
+                           mingwang_guishou as _mw_guishou,
                            mingwang_jiamo as _mw_jiamo,
-                           mingwang_lingligao as _mw_lingligao,
+                           mingwang_mingdeng as _mw_mingdeng,
+                           mingwang_renshenguo as _mw_rsg,
                            mingwang_shadu as _mw_shadu,
-                           mingwang_wuzhuang as _mw_wuzhuang)
+                           mingwang_wuzhuang as _mw_wuzhuang,
+                           mingwang_zhiyun as _mw_zhiyun)
 from src.tasks import mingwang
 
 
@@ -193,6 +199,63 @@ def test_known_dialog_table_skips_xinghun_arrive_when_task_active(monkeypatch):
     assert mingwang._click_known_dialog_option(
         object(), ambush, frame) is True
     assert clicked == ["谛听大人派我来帮您。"]
+    # 织云布雾（2026-12-30 实机）：天宫织云女仙开场三选项选「武尊神遣我
+    # 过来帮忙一下。」（另两项「天界云雾竟是人工布下的？」「我路过…」）
+    clicked.clear()
+    zhiyun_dlg = [
+        ("织云女仙", [456, 350, 531, 371], 1.0),
+        ("近日沾染上浊气的彩云越来越多，以致遮蔽天界的云雾屏障日益稀薄。",
+         [436, 392, 893, 415], 0.999),
+        ("女仙们日夜赶工布下彩云，可有人能帮忙布云？",
+         [438, 411, 737, 430], 0.999),
+        ("天界云雾竟是人工布下的？", [437, 430, 617, 450], 0.944),
+        ("武尊神遣我过来帮忙一下。", [436, 445, 615, 467], 0.996),
+        ("我路过，溜达溜达。", [435, 462, 568, 485], 1.0),
+    ]
+    assert mingwang._click_known_dialog_option(
+        object(), zhiyun_dlg, frame) is True
+    assert clicked == ["武尊神遣我过来帮忙一下。"]
+    # 取人参果（2026-12-30 实机）：五庄观清风开场三选项选「武尊神遣我过来
+    # 帮忙一下。」；人参果树打坐对话两选项选「开始打坐催动法力。」
+    clicked.clear()
+    qingfeng = [
+        ("清风", [473, 349, 514, 372], 0.999),
+        ("这、这该如何是好，人参果三千年一开花，三千年一结果，再三千年才得熟",
+         [435, 380, 940, 403], 0.998),
+        ("人参果和西方魔窟有什么关系？", [436, 432, 648, 456], 0.995),
+        ("武尊神遣我过来帮忙一下。", [434, 448, 615, 475], 0.997),
+        ("我路过，溜达溜达。", [434, 467, 567, 492], 1.0),
+    ]
+    assert mingwang._click_known_dialog_option(
+        object(), qingfeng, frame) is True
+    assert clicked == ["武尊神遣我过来帮忙一下。"]
+    clicked.clear()
+    tree = [
+        ("人参果树", [456, 349, 532, 370], 1.0),
+        ("请在人参果树下打坐，催动法力将奇怪的人参果摇下来。",
+         [436, 380, 809, 403], 0.997),
+        ("开始打坐催动法力。", [435, 401, 566, 420], 1.0),
+        ("我路过，溜达溜达。", [433, 416, 567, 439], 1.0),
+    ]
+    assert mingwang._click_known_dialog_option(
+        object(), tree, frame) is True
+    assert clicked == ["开始打坐催动法力。"]
+
+    # 领取入口链（自动对话框模式）：等绿色选项期间绝不发生世界点击
+    # （世界点击会取消游戏自动寻路），超时直接返回失败。
+    win = _FakeWin([_pil(_noise_bgr(seed=20261118))])
+    monkeypatch.setattr(mingwang, "MAP_CLAIM_ARRIVE_TIMEOUT", 0.05)
+    monkeypatch.setattr(mingwang, "is_in_battle_frame", lambda bgr: False)
+    monkeypatch.setattr(mingwang.game_map, "ocr_region",
+                        lambda img, region=None: ([], np.asarray(img)))
+    monkeypatch.setattr(mingwang, "_click_claim_option", lambda *a, **k: False)
+    clicks = []
+    monkeypatch.setattr(mingwang, "human_click",
+                        lambda *a, **k: clicks.append(a))
+    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
+    ok, info = mingwang._claim_and_open_panel(
+        win, mingwang.CLAIM_POINTS["仙族"], timeout=0.05)
+    assert not ok and "超时" in info and clicks == []
 
 
 # ---- 沙都修罗（高级）：追踪文案触发 → 蟠桃园五路点找 NPC → 点名字上方 ----
@@ -235,15 +298,25 @@ def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300),
                         lambda w, t: (True, "已到达"))
 
 
-def test_shadu_search_unverified_click_stays_local(monkeypatch):
-    """点中文案但未接管：立即返回失败留在本区域，不得继续走远路点。
+def test_shadu_search_and_patrol_pick(monkeypatch):
+    """① 点中文案但未接管：立即返回失败留在本区域，不得继续走远路点。
 
     2026-12-05 死循环回归：点击后角色走到怪旁未进战斗，旧逻辑继续
     下一个路点/冷却后从第 1 路点重走，越走越远。现要求「未接管」
     直接返回 False 交给限频重试，且只发生一次导航与一次点击。
+
+    ② 巡查按蛇形循环序推进：底行不再被全局最近贪心拖到第 56 点。
+    2026-12-16 实机：扫完 y=148 行西端 (6,148) 后，旧全局最近贪心因
+    (6,124)/(6,172) 等距按索引选北，一路向北扫完整张图上半部，底行
+    y=196（(6,196)/(30,196) 覆盖实机怪物 [16,196]）直到第 56/63 点
+    才到。现应从最近网格点起步沿蛇形顺序推进，底行 2 步内到达。
+
+    ③ 扫描 NPC：模板命中不按 Alt+4（玩家名字不会挡住 NPC 本体模板）；
+    模板未命中走文字名字 OCR 前才按 Alt+4 隐藏玩家昵称（用户 2026-12-20）。
     """
     calls = []
     order_fn = _mw_shadu._shadu_waypoint_order
+    real_scan_npc = _mw_shadu._shadu_scan_npc
     _patch_shadu_search(monkeypatch, calls,
                         pos=(_mw_shadu.SHADU_MAP, 111, 130), engaged=False)
     # 本用例验证就近优先：站在第 5 路点，重搜应从第 5 路点开始
@@ -253,16 +326,8 @@ def test_shadu_search_unverified_click_stays_local(monkeypatch):
     ok, info = _mw_shadu._shadu_search_npc(object())
     assert ok is False and "未接管" in info
     assert calls == [("nav", (111, 130)), ("click", (640, 280))]
-
-
-def test_shadu_patrol_pick_sweeps_serpentine_not_global_nearest():
-    """巡查按蛇形循环序推进：底行不再被全局最近贪心拖到第 56 点。
-
-    2026-12-16 实机：扫完 y=148 行西端 (6,148) 后，旧全局最近贪心因
-    (6,124)/(6,172) 等距按索引选北，一路向北扫完整张图上半部，底行
-    y=196（(6,196)/(30,196) 覆盖实机怪物 [16,196]）直到第 56/63 点
-    才到。现应从最近网格点起步沿蛇形顺序推进，底行 2 步内到达。
-    """
+    monkeypatch.setattr(_mw_shadu, "_shadu_scan_npc", real_scan_npc)
+    # ② 巡查按蛇形循环序推进
     pts = _mw_shadu._shadu_patrol_points()
     # 固定路点终点附近切入巡查：最近点起步后沿蛇形推进到底行
     pos = (_mw_shadu.SHADU_MAP, 33, 171)
@@ -291,11 +356,7 @@ def test_shadu_patrol_pick_sweeps_serpentine_not_global_nearest():
     steps = [max(abs(a[0] - b[0]), abs(a[1] - b[1]))
              for a, b in zip(order, order[1:])]
     assert sum(1 for s in steps if s > _mw_shadu.SHADU_PATROL_STEP) <= 1
-
-
-def test_shadu_scan_npc_presses_alt4_only_before_text_ocr(monkeypatch):
-    """模板命中不按 Alt+4（玩家名字不会挡住 NPC 本体模板）；模板未命中
-    走文字名字 OCR 前才按 Alt+4 隐藏玩家昵称（用户 2026-12-20）。"""
+    # ③ 模板命中不按 Alt+4；模板未命中才在文字 OCR 前按
     from src.core import app_utils
     events = []
     app_utils.reset_alt4_clear()
@@ -354,12 +415,20 @@ def _patch_seal_sm(monkeypatch, pos=("五庄观", 100, 100)):
     return state
 
 
-def test_seal_no_use_when_stationary_at_start(monkeypatch):
-    """封印链接出现时人物静止在清风对话点（同五庄观）→ 不得原地用符。
+def test_move_gate_before_use_or_landing(monkeypatch):
+    """先见位移再动作（同一门控规则覆盖两个状态机）：
 
-    2026-11-20 实机：链接出现 7 秒内就在对话点右键唤风符，白耗一张，
-    15s 后重试才在真封印点生效。无位移 → 点当前封印链接启动寻路。
+    ① 五庄封印：封印链接出现时人物静止在清风对话点（同五庄观）→ 不得
+    原地用符（2026-11-20 实机：链接出现 7 秒内就在对话点右键唤风符，
+    白耗一张）。无位移 → 点当前封印链接启动寻路；封印点从追踪文案动态
+    解析（五行任选两个，OCR 形近字归一 全→金、未/本→木、士→土、灭→火；
+    追踪拆行不影响）。
+
+    ② 蛟魔复仇暗雷：在目标地图但未见位移 → 不降落；见位移并稳定 3 轮
+    后才降落（2026-11-15 实机：点击寻路前已在目标地图，旧逻辑立即降落，
+    随后寻路起飞白降落一次）。
     """
+    # ① 五庄封印
     state = _patch_seal_sm(monkeypatch, pos=("五庄观", 160, 50))
     _mw_wuzhuang._reset_seal_state()
     frame = _seal_frame_red_green(fire_red=False)
@@ -370,8 +439,6 @@ def test_seal_no_use_when_stationary_at_start(monkeypatch):
     assert state["click"] == 1            # 4 轮询无位移 → 点当前封印链接
     assert _mw_wuzhuang._seal_need_move is True
     _mw_wuzhuang._reset_seal_state()
-    # 封印点从追踪文案动态解析（五行任选两个，实机已见金土/水火/火木；
-    # OCR 形近字归一 全→金、未/本→木、士→土、灭→火；追踪拆行不影响）
     assert _mw_wuzhuang._seal_parse_links(
         "山河名望在五庄观找到金藏之位和土藏") == ["金", "土"]
     assert _mw_wuzhuang._seal_parse_links(
@@ -380,6 +447,23 @@ def test_seal_no_use_when_stationary_at_start(monkeypatch):
     assert _mw_wuzhuang._seal_parse_links("找到全藏之位和士藏") == ["金", "土"]
     assert _mw_wuzhuang._seal_parse_links("找到火藏之位和未藏") == ["火", "木"]
     assert _mw_wuzhuang._seal_parse_links("没有链接的文案") == []
+    # ② 蛟魔复仇暗雷
+    state2 = _patch_jiamo(monkeypatch, JIAMO_SIG, ("女儿村", 88, 40))
+    _mw_jiamo._reset_jiamo_state()
+    # 已在目标地图但未见位移：不降落（等寻路启动）
+    assert _jiamo_poll(state2) is False
+    assert state2["land"] == 0 and _mw_jiamo._jiamo_phase == 0
+    assert _jiamo_poll(state2) is False
+    assert state2["land"] == 0
+    # 位移出现（寻路启动）→ 位置稳定 3 轮后降落
+    assert _jiamo_poll(state2, ("女儿村", 95, 45)) is False
+    assert _mw_jiamo._jiamo_move_seen is True
+    assert _jiamo_poll(state2) is False
+    assert _jiamo_poll(state2) is False
+    assert state2["land"] == 0
+    assert _jiamo_poll(state2) is True
+    assert state2["land"] == 1 and state2["close"] == 1
+    assert _mw_jiamo._jiamo_phase == 1
 
 
 def _seal_frame_red_green(fire_red=True, wood_red=False):
@@ -390,58 +474,137 @@ def _seal_frame_red_green(fire_red=True, wood_red=False):
     return frame
 
 
-# ---- 领取入口链（自动对话框模式）：等绿色选项，绝不发生世界点击 ----
-def test_claim_entry_auto_dialog_only_no_world_click(monkeypatch):
-    """等待自动对话框期间只等绿色选项：不点 NPC/不点屏幕中间（世界点击
-    会取消游戏自动寻路），超时直接返回失败。"""
-    win = _FakeWin([_pil(_noise_bgr(seed=20261118))])
-    monkeypatch.setattr(mingwang, "MAP_CLAIM_ARRIVE_TIMEOUT", 0.05)
-    monkeypatch.setattr(mingwang, "is_in_battle_frame", lambda bgr: False)
-    monkeypatch.setattr(mingwang.game_map, "ocr_region",
-                        lambda img, region=None: ([], np.asarray(img)))
-    monkeypatch.setattr(mingwang, "_click_claim_option", lambda *a, **k: False)
-    clicks = []
-    monkeypatch.setattr(mingwang, "human_click",
-                        lambda *a, **k: clicks.append(a))
-    monkeypatch.setattr(mingwang.time, "sleep", lambda s: None)
-    ok, info = mingwang._claim_and_open_panel(
-        win, mingwang.CLAIM_POINTS["仙族"], timeout=0.05)
-    assert not ok and "超时" in info and clicks == []
-
-
-# ---- 灵力镐：追踪「前往大唐边境，使用灵力镐」→ 点蕴灵石头 → 到达 → 用镐（2026-11-10）----
-def _pick_frame():
-    """合成帧：实机追踪文案两行 + 两处链接下划线（灵力镐 / 蕴灵石头）。
-
-    2026-11-10 实机截图：行1「前往大唐边境，使用 灵力镐」（灵力镐 为
-    物品说明链接）、行2「，用合适的力道开凿 蕴灵石头」（蕴灵石头 为
-    导航链接）、行3「(412,45)。」。两者都是亮绿带下划线——必须只点
-    蕴灵石头（点灵力镐会开物品说明，用户反馈点错）。
-    """
-    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
-    frame[246:264, 10:200] = (30, 200, 30)      # 行1 绿字
-    frame[266:268, 150:200] = (0, 255, 0)       # 灵力镐下划线（错误目标）
-    frame[268:286, 10:230] = (30, 200, 30)      # 行2 绿字
-    frame[288:290, 140:210] = (0, 255, 0)       # 蕴灵石头下划线（正确目标）
-    return frame
-
-
-PICK_ITEMS = [
-    ("前往大唐边境，使用", [10, 246, 145, 264], 0.95),
-    ("灵力镐", [150, 246, 200, 264], 0.92),
-    ("，用合适的力道开凿", [10, 268, 135, 286], 0.95),
-    ("蕴灵石头", [140, 268, 210, 286], 0.93),
-    ("(412,45)。", [10, 290, 90, 306], 0.90),
+# ---- 织云布雾（仙族，2026-12-30 实机标定）：坐标链接 → 蟠桃园布云 ----
+ZY_SIG_ITEMS = [
+    ("进入蟠桃园后，使用背包中的", [20, 245, 222, 272], 1.0),
+    ("云小舟，再使用天庭彩云在", [20, 266, 222, 288], 1.0),
 ]
 
 
-def test_lingligao_link_point_targets_stone_not_pickaxe():
-    """只点「蕴灵石头」下划线，绝不点「灵力镐」下划线（物品说明）。"""
-    pt = _mw_lingligao._pick_link_point(PICK_ITEMS, _pick_frame())
-    assert pt is not None
-    x, y = pt
-    assert 140 <= x <= 210 and y == 286          # 蕴灵石头下划线上方 2px
-    assert not (150 <= x <= 200 and y == 264)    # 不是灵力镐下划线
+def _zy_picker_frame(green=True):
+    """合成 RGB 追踪帧：4 段亮绿/红下划线（3 处坐标链接，第 3 处跨行
+    折成两段；实测 y304 三段 x24..88/105..161/177..217，y321 续行
+    x24..57）+ 一段 <20px 的短绿字笔画（不算下划线）。"""
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    color = (0, 255, 0) if green else (255, 0, 0)
+    for y, x0, x1 in ((304, 24, 88), (304, 105, 161), (304, 177, 217),
+                      (321, 24, 57)):
+        frame[y, x0:x1 + 1] = color
+    frame[275, 25:41] = (0, 255, 0)  # 短绿字笔画（<20px）不应当作下划线
+    return frame
+
+
+def _patch_zy_sm(monkeypatch, pos=("蟠桃园", 50, 50)):
+    """织云布雾状态机桩：位置/待布下划线段/点击/用道具可观察。"""
+    state = {"pos": pos, "uses": [], "clicks": [],
+             "pending": [(304, 24, 88), (304, 105, 161),
+                         (304, 177, 217), (321, 24, 57)]}
+    monkeypatch.setattr(_mw_zhiyun, "_seal_sig",
+                        lambda items: "进入蟠桃园后，使用背包中的织云小舟")
+    monkeypatch.setattr(_mw_zhiyun, "_zy_pending_runs",
+                        lambda img: list(state["pending"]))
+    monkeypatch.setattr(_mw_zhiyun, "_seal_pos",
+                        lambda w, items: state["pos"])
+    monkeypatch.setattr(_mw_zhiyun, "_seal_dialog_blocking",
+                        lambda w, items, img: (False, False))
+    monkeypatch.setattr(_mw_zhiyun, "_bag_box_on_frame",
+                        lambda w, items: False)
+    monkeypatch.setattr(_mw_zhiyun, "human_click",
+                        lambda w, x, y: state["clicks"].append((x, y)))
+    monkeypatch.setattr(_mw_zhiyun, "log", lambda *a, **k: None)
+
+    def _use(win, icon, label, threshold=0.8, find_timeout=10.0):
+        state["uses"].append(label)
+        return True, f"已使用{label}"
+
+    monkeypatch.setattr(_mw_zhiyun, "_use_task_item", _use)
+    _mw_zhiyun._reset_zhiyun_state()
+    return state
+
+
+def test_zhiyun_pending_picker_and_flow(monkeypatch):
+    """① 待布点=亮绿下划线（红=已完成）：只点坐标链接，无则拒绝兜底。
+
+    ② 到达判定须先见位移再连续稳定且在蟠桃园 → 织云小舟 → 天庭彩云；
+    链接变红（亮绿下划线段数减少）才点下一处/进入等任务消失；
+    未变红按间隔限次重试；原地无位移重试后放行（断点续跑）。
+    """
+    monkeypatch.setattr(_mw_zhiyun.task_tracker, "track_content_region",
+                        lambda img: (7, 227, 239, 557))
+    frame = _zy_picker_frame(green=True)
+    runs = _mw_zhiyun._zy_pending_runs(frame)
+    assert runs == [(304, 24, 88), (304, 105, 161),
+                    (304, 177, 217), (321, 24, 57)]
+    assert _mw_zhiyun._zy_link_point(frame) == (56, 296)
+    red_frame = _zy_picker_frame(green=False)
+    assert _mw_zhiyun._zy_pending_runs(red_frame) == []
+    # green_picker：布云阶段只点坐标下划线；无待布链接拒绝行级兜底
+    # （行级兜底会点到「织云小舟」「天庭彩云」物品说明绿字）；
+    # 第一阶段的「织云女仙」链接不归本状态机（返回 None 交默认选择）
+    assert _mw_zhiyun._zhiyun_green_picker(ZY_SIG_ITEMS, frame) == (56, 296)
+    assert _mw_zhiyun._zhiyun_green_picker(ZY_SIG_ITEMS, red_frame) \
+        == _mw_zhiyun.task_tracker.PICK_FAIL
+    first_phase = [("看看天庭的织云女仙遇到什么", [21, 250, 221, 273], 1.0)]
+    assert _mw_zhiyun._zhiyun_green_picker(first_phase, frame) is None
+
+    # ② 状态机：先位移、稳定 3 轮且在蟠桃园 → 布云
+    state = _patch_zy_sm(monkeypatch, pos=("天宫", 232, 49))
+    win = object()
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    state["pos"] = ("蟠桃园", 100, 60)   # 寻路启动（跨图位移）
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    state["pos"] = ("蟠桃园", 112, 70)
+    for _ in range(2):                   # 稳定 1、2 轮：尚不布云
+        assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    assert state["uses"] == []
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is True
+    assert state["uses"] == ["织云小舟", "天庭彩云"]
+    assert _mw_zhiyun._zy_phase == 1
+    # 布云后未变红：宽限内/未到重试间隔不动作
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    _mw_zhiyun._zy_use_at = time.time() - 10
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    assert state["uses"] == ["织云小舟", "天庭彩云"]
+    # 链接变红（4→3 段）→ 点下一处待布坐标链接并重新武装位移门
+    state["pending"] = [(304, 105, 161), (304, 177, 217), (321, 24, 57)]
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is True
+    assert state["clicks"] == [(133, 296)]
+    assert _mw_zhiyun._zy_phase == 0 and _mw_zhiyun._zy_need_move is True
+    # 未变红 → 间隔后重试天庭彩云，次数用尽后停手
+    state["uses"].clear()
+    _mw_zhiyun._zy_phase = 1
+    _mw_zhiyun._zy_pending_at_click = 3
+    _mw_zhiyun._zy_use_at = time.time() - 20
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is True
+    assert state["uses"] == ["天庭彩云"]
+    assert _mw_zhiyun._zy_use_retries == 1
+    _mw_zhiyun._zy_use_at = time.time() - 20
+    _mw_zhiyun._zy_use_retries = _mw_zhiyun.ZY_USE_RETRY_MAX
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    assert state["uses"] == ["天庭彩云"]
+    # ③ 原地无位移：不立刻布云；无位移重点 2 次、第 3 周期放行到达
+    _mw_zhiyun._reset_zhiyun_state()
+    state["uses"].clear()
+    state["clicks"].clear()
+    state["pos"] = ("蟠桃园", 50, 50)
+    state["pending"] = [(304, 24, 88), (304, 105, 161),
+                        (304, 177, 217), (321, 24, 57)]
+    for _ in range(11):
+        assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    assert state["uses"] == [] and len(state["clicks"]) == 2
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    assert _mw_zhiyun._zy_need_move is False
+    for _ in range(2):
+        assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is True
+    assert state["uses"] == ["织云小舟", "天庭彩云"]
+    # 三处全部变红（无亮绿下划线）→ 进入等任务消失（follow 判定完成）
+    state["pending"] = []
+    _mw_zhiyun._zy_phase = 1
+    _mw_zhiyun._zy_use_at = time.time() - 10
+    assert _mw_zhiyun._handle_zhiyun(win, ZY_SIG_ITEMS, None) is False
+    assert _mw_zhiyun._zy_phase == 2
+    _mw_zhiyun._reset_zhiyun_state()
 
 
 # ---- 蛟魔复仇（暗雷战斗）：到达文案地图后降落 ----
@@ -508,30 +671,6 @@ def _jiamo_poll(state, pos=None):
     return _mw_jiamo._handle_jiamo_anlei(object(), [], None)
 
 
-def test_jiamo_waits_move_before_landing(monkeypatch):
-    """先寻路后降落：在目标地图但未见位移 → 不降落；见位移并稳定后才降落。
-
-    回归 2026-11-15 用户实机问题：点击寻路前已在目标地图，旧逻辑立即
-    降落，随后寻路起飞白降落一次。
-    """
-    state = _patch_jiamo(monkeypatch, JIAMO_SIG, ("女儿村", 88, 40))
-    _mw_jiamo._reset_jiamo_state()
-    # 已在目标地图但未见位移：不降落（等寻路启动）
-    assert _jiamo_poll(state) is False
-    assert state["land"] == 0 and _mw_jiamo._jiamo_phase == 0
-    assert _jiamo_poll(state) is False
-    assert state["land"] == 0
-    # 位移出现（寻路启动）→ 位置稳定 3 轮后降落
-    assert _jiamo_poll(state, ("女儿村", 95, 45)) is False
-    assert _mw_jiamo._jiamo_move_seen is True
-    assert _jiamo_poll(state) is False
-    assert _jiamo_poll(state) is False
-    assert state["land"] == 0
-    assert _jiamo_poll(state) is True
-    assert state["land"] == 1 and state["close"] == 1
-    assert _mw_jiamo._jiamo_phase == 1
-
-
 # ---- 三尸为乱（鬼族，2026-12-28 实机标定）「鬼手寻踪」小游戏 ----
 def _guishou_rgb_frame(lit_names=()):
     """合成 RGB 帧：指定尸虫 ROI 填绿色（显现），其余保持暗色。"""
@@ -585,3 +724,470 @@ def test_guishou_demo_order_and_play_flow(monkeypatch):
     assert ok2 is False and "未通过" in info2
     assert clicks[0] == btn and clicks[1:5] == spot_clicks
     assert clicks[5] == btn and clicks[6] == _mw_guishou.GUISHOU_REPLAY_POS
+
+
+# ---- 地狱永镇（鬼族高级，2026-12-30 实机标定）：坐标链接 + 狱守令两次用令 ----
+def test_diyu_picker_dialog_and_two_use_flow(monkeypatch):
+    """① 坐标链接=亮绿下划线（「狱守令」无下划线不点；无待办链接拒绝兜底）。
+
+    ② 「麻烦少侠拿上这枚狱守令…」对话框点白色正文行「的封印。」，
+    不点最宽行（会命中坐标链接只寻路不关框）。
+
+    ③ 状态机：先位移稳定到达地狱迷宫一层 → 第 1 次用令（触发暗雷战斗）
+    → 间隔+对话清掉后补用第 2 次 → 坐标链接变红点下一处/全部变红等任务
+    消失；修补未生效限次重试用令；phase 0 触发词缺席复位。
+
+    ④ 任务登记（高级·地狱永镇）与领取对话选项表。
+    """
+    # ④ 登记
+    assert any(t["title"] == "地狱永镇" and t["level"] == "高级"
+               for t in mingwang.CLAIM_TASKS)
+    assert mingwang.DIALOG_OPTION_MAP.get(
+        "少侠来得及时，请少侠助我加固地狱之封印。") == "谛听大人派我来帮您。"
+
+    # ① 待办坐标链接（实测 mw5/mw8 两段：y270 x56..202 / y287 x24..170）
+    monkeypatch.setattr(_mw_diyu.task_tracker, "track_content_region",
+                        lambda img: (7, 227, 239, 557))
+    frame = _diyu_rgb_frame()
+    runs = _mw_diyu._diyu_pending_runs(frame)
+    assert runs == [(270, 56, 202), (287, 24, 170)]
+    assert _mw_diyu._diyu_link_point(frame) == (129, 262)
+    sig_items = [("前往地狱迷宫一层(22，5)、", [20, 249, 209, 273], 1.0),
+                 ("地狱迷宫一层(19,7)，使用", [20, 269, 221, 288], 1.0),
+                 ("狱守令，修补地狱的封印。", [20, 283, 201, 307], 1.0)]
+    assert _mw_diyu._diyu_green_picker(sig_items, frame) == (129, 262)
+    red_frame = _diyu_rgb_frame(runs=())
+    assert _mw_diyu._diyu_green_picker(sig_items, red_frame) \
+        == _mw_diyu.task_tracker.PICK_FAIL
+    mamen_items = [("马面遇到一些麻烦了，少侠可否助上一臂之力？",
+                    [20, 249, 222, 273], 1.0)]
+    assert _mw_diyu._diyu_green_picker(mamen_items, frame) is None
+
+    # ② 特殊对话：点非链接正文行「的封印。」(469,409)
+    clicks = []
+    monkeypatch.setattr(_mw_diyu, "_click_dialog_text",
+                        lambda w, pt, prefix="": clicks.append(tuple(pt)))
+    monkeypatch.setattr(_mw_diyu, "log", lambda *a, **k: None)
+    _mw_diyu._reset_diyu_state()
+    dlg_items = [
+        ("麻烦少侠拿上这枚狱守令，加固地狱迷宫一层（22，5)、"
+         "地狱迷宫一层（19，7", [433, 378, 942, 404], 1.0),
+        ("的封印。", [435, 397, 503, 421], 1.0),
+    ]
+    assert _mw_diyu._handle_diyu_dialog(object(), dlg_items, None) is True
+    assert clicks == [(469, 409)]
+    # 防抖：1s 内重复调用不再点击
+    assert _mw_diyu._handle_diyu_dialog(object(), dlg_items, None) is True
+    assert clicks == [(469, 409)]
+    other_items = [("近来周边似乎有人鬼鬼祟祟，似乎在窥探地狱封印。",
+                    [436, 382, 777, 400], 1.0)]
+    assert _mw_diyu._handle_diyu_dialog(object(), other_items, None) is False
+
+    # ③ 状态机
+    state = _patch_diyu_sm(monkeypatch, pos=("地狱迷宫四层", 6, 19))
+    win = object()
+    f = state["frame"]
+    poll = lambda: _mw_diyu._handle_diyu_yongzhen(win, [], f)  # noqa: E731
+    assert poll() is False                      # 马面处：尚未见位移
+    state["pos"] = ("地狱迷宫一层", 30, 20)     # 寻路启动（跨图位移）
+    assert poll() is False
+    state["pos"] = ("地狱迷宫一层", 22, 5)      # 到达封印点
+    assert poll() is False and poll() is False
+    assert state["uses"] == []
+    assert poll() is True                       # 稳定 3 轮 → 第 1 次用令
+    assert state["uses"] == ["狱守令"] and _mw_diyu._diyu_phase == 1
+    assert poll() is False                      # 宽限内不补用
+    _mw_diyu._diyu_use_at = time.time() - 20    # 战斗+对话已过（无对话框）
+    assert poll() is True                       # 补用第 2 次（修补）
+    assert state["uses"] == ["狱守令", "狱守令"]
+    assert _mw_diyu._diyu_phase == 2
+    # 修补后链接未变红：限次重试用令，次数用尽后停手
+    _mw_diyu._diyu_use_at = time.time() - 20
+    assert poll() is True
+    assert len(state["uses"]) == 3 and _mw_diyu._diyu_use_retries == 1
+    _mw_diyu._diyu_use_retries = _mw_diyu.DIYU_USE_RETRY_MAX
+    _mw_diyu._diyu_use_at = time.time() - 20
+    assert poll() is False and len(state["uses"]) == 3
+    # 第一处链接变红（下划线少一段）→ 点剩余坐标链接并重新武装位移门
+    f = _diyu_rgb_frame(runs=((287, 24, 170),))
+    assert poll() is True
+    assert state["clicks"] == [(97, 279)]
+    assert _mw_diyu._diyu_phase == 0 and _mw_diyu._diyu_need_move is True
+    # 全部变红 → phase 3 只等任务从追踪面板消失（follow 判定完成）
+    f = _diyu_rgb_frame(runs=())
+    _mw_diyu._diyu_phase = 2
+    _mw_diyu._diyu_pending_at_click = 1
+    _mw_diyu._diyu_use_at = time.time() - 20
+    assert poll() is False and _mw_diyu._diyu_phase == 3
+    # phase 0 触发词连续缺席 → 复位
+    _mw_diyu._reset_diyu_state()
+    monkeypatch.setattr(_mw_diyu, "_seal_sig", lambda items: "")
+    for _ in range(_mw_diyu.DIYU_ABSENT_RESET):
+        assert poll() is False
+    _mw_diyu._reset_diyu_state()
+
+
+def _diyu_rgb_frame(runs=((270, 56, 202), (287, 24, 170))):
+    """合成 RGB 追踪帧：坐标链接亮绿下划线（红=已修补靠删段模拟）。"""
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    for y, x0, x1 in runs:
+        frame[y, x0:x1 + 1] = (0, 255, 0)
+    return frame
+
+
+def _patch_diyu_sm(monkeypatch, pos=("地狱迷宫四层", 6, 19)):
+    """地狱永镇状态机桩：位置/用令/点击/共享帧/对话可观察。"""
+    state = {"pos": pos, "uses": [], "clicks": [],
+             "frame": _diyu_rgb_frame()}
+    monkeypatch.setattr(_mw_diyu, "_seal_sig",
+                        lambda items: "前往地狱迷宫一层225地狱迷宫一层197"
+                                      "使用狱守令修补地狱的封印")
+    monkeypatch.setattr(_mw_diyu, "_seal_pos",
+                        lambda w, items: state["pos"])
+    monkeypatch.setattr(_mw_diyu, "_seal_dialog_blocking",
+                        lambda w, items, img: (False, False))
+    monkeypatch.setattr(_mw_diyu, "_bag_box_on_frame",
+                        lambda w, items: False)
+    monkeypatch.setattr(_mw_diyu, "human_click",
+                        lambda w, x, y: state["clicks"].append((x, y)))
+    monkeypatch.setattr(_mw_diyu, "log", lambda *a, **k: None)
+
+    def _use(win, icon, label, threshold=0.8, find_timeout=10.0):
+        state["uses"].append(label)
+        return True, f"已使用{label}"
+
+    monkeypatch.setattr(_mw_diyu, "_use_task_item", _use)
+    _mw_diyu._reset_diyu_state()
+    return state
+
+
+# ---- 取人参果（仙族，2026-12-30 实机标定）：「摇落人参果」长按小游戏 ----
+def test_renshenguo_arm_window_and_fail_retry(monkeypatch):
+    """打坐选项 arm 窗口检测 → 长按 hold_catch + fail_detect 闭环。
+
+    失败结果面板不自动关闭（标题+游戏失败双模板门控）：看门狗关面板 X
+    后重点任务追踪绿字重走；items 门控非本任务零截帧；连续失败到上限
+    停止自动重试；成功后 disarm 并清零失败计数。
+    """
+    state = {"play": [], "closed": [], "track": [], "fail": False,
+             "ok": True}
+    monkeypatch.setattr(_mw_rsg, "log", lambda *a, **k: None)
+    monkeypatch.setattr(_mw_rsg, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(_mw_rsg, "_bgr_frame", lambda img: img)
+    monkeypatch.setattr(_mw_rsg, "_rsg_fail_panel_present",
+                        lambda bgr: state["fail"])
+    monkeypatch.setattr(_mw_rsg.game_map, "best_match_np",
+                        lambda bgr, icon, region=None: (1.0, (706, 486)))
+
+    class _W:
+        def capture(self, force_activate=False):
+            return np.zeros((831, 1378, 3), np.uint8)
+
+    def _play(win, title, prefix="", label="", **kw):
+        state["play"].append((title, label, kw))
+        return state["ok"], "结果"
+
+    monkeypatch.setattr(_mw_rsg._pochu_minigame, "play_pochufengyin", _play)
+    _mw_rsg._reset_renshenguo_state()
+    # ① 未 armed：不检测
+    assert _mw_rsg._renshenguo_window_check(_W()) is False
+    assert state["play"] == []
+    # ② 打坐选项点击 → arm（其他选项不 arm）→ 窗口在场 → 长按闭环
+    _mw_rsg._arm_renshenguo_check("我路过，溜达溜达。")
+    assert _mw_rsg._rsg_armed_at == 0.0
+    _mw_rsg._arm_renshenguo_check(_mw_rsg.RSG_ARM_OPTION)
+    assert _mw_rsg._rsg_armed_at > 0
+    assert _mw_rsg._renshenguo_window_check(_W()) is True
+    assert len(state["play"]) == 1
+    title, label, kw = state["play"][0]
+    assert title == _mw_rsg.RSG_TITLE_ICON and label == "摇落人参果"
+    assert kw == {"hold": True, "action_icon": _mw_rsg.RSG_HOLD_ICON,
+                  "hold_catch": True, "fail_detect": True}
+    assert _mw_rsg._rsg_armed_at == 0.0        # 成功 disarm
+    # ③ 失败面板看门狗：items 门控 → 关面板 + 点追踪绿字重走
+    monkeypatch.setattr(_mw_rsg, "_close_rsg_fail_panel",
+                        lambda win: (state["closed"].append(1) or True,
+                                     "已关闭"))
+    monkeypatch.setattr(_mw_rsg.task_tracker, "track_task",
+                        lambda w, t, **k: (state["track"].append(t) or True,
+                                           "已点击"))
+    state["fail"] = True
+    other_items = [("看看五庄观的清风遇到什么麻烦了。",
+                    [20, 250, 220, 272], 1.0)]
+    assert _mw_rsg._maybe_retry_renshenguo_fail(_W(), other_items) is False
+    assert state["closed"] == []
+    items = [("[日常]取人参果[山河名望]", [17, 230, 206, 254], 0.99)]
+    assert _mw_rsg._maybe_retry_renshenguo_fail(_W(), items) is True
+    assert state["closed"] == [1]
+    assert state["track"] == [mingwang.TASK_TITLE]
+    assert _mw_rsg._rsg_fail_streak == 1
+    # 连续失败到上限：停止自动重试（不再关面板/重点链接）
+    _mw_rsg._rsg_fail_streak = _mw_rsg.RSG_FAIL_RETRY_MAX
+    _mw_rsg._rsg_fail_watch_at = 0.0
+    assert _mw_rsg._maybe_retry_renshenguo_fail(_W(), items) is False
+    assert state["closed"] == [1]
+    _mw_rsg._reset_renshenguo_state()
+
+
+# ---- 不灭明灯（鬼族高级，2026-12-30 实机标定）：地下鬼岛轮换鬼水汲取 ----
+MD_SIG_ITEMS = [
+    ("·[日常]不灭明灯[山河名望]", [21, 232, 202, 250], 0.964),
+    ("前往地下鬼岛处，汲取东方鬼", [23, 252, 220, 271], 1.0),
+    ("水和南方鬼水。", [22, 269, 125, 288], 1.0),
+    ("当前状态：东方鬼水0/2份，", [21, 285, 215, 306], 1.0),
+    ("南方鬼水0/1份。", [22, 303, 134, 322], 1.0),
+]
+
+
+def _patch_md_sm(monkeypatch, pos=("兰若寺", 144, 80)):
+    """不灭明灯状态机桩：位置/提示框/点击/对话框选项可观察。"""
+    state = {"pos": pos, "clicks": [], "toast": [], "options": []}
+    monkeypatch.setattr(
+        _mw_mingdeng, "_seal_sig",
+        lambda items: "不灭明灯山河名望前往地下鬼岛处汲取东方鬼水和南方鬼水")
+    monkeypatch.setattr(_mw_mingdeng, "_seal_pos",
+                        lambda w, items: state["pos"])
+    monkeypatch.setattr(_mw_mingdeng, "_seal_dialog_blocking",
+                        lambda w, items, img: (False, False))
+    monkeypatch.setattr(_mw_mingdeng, "_md_toast_items",
+                        lambda w, items: state["toast"])
+    monkeypatch.setattr(_mw_mingdeng, "_md_label_point",
+                        lambda w, items: _mw_mingdeng.MD_LABEL_FALLBACK)
+    monkeypatch.setattr(_mw_mingdeng, "human_click",
+                        lambda w, x, y: state["clicks"].append((x, y)))
+    monkeypatch.setattr(_mw_mingdeng, "log", lambda *a, **k: None)
+
+    def _opt(win, items, img, text, prefix=""):
+        state["options"].append(text)
+        return True
+
+    monkeypatch.setattr(_mw_mingdeng, "_click_green_option_once", _opt)
+    _mw_mingdeng._reset_mingdeng_state()
+    return state
+
+
+def test_mingdeng_picker_dialog_and_collect_flow(monkeypatch):
+    """① 登记（高级·不灭明灯）与兰若寺开场选项/跳过台词表。
+
+    ② green_picker：汲取阶段只点「地下鬼岛」绿字（「东方鬼水」「南方
+    鬼水」绿字说明不得点）；集满拒绝兜底；兰若寺阶段返回 None 交默认选择。
+
+    ③ 回放对话只点白字行「方寸水壶」；鬼水对话需要则「汲取X方鬼水。」
+    不需要则「哇好冷的水」；防抖；非鬼水对话不拦截。
+
+    ④ 状态机：到达地下鬼岛前不动作 → 到达进入收集期 → 提示框播报所需
+    方位才点浮名标签（防抖）→ 不需要的方位不点 → 全部集满进入终态不再
+    点 → 触发词连续缺席复位。
+    """
+    # ① 登记与对话表
+    assert any(t["title"] == "不灭明灯" and t["level"] == "高级"
+               for t in mingwang.CLAIM_TASKS)
+    assert mingwang.DIALOG_OPTION_MAP.get(
+        "业火灯近日燃烧的越来越猛烈了") == "谛听大人派我前来帮忙。"
+    assert mingwang.DIALOG_SKIP_TEXTS.get("我兰若寺湖水能缓和业火之力") == 1
+
+    # ② green_picker
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert _mw_mingdeng._mingdeng_green_picker(MD_SIG_ITEMS, frame) \
+        == (83, 261)
+    _mw_mingdeng._md_phase = 2
+    assert _mw_mingdeng._mingdeng_green_picker(MD_SIG_ITEMS, frame) \
+        == _mw_mingdeng.task_tracker.PICK_FAIL
+    _mw_mingdeng._md_phase = 0
+    lanruo = [("兰若寺大师姐正在请求少侠帮助，", [20, 250, 222, 273], 1.0)]
+    assert _mw_mingdeng._mingdeng_green_picker(lanruo, frame) is None
+
+    # ③ 回放对话：只点白字行「方寸水壶」子串中心 (478,409)
+    dlg_clicks = []
+    monkeypatch.setattr(_mw_mingdeng, "_click_dialog_text",
+                        lambda w, pt, prefix="": dlg_clicks.append(tuple(pt)))
+    monkeypatch.setattr(_mw_mingdeng, "log", lambda *a, **k: None)
+    replay = [
+        ("兰若寺大师姐", [441, 350, 548, 370], 1.0),
+        ("请少侠前往地下鬼岛处，汲取2份东方鬼水和1份南方鬼水，等你找到鬼水，",
+         [437, 381, 933, 402], 1.0),
+        ("这方寸水壶便有用了。", [436, 399, 579, 419], 1.0),
+    ]
+    now = time.time()
+    assert _mw_mingdeng._handle_md_replay_dialog(
+        object(), replay, None, now) is True
+    assert dlg_clicks == [(478, 409)]
+    assert _mw_mingdeng._handle_md_replay_dialog(
+        object(), replay, None, now + 0.1) is True   # 防抖不重复点
+    assert dlg_clicks == [(478, 409)]
+
+    # 鬼水对话：状态需要东方 → 点「汲取东方鬼水」；不需要 → 点「哇好冷的水」
+    state = _patch_md_sm(monkeypatch)
+    _mw_mingdeng._md_status = {"东方": (0, 2), "南方": (0, 1)}
+    wdlg = [
+        ("东方鬼水", [457, 348, 532, 370], 1.0),
+        ("东方鬼水已经凝聚而成，携带着大量鬼岛的冰寒之气，请将其吸入方寸水壶",
+         [437, 381, 940, 402], 1.0),
+        ("之中！", [436, 397, 481, 418], 0.99),
+        ("汲取东方鬼水。", [437, 419, 537, 437], 1.0),
+        ("哇好冷的水，我害怕！", [436, 435, 584, 455], 0.99),
+    ]
+    now = time.time()
+    assert _mw_mingdeng._handle_md_water_dialog(
+        object(), wdlg, None, now) is True
+    assert state["options"] == ["汲取东方鬼水"]
+    assert _mw_mingdeng._handle_md_water_dialog(
+        object(), wdlg, None, now + 0.1) is True    # 防抖
+    assert state["options"] == ["汲取东方鬼水"]
+    state["options"].clear()
+    _mw_mingdeng._md_option_click_at = 0.0
+    _mw_mingdeng._md_option_clicks = 0
+    _mw_mingdeng._md_status = {"东方": (2, 2), "南方": (0, 1)}
+    assert _mw_mingdeng._handle_md_water_dialog(
+        object(), wdlg, None, now) is True
+    assert state["options"] == ["哇好冷的水"]
+    # 非鬼水对话（兰若寺湖水台词）不拦截
+    lanruo_dlg = [
+        ("我兰若寺湖水能缓和业火之力，寻常水脉不可替代，唯有地下鬼岛的鬼水能",
+         [437, 381, 940, 402], 1.0),
+        ("暂时起到代替作用，就劳烦少侠走一趟了。", [437, 398, 719, 418], 1.0),
+    ]
+    assert _mw_mingdeng._handle_md_water_dialog(
+        object(), lanruo_dlg, None, now) is False
+
+    # ④ 状态机
+    state = _patch_md_sm(monkeypatch, pos=("兰若寺", 144, 80))
+    win = object()
+    assert _mw_mingdeng._handle_mingdeng(win, MD_SIG_ITEMS, None) is False
+    assert _mw_mingdeng._md_phase == 0
+    state["pos"] = ("地下鬼岛", 1, 137)
+    assert _mw_mingdeng._handle_mingdeng(win, MD_SIG_ITEMS, None) is False
+    assert _mw_mingdeng._md_phase == 1          # 到达进入收集期
+    assert _mw_mingdeng._md_status == {"东方": (0, 2), "南方": (0, 1)}
+    # 西方鬼水经过（不需要）→ 不点
+    state["toast"] = [("！现在西方鬼水过来了！", [540, 446, 699, 466], 1.0)]
+    assert _mw_mingdeng._handle_mingdeng(win, MD_SIG_ITEMS, None) is False
+    assert state["clicks"] == []
+    # 东方鬼水经过且未集满 → 点 NPC 浮名标签，防抖内不重复点
+    state["toast"] = [("！现在东方鬼水过来了！", [540, 446, 699, 466], 1.0)]
+    assert _mw_mingdeng._handle_mingdeng(win, MD_SIG_ITEMS, None) is True
+    assert state["clicks"] == [_mw_mingdeng.MD_LABEL_FALLBACK]
+    assert _mw_mingdeng._handle_mingdeng(win, MD_SIG_ITEMS, None) is False
+    assert state["clicks"] == [_mw_mingdeng.MD_LABEL_FALLBACK]
+    # 状态全部集满 → phase 2 不再点任何鬼水（等 follow 判定任务消失）
+    _mw_mingdeng._md_label_click_at = 0.0
+    done_items = MD_SIG_ITEMS[:2] + [
+        ("当前状态：东方鬼水2/2份，", [21, 285, 215, 306], 1.0),
+        ("南方鬼水1/1份。", [22, 303, 134, 322], 1.0),
+    ]
+    assert _mw_mingdeng._handle_mingdeng(win, done_items, None) is False
+    assert _mw_mingdeng._md_phase == 2
+    assert _mw_mingdeng._handle_mingdeng(win, done_items, None) is False
+    assert state["clicks"] == [_mw_mingdeng.MD_LABEL_FALLBACK]
+    # 触发词连续缺席 → 复位
+    monkeypatch.setattr(_mw_mingdeng, "_seal_sig", lambda items: "")
+    for _ in range(_mw_mingdeng.MD_ABSENT_RESET):
+        assert _mw_mingdeng._handle_mingdeng(win, [], None) is False
+    assert _mw_mingdeng._md_phase == 0 and _mw_mingdeng._md_status is None
+    _mw_mingdeng._reset_mingdeng_state()
+
+
+# ---- 钓者丹心（人族中级，2026-12-30 实机标定）：姜小丫链接 + 钓鱼长按小游戏 ----
+DZ_SIG_ITEMS = [
+    ("·[日常]钓者丹心[山河名望]", [15, 229, 206, 253], 0.98),
+    ("找到姜小丫，讨要几株莲星草", [20, 248, 222, 275], 1.0),
+]
+
+
+def test_diaozhe_picker_arm_window_and_fail_retry(monkeypatch):
+    """① 登记（中级·钓者丹心）与翠花/姜小丫对话选项表。
+
+    ② green_picker：讨要莲星草阶段只点「姜小丫」导航绿字（「莲星草」
+    物品说明链接不得点）；读不到拒绝行级兜底；翠花阶段返回 None。
+
+    ③ 「看我的吧！」arm 窗口检测 → 长按 hold_catch + fail_detect 闭环；
+    失败看门狗等对话退场、关失败面板（若仍在）后重点任务追踪「姜小丫」
+    绿字重走；连续失败到上限停止自动重试；成功后 disarm 并清零计数。
+    """
+    # ① 登记与对话表
+    assert any(t["title"] == "钓者丹心" and t["level"] == "中级"
+               for t in mingwang.CLAIM_TASKS)
+    assert mingwang.DIALOG_OPTION_MAP.get(
+        "药园里那些平时没有毒性的药草") == "是瑶姬大人遣我过来帮忙的。"
+    assert mingwang.DIALOG_OPTION_MAP.get("小鱼儿呀小鱼儿") == "看我的吧！"
+
+    # ② green_picker（实测下划线 y=270 x54..98 → 点 (76, 268)）
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    frame[270, 54:99] = (0, 255, 0)
+    assert _mw_diaozhe._dz_green_picker(DZ_SIG_ITEMS, frame) == (76, 268)
+    # 触发词在但「姜小丫」链接未读出 → 拒绝行级兜底（防误点莲星草）
+    no_link = [("讨要几株莲星草", [20, 248, 160, 275], 1.0)]
+    assert _mw_diaozhe._dz_green_picker(no_link, frame) \
+        == _mw_diaozhe.task_tracker.PICK_FAIL
+    cuihua = [("看看女儿村的翠花遇到什么麻烦了", [19, 248, 223, 289], 1.0)]
+    assert _mw_diaozhe._dz_green_picker(cuihua, frame) is None
+
+    # ③ armed 窗口检测与失败重试
+    state = {"play": [], "closed": [], "track": [], "fail": False, "ok": True,
+             "panel": True}
+    monkeypatch.setattr(_mw_diaozhe, "log", lambda *a, **k: None)
+    monkeypatch.setattr(_mw_diaozhe, "is_in_battle", lambda w: False)
+    monkeypatch.setattr(_mw_diaozhe, "_bgr_frame", lambda img: img)
+    monkeypatch.setattr(_mw_diaozhe, "_dz_fail_panel_present",
+                        lambda bgr: state["fail"])
+    monkeypatch.setattr(_mw_diaozhe._pochu_minigame, "pochu_panel_present",
+                        lambda bgr, icon: state["panel"])
+    monkeypatch.setattr(_mw_diaozhe.game_map, "best_match_np",
+                        lambda bgr, icon, region=None: (1.0, (706, 488)))
+    monkeypatch.setattr(_mw_diaozhe, "dialog_frame_score",
+                        lambda img: 0.0)
+
+    class _W:
+        def capture(self, force_activate=False):
+            return np.zeros((831, 1378, 3), np.uint8)
+
+    def _play(win, title, prefix="", label="", **kw):
+        state["play"].append((title, label, kw))
+        return state["ok"], ("钓者丹心游戏失败" if not state["ok"] else "结果")
+
+    monkeypatch.setattr(_mw_diaozhe._pochu_minigame, "play_pochufengyin",
+                        _play)
+    _mw_diaozhe._reset_diaozhe_state()
+    # 未 armed：不检测
+    assert _mw_diaozhe._diaozhe_window_check(_W()) is False
+    # 「看我的吧！」选项点击 → arm（其他选项不 arm）→ 窗口在场 → 长按闭环
+    _mw_diaozhe._arm_diaozhe_check("我路过，溜达溜达。")
+    assert _mw_diaozhe._dz_armed_at == 0.0
+    _mw_diaozhe._arm_diaozhe_check(_mw_diaozhe.DZ_ARM_OPTION)
+    assert _mw_diaozhe._dz_armed_at > 0
+    assert _mw_diaozhe._diaozhe_window_check(_W()) is True
+    assert len(state["play"]) == 1
+    title, label, kw = state["play"][0]
+    assert title == _mw_diaozhe.DZ_TITLE_ICON and label == "钓者丹心"
+    assert kw == {"hold": True, "action_icon": _mw_diaozhe.DZ_HOLD_ICON,
+                  "hold_catch": True, "fail_detect": True}
+    assert _mw_diaozhe._dz_armed_at == 0.0        # 成功 disarm
+    # 判负：disarm 并安排重试
+    _mw_diaozhe._arm_diaozhe_check(_mw_diaozhe.DZ_ARM_OPTION)
+    _mw_diaozhe._dz_last_check = 0.0          # 绕过检测限频
+    state["ok"] = False
+    assert _mw_diaozhe._diaozhe_window_check(_W()) is True
+    assert _mw_diaozhe._dz_armed_at == 0.0
+    assert _mw_diaozhe._dz_retry_at > 0
+    assert _mw_diaozhe._dz_fail_streak == 1
+    # 看门狗：items 门控 → 等对话退场 → 关失败面板（若仍在）→ 点追踪重走
+    monkeypatch.setattr(_mw_diaozhe, "_close_dz_fail_panel",
+                        lambda win: (state["closed"].append(1) or True,
+                                     "已关闭"))
+    monkeypatch.setattr(_mw_diaozhe.task_tracker, "track_task",
+                        lambda w, t, **k: (state["track"].append(t) or True,
+                                           "已点击"))
+    other_items = [("看看女儿村的翠花遇到什么麻烦了", [20, 250, 220, 272], 1.0)]
+    assert _mw_diaozhe._maybe_retry_diaozhe_fail(_W(), other_items) is False
+    assert state["closed"] == []
+    state["fail"] = True
+    _mw_diaozhe._dz_retry_at = time.time() - 1.0
+    _mw_diaozhe._dz_retry_watch_at = 0.0
+    assert _mw_diaozhe._maybe_retry_diaozhe_fail(_W(), DZ_SIG_ITEMS) is True
+    assert state["closed"] == [1]
+    assert state["track"] == [mingwang.TASK_TITLE]
+    # 连续失败到上限：停止自动重试（不再安排重走）
+    _mw_diaozhe._dz_fail_streak = _mw_diaozhe.DZ_FAIL_RETRY_MAX
+    _mw_diaozhe._schedule_dz_retry()
+    assert _mw_diaozhe._dz_retry_at == 0.0
+    _mw_diaozhe._reset_diaozhe_state()

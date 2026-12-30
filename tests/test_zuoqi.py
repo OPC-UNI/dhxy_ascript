@@ -81,11 +81,17 @@ class _FakeTime:
 # ---- 打开面板（行为） ----
 
 def test_open_refuses_in_battle(monkeypatch):
-    """战斗中拒绝（飞行驭器只能非战斗使用），不点击。"""
+    """①战斗中拒绝（飞行驭器只能非战斗使用），不点击；②ensure_flying
+    在两按钮均未命中（面板渲染中）时报失败绝不盲点。"""
     env = _clicker(monkeypatch, in_battle=True)
     ok, desc = zuoqi.open_feixingyuqi_panel(_FakeWin())
     assert not ok and "战斗" in desc
     assert env["clicks"] == [] and env["alt_u"] == 0
+
+    env = _flight_clicker(monkeypatch, pre_state="unclear")
+    ok, desc = zuoqi.ensure_flying(_FakeWin())
+    assert not ok and "未定位到飞行按钮" in desc
+    assert env["clicks"] == []
 
 
 # ---- 关闭面板（行为） ----
@@ -143,14 +149,6 @@ def _flight_clicker(monkeypatch, pre_state, open_ok=True, in_battle=False,
 
     monkeypatch.setattr(zuoqi, "_classify_flight_frame", fake_post)
     return env
-
-
-def test_ensure_flying_unclear_no_click(monkeypatch):
-    """两按钮均未命中（面板渲染中）：报失败绝不盲点。"""
-    env = _flight_clicker(monkeypatch, pre_state="unclear")
-    ok, desc = zuoqi.ensure_flying(_FakeWin())
-    assert not ok and "未定位到飞行按钮" in desc
-    assert env["clicks"] == []
 
 
 # ---- Alt+U 投递异常兜底（2026-11-07 静默按键表缺 'u' ValueError

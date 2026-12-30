@@ -238,11 +238,22 @@ SPECIAL_CLICK_ATTEMPTS = 3
 # 头像不对 → 点「我还是去找别的使者吧」关闭对话框换下一块。
 SPECIAL_DIALOG_MENPAI_THRESHOLD = 0.8   # 牌匾模板阈值（实测命中 0.99+，
 #                                         老君丹房内/无牌匾帧 ≤0.41）
+SPECIAL_DIALOG_MENPAI_FALLBACK_THRESHOLD = 0.6  # 高阈值牌匾全试错/未命中后
+#                                         放宽重扫：被玩家名字遮挡/半露的
+#                                         牌匾分数掉到 0.6 档（2026-12-30
+#                                         实机 462352610 连续 8 次只匹配到
+#                                         其他使者牌匾）；误命中由头像复核
+#                                         兜底（点后不对→关对话框换下一块）
+SPECIAL_DIALOG_BOARD_POLL = 1.6         # 无牌匾多帧重查上限（s）：对话
+#                                         框关闭动画/渲染抖动单帧空命中
+SPECIAL_DIALOG_BOARD_GAP = 0.4          # 无牌匾多帧重查间隔（s）
+SPECIAL_DIALOG_REPOS_OFFSETS = ((0, 22), (22, 0), (-22, 0), (0, -22))
+SPECIAL_DIALOG_REPOS_MAX = 1            # 牌匾全试错后换位重走入口次数上限
 SPECIAL_DIALOG_AVATAR_THRESHOLD = 0.8   # 太上老君头像阈值（见上实测）
 SPECIAL_DIALOG_WAIT = 4.0               # 点牌匾后等标准对话框出现上限（s）
 SPECIAL_DIALOG_CLOSE_WAIT = 3.0         # 点关闭选项后等对话框消失上限（s）
 SPECIAL_DIALOG_ENTER_TIMEOUT = 20.0     # 选「天宫」后等传送进图上限（s）
-SPECIAL_DIALOG_MAX_CLICKS = 8           # 牌匾点击总次数上限（防死循环）
+SPECIAL_DIALOG_MAX_CLICKS = 12          # 牌匾点击总次数上限（防死循环）
 SPECIAL_DIALOG_ENTRY_DEADLINE = 120.0   # 整个门派入口流程总时限（s）
 
 # ---- 特殊地图洞内按坐标步行（无小地图、无角色名可用）----
@@ -2529,6 +2540,60 @@ def _special_wait_dialog_closed(win, timeout):
     return False
 
 
+def _special_first_untried(order, tried):
+    """按顺序取第一块未点过的牌匾（±24px 视为同一块），全试过返回 None。"""
+    for pt in order:
+        if any(abs(pt[0] - tx) <= 24 and abs(pt[1] - ty) <= 24
+               for tx, ty in tried):
+            continue
+        return pt
+    return None
+
+
+def _special_board_hits(win, icon, threshold):
+    """找入口牌匾；单帧未命中时短时多帧重查。
+
+    对话框关闭动画/渲染抖动会让单帧匹配落空（2026-12-30 实机：点关闭
+    选项后的下一帧「未找到门派牌匾模板」，同屏牌匾其实还在）。返回
+    (order, dialog_open)：dialog_open=True 表示轮询期间对话框出现，
+    调用方回主循环按对话框分支处理。
+    """
+    deadline = time.time() + SPECIAL_DIALOG_BOARD_POLL
+    while True:
+        _check_cancel()
+        img = win.capture(force_activate=False)
+        if img is not None:
+            if _special_dialog_open(img):
+                return [], True
+            order = _special_dialog_template_order(img, icon, threshold)
+            if order:
+                return order, False
+        if time.time() >= deadline:
+            return [], False
+        time.sleep(SPECIAL_DIALOG_BOARD_GAP)
+
+
+def _special_reposition_entry(win, entry, emit):
+    """门派入口换位：先走到入口旁偏移点再走回入口，改变停靠格/镜头。
+
+    2026-12-30 实机（462352610）：HUD 在入口 (385,9) 但同屏只匹配到
+    其他使者的牌匾（头像 0.56/0.61），各站位重试都「无需移动」视角
+    不变，连试 8 次全失败。走开 20+ 格（超出到达容差 ±10 保证真的
+    走动）再走回入口重新寻路，换停靠格/镜头后再找牌匾。
+    """
+    parent = entry["parent"]
+    ex, ey = entry["entry"]
+    for dx, dy in SPECIAL_DIALOG_REPOS_OFFSETS:
+        _check_cancel()
+        ok, _info = _navigate_impl(win, parent, ex + dx, ey + dy, emit)
+        if not ok:
+            continue
+        ok2, _info2 = _navigate_impl(win, parent, ex, ey, emit)
+        if ok2:
+            return True
+    return False
+
+
 def _enter_special_by_dialog(win, target, entry, emit):
     """门派使者模板对话入口（老君丹房，2026-12-19 用户规则）。
 
@@ -2542,6 +2607,10 @@ def _enter_special_by_dialog(win, target, entry, emit):
     到达入口（长安 385,9）后人物可能在飞行中，飞行状态看不到「门派」
     牌匾模板：先降落并关闭飞行驭器面板再找牌匾（2026-12-20 用户实机：
     300环灵力打造到达 entry 后不降落找不到门派模板）。
+    2026-12-30 实机防呆（462352610 连 8 次「已尝试全部 1 块门派牌匾」）：
+    单帧无牌匾 → 多帧重查；高阈值牌匾全试错/未命中 → 放宽阈值重扫
+    （遮挡半露的牌匾；误命中由头像复核兜底）；仍无新牌匾 → 换位重走
+    入口改变停靠格/镜头后重试。
     """
     cfg = entry.get("dialog_entry") or {}
     tpl = cfg.get("template")
@@ -2563,6 +2632,8 @@ def _enter_special_by_dialog(win, target, entry, emit):
 
     tried = []   # 已点过的牌匾屏幕坐标（防重复点同一块）
     clicks = 0
+    relaxed = False   # 已放宽阈值重扫（高阈值牌匾全试错/未命中后）
+    repos = 0         # 换位重走入口次数
     deadline = time.time() + SPECIAL_DIALOG_ENTRY_DEADLINE
     while clicks < SPECIAL_DIALOG_MAX_CLICKS and time.time() < deadline:
         _check_cancel()
@@ -2597,20 +2668,38 @@ def _enter_special_by_dialog(win, target, entry, emit):
                 emit("门派使者对话框未在预期时间内关闭（继续按当前帧处理）")
             continue
         # 无对话框：找全部牌匾，按用户规则顺序点下一块未试过的
-        order = _special_dialog_template_order(
-            img, tpl, SPECIAL_DIALOG_MENPAI_THRESHOLD)
-        cand = None
-        for pt in order:
-            if any(abs(pt[0] - tx) <= 24 and abs(pt[1] - ty) <= 24
-                   for tx, ty in tried):
+        threshold = (SPECIAL_DIALOG_MENPAI_FALLBACK_THRESHOLD if relaxed
+                     else SPECIAL_DIALOG_MENPAI_THRESHOLD)
+        order = _special_dialog_template_order(img, tpl, threshold)
+        if not order:
+            order, again = _special_board_hits(win, tpl, threshold)
+            if again:
                 continue
-            cand = pt
-            break
+        cand = _special_first_untried(order, tried)
         if cand is None:
-            if not order:
-                return False, ("未找到「门派」牌匾模板（不在长安 385,9 "
-                               "门派使者处？）")
-            return False, f"已尝试全部 {len(order)} 块门派牌匾，未进入{target}"
+            # 高阈值牌匾全试错（或未命中）→ 放宽阈值重扫一次：被玩家
+            # 名字遮挡/半露的牌匾模板分会掉到 0.6 档（无牌匾帧 ≤0.41）
+            if not relaxed:
+                relaxed = True
+                threshold = SPECIAL_DIALOG_MENPAI_FALLBACK_THRESHOLD
+                order = _special_dialog_template_order(img, tpl, threshold)
+                if not order:
+                    order, again = _special_board_hits(win, tpl, threshold)
+                    if again:
+                        continue
+                cand = _special_first_untried(order, tried)
+            if cand is None and repos < SPECIAL_DIALOG_REPOS_MAX:
+                repos += 1
+                emit(f"门派牌匾未命中（已试 {len(tried)} 块），换位重走入口"
+                     f"后重试（第 {repos} 次）")
+                if _special_reposition_entry(win, entry, emit):
+                    tried, relaxed = [], False
+                    continue
+            if cand is None:
+                if not order:
+                    return False, ("未找到「门派」牌匾模板（不在长安 385,9 "
+                                   "门派使者处？）")
+                return False, f"已尝试全部 {len(order)} 块门派牌匾，未进入{target}"
         tried.append(cand)
         clicks += 1
         emit(f"点击门派牌匾 @({cand[0]},{cand[1]})（第 {clicks} 次）")
