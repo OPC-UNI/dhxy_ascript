@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""物品目录（device/items.py）核心完整性：模板真实存在、RGB、登记合法。"""
+"""物品目录（device/items.py）核心完整性：模板真实存在、RGB、登记合法，
+庭院聚灵台可打造面板清单（2026-12-30 实机 27 项）与灵气登记一致。"""
 from pathlib import Path
 
 from PIL import Image
@@ -7,7 +8,7 @@ from PIL import Image
 from src.device import items
 
 
-def test_item_catalog_entries_valid_and_templates_exist():
+def test_item_catalog_entries_and_courtyard_craftable_registry():
     root = Path(__file__).resolve().parent.parent / "res" / "img"
     assert "mihoutao" in items.ITEMS          # 用户 2026-11-26 新增
     assert "yimengfu" in items.ITEMS          # 用户 2026-11-27 新增（属性13）
@@ -35,6 +36,67 @@ def test_item_catalog_entries_valid_and_templates_exist():
         path = root / entry.icon
         assert path.is_file(), f"{key} 模板缺失: {entry.icon}"
         assert Image.open(path).mode == "RGB", f"{key} 模板必须 RGB"
+    # ---- 庭院聚灵台打造面板清单（2026-12-30 实机 27 项，替代口头约定）----
+    panel = {c.name: c.cost for c in items.COURTYARD_CRAFT_ITEMS}
+    assert len(items.COURTYARD_CRAFT_ITEMS) == 27
+    assert len(panel) == 27
+    for name in ("11级装备", "三级不可培养配饰", "千年寒铁", "天外飞石",
+                 "天书残卷第一卷", "天书残卷第三卷", "天书残卷第四卷",
+                 "天书残卷第五卷", "属性9的炼妖石", "属性13的武帝袍",
+                 "属性13的云罗帐", "属性13的灵犀角", "1级宝宝装备",
+                 "琼浆玉液", "金丹", "猕猴桃", "属性13的忆梦符", "内丹精华",
+                 "超级变身卡", "灵宝天威印", "灵宝诸天印", "灵心要诀",
+                 "星梦石", "神之石", "珍兽丹", "千年魂石", "属性13的炼妖石"):
+        assert panel.get(name, 0) > 0, name
+    # 具名面板物品：find_craftable 命中且 craft_cost 与面板一致
+    named = {
+        "三级不可培养配饰": ("sanjipeishihezi", 400),
+        "千年寒铁": ("qiannianhantie", 600),
+        "天外飞石": ("tianwaifeishi", 2400),
+        "灵宝天威印": ("lingbaotianweiyin", 2400),
+        "灵宝诸天印": ("lingbaozhutianyin", 3400),
+        "星梦石": ("xingmengshi", 900),
+        "神之石": ("shenzhishi", 800),
+        "珍兽丹": ("zhenshoudan", 1000),
+        "千年魂石": ("qiannianhuns", 4200),
+        "内丹精华": ("neidan_jinghua", 300),
+        "猕猴桃": ("mihoutao", 1800),
+        "属性13的云罗帐": ("yunluozhang", 3000),
+        "属性13的武帝袍": ("wudipao", 3000),
+        "属性13的灵犀角": ("lingxijiao", 3000),
+        "属性13的忆梦符": ("yimengfu", 3000),
+        "天书残卷五、七、八或九": ("tianshu", 1000),
+        "琼浆玉液": ("qiongjiangyuye", 1400),
+        "超级变身卡": ("chaobianshenka", 2250),
+        "金丹": (None, 4200),       # BAG_ITEMS 自动录入 key 不固定
+        "灵心要诀": (None, 3000),
+    }
+    for text, (key, cost) in named.items():
+        ent = items.find_craftable(text)
+        assert ent is not None and ent.craft_cost == cost, text
+        if key is not None:
+            assert ent.key == key, text
+        assert items.courtyard_craft_cost(text) == cost, text
+    # 类别/等级/卷号槽位规则
+    assert items.courtyard_attr_craftable("炼妖石", 13, 13)
+    assert items.courtyard_attr_craftable("炼妖石", 9, 12)
+    assert not items.courtyard_attr_craftable("炼妖石", 10, 10)
+    assert items.courtyard_level_craftable("装备", 11, 14)
+    assert not items.courtyard_level_craftable("装备", 12, 14)
+    assert items.courtyard_level_craftable("宝宝装备", 1, 2)
+    assert not items.courtyard_level_craftable("宝宝装备", 2, 2)
+    assert items.find_craftable("天书残卷一或二").key == "tianshu"
+    # 面板无卷二：只要求卷二/六时庭院打造不出可交卷号
+    assert items.find_craftable("天书残卷二或六") is None
+    # 面板外的具体石名（口头约定遗留）不再视为庭院可打造
+    for stone in ("辟邪珠", "烈焰砂", "沧海珠", "蓝田玉", "霄汉鼎"):
+        assert items.find_craftable(stone) is None, stone
+    # 灵气查询覆盖任务文案形态
+    assert items.courtyard_craft_cost("属性13的炼妖石") == 2200
+    assert items.courtyard_craft_cost("9-12属性的炼妖石") == 400
+    assert items.courtyard_craft_cost("11-14级装备") == 3800
+    assert items.courtyard_craft_cost("1-2级宝宝装备") == 1000
+    assert items.courtyard_craft_cost("不存在的物品") == 0
 
 
 def test_find_by_name_accepts_ocr_alias():

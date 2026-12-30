@@ -1369,6 +1369,75 @@ def bag_has_alias(win, task_name, prefix=TAG):
                    f"（{desc}，跳过 {skipped} 格{detail}）")
 
 
+# ---- 三级不可培养配饰背包预检（图标模板优先，2026-12-30）----
+ACCESSORY_TASK_NAME = "三级不可培养配饰"
+
+
+def _accessory_icon_entries():
+    """三级不可培养配饰的已登记图标条目（普通款盒子 + 灵力打造款）。
+
+    2026-12-24 实机：普通款「三级佩饰盒子」(sanjipeishihezi) 与周易灵力
+    打造款「不可培养配饰3」(item_bag_ef71c7ec，自动录入) 图标模板不同；
+    两款名称都命中类名别名正则（TASK_ALIAS_PATTERNS）。
+    """
+    pat = item_catalog.alias_hover_pattern(ACCESSORY_TASK_NAME)
+    if pat is None:
+        return []
+    return [e for e in item_catalog.ITEMS.values()
+            if e.icon and any(pat.search(nm or "")
+                              for nm in item_catalog.entry_names(e))]
+
+
+def bag_has_accessory(win, prefix=TAG):
+    """三级不可培养配饰背包预检：图标模板优先，类名全格悬停兜底。
+
+    2026-12-24 起预检曾直接走类名全格悬停（普通款「三级佩饰盒子」与
+    周易灵力打造款「不可培养配饰3」图标模板不同）；现两款都已登记
+    图标模板（2026-12-30 用户指出有模板不该再逐格检查其它物品）→
+    先按模板批量定位候选格、悬停读提示框按别名正则复核；模板全未命中
+    才退回类名全格悬停兜底（尚未录入模板的打造款形态，如庭院打造款）。
+    返回 (found, info)，打开背包后无论结果都关闭。
+    """
+    tag = prefix or TAG
+    name = ACCESSORY_TASK_NAME
+    pattern = item_catalog.alias_hover_pattern(name)
+    if pattern is None:
+        return None, f"「{name}」未配置类名别名规则（TASK_ALIAS_PATTERNS）"
+    entries = _accessory_icon_entries()
+    possible = {e.name for e in item_catalog.ITEMS.values()
+                if item_catalog.alias_catalog_possible(name, e.name)}
+    ok, info = bag.open_bag(win)
+    if not ok:
+        return None, f"打开背包失败：{info}"
+    tried, skipped = [], 0
+    try:
+        if entries:
+            def _verify(w, pt, _icon_name):
+                lines = give_flow.read_tooltip_lines(
+                    w, pt, min_right=0, max_dy=BAG_TOOLTIP_MAX_DY)
+                give_flow.park_cursor(w)
+                return any(pattern.search(t or "") for t in lines)
+
+            found, icon_desc = _scan_category_slots(
+                win, entries, 0, 0, tag, family="", verify=_verify)
+            if found:
+                return True, f"背包已有「{name}」物品（{icon_desc}）"
+        found, hit, tried, skipped, desc = _scan_alias_slots(
+            win, pattern, possible, tag)
+    finally:
+        closed, cinfo = bag.close_bag(win)
+        if not closed:
+            log(f"{tag}关闭背包失败：{cinfo}", "WARN")
+    if found:
+        return True, f"背包找到类名「{name}」的物品：{hit}（{desc}）"
+    read = "、".join(dict.fromkeys(tried))
+    if len(read) > 120:
+        read = read[:120] + "…"
+    detail = f"，读到 {read}" if read else ""
+    return False, (f"背包未找到类名「{name}」的物品"
+                   f"（{desc}，跳过 {skipped} 格{detail}）")
+
+
 def craft_item(win, item_name="", prefix=TAG):
     """完整庭院打造流程：长安管家 → 庭院聚灵台 → 打造 → 确认 → 等完成。
 
@@ -1382,7 +1451,12 @@ def craft_item(win, item_name="", prefix=TAG):
     （2026-12-06 用户规则：打造不计入单轮耗时）。
     """
     tag = prefix or TAG
-    log(f"{tag}开始庭院打造{item_name and f'「{item_name}」' or ''}", "SYS")
+    # 预计所需灵气（2026-12-30 实机面板清单：ItemDef.craft_cost / 面板
+    # 泛用槽；实际以点选光圈物品后「所需灵气」读数与储存量校验为准）
+    est_cost = item_catalog.courtyard_craft_cost(item_name)
+    cost_note = f"（预计所需灵气 {est_cost}）" if est_cost else ""
+    log(f"{tag}开始庭院打造{item_name and f'「{item_name}」' or ''}{cost_note}",
+        "SYS")
     success = False  # 仅流程成功时置位（阶段 ok 会被后续步骤覆盖）
     follow.pause_round_timer()
     try:

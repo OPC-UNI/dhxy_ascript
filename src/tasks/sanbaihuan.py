@@ -1418,11 +1418,16 @@ def run_loop(win, cycle_interval=3.0):
     max_rounds = settings.load_task_counts().get(MODE_NAME, 0)
     log(f"{TAG}任务次数上限: {max_rounds if max_rounds > 0 else '不限'}"
         "（1 = 完整跑完一条 300环链）", "SYS")
-    # 可打造物品枚举（物品目录 craftable 单一来源）：给与环接到这些物品
-    # 时先查背包、缺物才去庭院打造；未登记的灵宝物品按前缀兜底
-    craftables = "、".join(e.name for e in item_catalog.craftable_items())
-    log(f"{TAG}庭院可打造物品：{craftables or '(无)'}"
-        f"（未登记灵宝物品按「{item_catalog.CRAFT_NAME_PREFIX}」前缀兜底）",
+    # 可打造物品清单（2026-12-30 实机庭院打造面板，名称+所需灵气）：
+    # 给与环接到这些物品时先查背包、缺物才去庭院打造；未登记的灵宝物品
+    # 按前缀兜底
+    craftables = "、".join(
+        f"{c.name}({c.cost})"
+        for c in item_catalog.COURTYARD_CRAFT_ITEMS)
+    log(f"{TAG}庭院可打造物品（面板清单 "
+        f"{len(item_catalog.COURTYARD_CRAFT_ITEMS)} 项）：{craftables}",
+        "SYS")
+    log(f"{TAG}未登记灵宝物品按「{item_catalog.CRAFT_NAME_PREFIX}」前缀兜底",
         "SYS")
     done = app_utils.ring_progress_done(win, MODE_NAME)
     if done:
@@ -2181,18 +2186,23 @@ def _task_text_from_items(items):
 # - 「急人所急…找到一个属性13的云罗帐(9点雅誉)，并将其交给太白金星」
 #   （2026-11-28 实机，物品目录 yunluozhang 已标 craftable——用户规则：
 #   属性13的云罗帐默认也配置庭院打造）。
+# 2026-12-30 实机庭院打造面板（6×5 共 27 项，清单与所需灵气见
+# device/items.py COURTYARD_CRAFT_ITEMS）：此前可打造物品是逐次口头
+# 约定（忆梦符/云罗帐/灵宝/炼妖石…），现以面板清单为单一来源——面板
+# 上的 27 项全部登记可打造（具名条目 craftable+craft_cost、天书残卷按
+# 卷号 1/3/4/5、等级类 11级装备/1级宝宝装备、炼妖石类别属性槽 9/13）。
 # 用户 2026-11-28 实机说明：庭院打造款是任务道具「属性13的<石名>」
 # （图标无角标、名称自带前缀、提示框无抗性行），与普通同名炼妖石
 # （名称仅石名、提示框有抗性行）是两件不同物品，但两种都可交——普通款
 # 属性行达标（+13 符合属性13 的要求，用户当日确认）；+8/+9 不符不能递。
-# 其余炼妖石（武帝袍、沧海珠等）若任务需要属性13的也默认加入庭院打造
-# ——物品目录里所有炼妖石条目均已标 craftable。
 # 用户 2026-11-30：类别型文案（「找到属性13的炼妖石」/「9-12属性的
 # 炼妖石」）同样先查背包、缺物去打造——类别下所有物品都是候选，包括
-# 聚灵台打造的「属性13的xxx」；类别内任一条目可打造即视为可打造。
+# 聚灵台打造的「属性13的xxx」；类别槽位可打造见
+# item_catalog.courtyard_attr_craftable。
 # 触发：物品目录登记了 craftable（device/items.py 的 ItemDef，枚举见
 # item_catalog.craftable_items）或物品名以「灵宝」开头（灵宝类装备都在
-# 聚灵台打造，未登记物品也兜底）；类别型按 _craftable_attr_category。
+# 聚灵台打造，未登记物品也兜底）；等级类按 courtyard_level_craftable；
+# 类别型按 _craftable_attr_category；天书残卷按卷号（find_craftable）。
 # 出发给与 NPC 前先查背包：已有任务物品则跳过打造（用户 2026-11-28，
 # 不白跑庭院、不白耗灵气）；没有才走庭院打造流程（长安管家 → 庭院聚灵台
 # → 点光圈物品 → 打造 → 确认 → 进度标志消失），完成后 follow 再点追踪
@@ -2266,8 +2276,9 @@ def _courtyard_craft_attr(item, text):
 def _is_courtyard_craftable(item, text):
     """物品是否可在聚灵台打造：物品目录 craftable 枚举 + 灵宝前缀兜底。
 
-    可打造物品的单一来源是物品目录（item_catalog.craftable_items）；
-    后续做「按物品开关自动打造」时在此叠加开关判定。
+    可打造物品的单一来源是物品目录（item_catalog.craftable_items，
+    2026-12-30 实机庭院面板清单 COURTYARD_CRAFT_ITEMS 为准）；后续做
+    「按物品开关自动打造」时在此叠加开关判定。
     """
     return item_catalog.is_craftable(_courtyard_craft_item_name(item, text))
 
@@ -2303,12 +2314,14 @@ def _courtyard_craft_key(items, text=None):
     if spec is not None:
         cat, low, high = spec
         return (norm_text(cat), low, high, norm_text(target)), item, target
-    # 等级类别装备（「1级或2级宝宝装备」「11~14级装备」）：聚灵台可打造
-    # （2026-12-30 实机 13:39 二次确认「用1000点灵气打造1级宝宝装备」，
-    # 60s 完成入包），庭院优先、灵力兜底（_choice_craft_key 同规则）。
+    # 等级类别装备（「1级或2级宝宝装备」「11~14级装备」）：面板只有
+    # 11级装备 / 1级宝宝装备 两个槽位，任务区间须包含槽位档位才可打造
+    # （item_catalog.courtyard_level_craftable；2026-12-30 实机 13:39
+    # 二次确认「用1000点灵气打造1级宝宝装备」，60s 完成入包），庭院优先、
+    # 灵力兜底（_choice_craft_key 同规则）。
     lvl = parse_required_level_item(text)
-    if lvl is not None and lvl[2].endswith("装备") \
-            and lvl[0] <= GIVE_LEVEL_MAX and lvl[1] <= GIVE_LEVEL_MAX:
+    if lvl is not None and item_catalog.courtyard_level_craftable(
+            lvl[2], lvl[0], lvl[1]):
         return (("level", lvl[0], lvl[1], norm_text(target)), item, target)
     return None, "", ""
 
@@ -2386,10 +2399,11 @@ def _lingli_bag_precheck(win, item, text, entry):
         return courtyard_craft.bag_has_alias(win, "超级变身卡", prefix=TAG)
     if "不可培养配饰" in (item or "") or "佩饰盒子" in (item or "") \
             or "不可培养配饰" in (text or "") or "佩饰盒子" in (text or ""):
-        # 普通款「三级佩饰盒子」与周易灵力打造款「不可培养配饰3」图标模板
-        # 不同（用户 2026-12-24），按提示名全格悬停统一识别两种形态。
-        return courtyard_craft.bag_has_alias(
-            win, "三级不可培养配饰", prefix=TAG)
+        # 普通款「三级佩饰盒子」与周易灵力打造款「不可培养配饰3」都有
+        # 图标模板：先按模板批量定位（悬停读名复核），未命中才类名全格
+        # 悬停兜底（bag_has_accessory，2026-12-30 用户：有模板不该再逐格
+        # 检查其它物品）
+        return courtyard_craft.bag_has_accessory(win, prefix=TAG)
     if "装备" in (item or "") or "装备" in (text or ""):
         lvl = parse_required_level_item(text or item or "")
         if lvl is not None:
@@ -2520,7 +2534,8 @@ def _courtyard_craft_guard_impl(win, items, img_np):
                 cat, low, high = spec
                 found, binfo = courtyard_craft.bag_has_category_item(
                     win, cat, low, high, prefix=TAG)
-            elif lvl is not None and lvl[2].endswith("装备"):
+            elif lvl is not None and item_catalog.courtyard_level_craftable(
+                    lvl[2], lvl[0], lvl[1]):
                 # 等级类别装备（「1-2级宝宝装备」/「11~14级装备」）：
                 # 预检口径同灵力链路（按提示框等级行判区间）
                 if lvl[2] == "装备":
@@ -2532,8 +2547,22 @@ def _courtyard_craft_guard_impl(win, items, img_np):
             else:
                 name = _courtyard_craft_item_name(item, text)
                 attr = _courtyard_craft_attr(item, text)
-                found, binfo = courtyard_craft.bag_has_item(
-                    win, name, prefix=TAG, attr_value=attr)
+                if attr is not None:
+                    found, binfo = courtyard_craft.bag_has_item(
+                        win, name, prefix=TAG, attr_value=attr)
+                elif len(item_catalog.find_all_by_name(name)) > 1:
+                    # 同名多款图标（灵宝天威印两款印鉴）：bag_has_item 逐款
+                    # 批量定位 + 悬停复核（bag_has_registered 只取首款图标）
+                    found, binfo = courtyard_craft.bag_has_item(
+                        win, name, prefix=TAG)
+                else:
+                    # 其余具名物品走灵力打造同一套预检：天书残卷按卷号
+                    # （bag_has_volumes）、超级变身卡/三级不可培养配饰类名
+                    # 全格悬停（bag_has_alias）、已登记条目图标+悬停读名
+                    # 复核（bag_has_registered）——2026-12-30 面板清单
+                    # 把这些物品的路线从灵力改成庭院优先后，这些专门复核
+                    # 不能随路线切换丢失（卷号/类名/属性不符都要拦住）。
+                    found, binfo = _lingli_bag_precheck(win, item, text, None)
         else:
             name = ll_entry.name if ll_entry is not None else item
             found, binfo = _lingli_bag_precheck(win, item, text, ll_entry)
@@ -2801,14 +2830,16 @@ def _craftable_attr_category(text):
     """类别型属性给与且类别可庭院打造 → (类别, low, high)；否则 None。
 
     单件可打造物品（「属性13的云罗帐」）走物品目录 craftable 路径；
-    类别型（「属性13的炼妖石」）只要类别内有可打造条目（炼妖石全部
-    可打造），缺物同样先去庭院打造（用户 2026-11-30）。
+    类别型（「属性13的炼妖石」）按庭院面板的属性泛用槽判定
+    （item_catalog.courtyard_attr_craftable：炼妖石槽位属性 9 / 13，
+    2026-12-30 实机面板清单），缺物同样先去庭院打造（用户 2026-11-30）。
     """
     spec = _attr_category_spec(text)
     if spec is None:
         return None
-    entries = item_catalog.find_by_category(spec[0])
-    return spec if any(e.craftable for e in entries) else None
+    cat, low, high = spec
+    return spec if item_catalog.courtyard_attr_craftable(cat, low, high) \
+        else None
 
 
 # ---- 等级类别型给与：宝宝装备（用户 2026-11-27）----
@@ -4190,9 +4221,8 @@ def _choice_craft_candidates(offers, target):
             oname = _resolve_item_name_ocr(offer.name)
             cand = None
             level = parse_required_level_item(oname)
-            if level is not None and level[2].endswith("装备") \
-                    and level[0] <= GIVE_LEVEL_MAX \
-                    and level[1] <= GIVE_LEVEL_MAX:
+            if level is not None and item_catalog.courtyard_level_craftable(
+                    level[2], level[0], level[1]):
                 cand = (("level", level[0], level[1], tkey),
                         oname, "courtyard")
             else:

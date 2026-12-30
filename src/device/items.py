@@ -40,8 +40,9 @@
   面板匹配自动采用）。
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from . import task_info
 from .item_bag import BAG_ITEMS
 
 BAG = "bag"              # 普通背包（各储物格，bag.find_item_with_slots）
@@ -70,23 +71,27 @@ class ItemDef:
                              # 登记时已裁好，False
     craftable: bool = False  # 可在庭院聚灵台用灵气打造（300环给与环缺物时
                              # 先查背包、没有才去打造；枚举见 craftable_items）
+    craft_cost: int = 0      # 庭院聚灵台打造所需灵气（2026-12-30 实机面板
+                             # 「所需灵气」读数；craftable=True 时登记）
 
 
 ITEMS = {
     # ---- 普通背包 ----
     "mihoutao": ItemDef(
         "mihoutao", "猕猴桃", "item_mihoutao.png", BAG,
-        "用户 2026-11-26 提供（46x38；2026-12-15 用户：可庭院打造）",
-        craftable=True),
+        "用户 2026-11-26 提供（46x38；2026-12-15 用户：可庭院打造；"
+        "2026-12-30 面板实机：1800 灵气）",
+        craftable=True, craft_cost=1800),
     "yimengfu": ItemDef(
         "yimengfu", "忆梦符", "item_yimengfu.png", BAG,
         "300环给与-炼妖石（忆梦符：属性13 定值 / 9-12 区间 / 具名任务"
         "通用，同图案任意 +N 角标款一次登记；2026-11-27 用户提供，"
         "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））。"
         "2026-12-05 合并原 yimengfu9 重复条目（同名同图，历史素材差异"
-        "在裁中心区匹配后消失）",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
-        full_cell=True),
+        "在裁中心区匹配后消失）。2026-12-30 面板实机：属性13的忆梦符"
+        "3000 灵气",
+        category="炼妖石", attr_value=9, craftable=True, craft_cost=3000,
+        threshold=0.9, full_cell=True),
     "sheyaoxiang": ItemDef(
         "sheyaoxiang", "摄妖香", "sheyaoxiang.png", BAG,
         "自动使用摄妖香（bag.use_sheyaoxiang）；模板带数量角标",
@@ -132,7 +137,10 @@ ITEMS = {
     # 背包采集遇到「天书残卷第X卷」也不逐卷登记（见 bag-item-register skill）。
     "tianshu": ItemDef(
         "tianshu", "天书残卷", "sanbaihuan_give_tianshu.png", BAG,
-        "300环给与（按卷号选物，图标只定位候选格，卷号靠悬停提示名 OCR）"),
+        "300环给与（按卷号选物，图标只定位候选格，卷号靠悬停提示名 OCR）；"
+        "2026-12-30 庭院面板实机：可打造卷一/三/四/五（各 1000 灵气，"
+        "无卷二，见 TIANSHU_CRAFT_VOLUMES）",
+        craftable=True, craft_cost=1000),
     # 300环双选一给与（2026-11-27 可乐可口实机「千年魂石(40点雅誉)或
     # 天书残卷一或二(3点雅誉)」）：该环打开「请从两种物品任选一种给予」
     # 面板，物品格只列可交物品，点图标选中 → 确定。模板取自面板物品格
@@ -140,26 +148,34 @@ ITEMS = {
     # 实测同帧仅 0.59，不能直接用）。
     "qiannianhuns": ItemDef(
         "qiannianhuns", "千年魂石", "item_qiannianhuns.png", BAG,
-        "300环双选一给与（2026-11-27 实机采集 47x47）"),
+        "300环双选一给与（2026-11-27 实机采集 47x47）；2026-12-30 庭院"
+        "面板实机：4200 灵气",
+        craftable=True, craft_cost=4200),
     # 300环普通给与（用户 2026-11-27 提供模板）。天外飞石的任务文案
     # OCR 偶尔漏「飞」读成「天外石」，登记别名让 find_by_name 仍命中，
     # 否则会落进未登记物品的全格悬停兜底（实机读到「无」/选不中给与）。
     "tianwaifeishi": ItemDef(
         "tianwaifeishi", "天外飞石", "item_tianwaifeishi.png", BAG,
-        "300环给与（用户 2026-11-27 提供 47x46）",
-        aliases=("天外石",)),
+        "300环给与（用户 2026-11-27 提供 47x46）；2026-12-30 庭院面板"
+        "实机：2400 灵气",
+        aliases=("天外石",), craftable=True, craft_cost=2400),
     "neidan_jinghua": ItemDef(
         "neidan_jinghua", "内丹精华", "item_neidan_jinghua.png", BAG,
-        "300环给与（用户 2026-11-27 提供 42x43；模板去数量角标 28x34）"),
+        "300环给与（用户 2026-11-27 提供 42x43；模板去数量角标 28x34）；"
+        "2026-12-30 庭院面板实机：300 灵气",
+        craftable=True, craft_cost=300),
     "qiannianhantie": ItemDef(
         "qiannianhantie", "千年寒铁", "item_qiannianhantie.png", BAG,
-        "300环给与（用户 2026-11-27 提供 47x47）"),
+        "300环给与（用户 2026-11-27 提供 47x47）；2026-12-30 庭院面板"
+        "实机：600 灵气",
+        craftable=True, craft_cost=600),
     "lingbaotianweiyin": ItemDef(
         "lingbaotianweiyin", "灵宝天威印", "item_lingbaotianweiyin.png", BAG,
         "300环给与（用户 2026-11-27 提供 48x48 整格截图：橙金印鉴款；"
         "2026-12-09 改 full_cell 裁中心区匹配——整图带数量角标时仅 0.68 "
-        "未命中，裁中心区同格 0.968）",
-        aliases=("灵宝天成印",), craftable=True, full_cell=True),
+        "未命中，裁中心区同格 0.968）；2026-12-30 庭院面板实机：2400 灵气",
+        aliases=("灵宝天成印",), craftable=True, craft_cost=2400,
+        full_cell=True),
     # 灵宝天威印第二款图标（用户 2026-12-09 实机指出：暗红印鉴款）。
     # 同一物品两种渲染，背包预检/给与必须两款都认；同名多条目由
     # find_all_by_name 统一取回（见 courtyard_craft.bag_has_item、
@@ -172,14 +188,18 @@ ITEMS = {
         full_cell=True),
     "lingbaozhutianyin": ItemDef(
         "lingbaozhutianyin", "灵宝诸天印", "item_lingbaozhutianyin.png", BAG,
-        "300环给与（用户 2026-11-28 提供 47x47）", craftable=True),
+        "300环给与（用户 2026-11-28 提供 47x47）；2026-12-30 庭院面板"
+        "实机：3400 灵气",
+        craftable=True, craft_cost=3400),
     # 300环给与（用户 2026-11-27 提供 47x48）：按用户要求不裁剪，模板
     # 保留左上角数量角标「5」；数量每次可能不同，阈值参考摄妖香 0.69
-    # （误命中由悬停物品名 OCR 复核兜底）。
+    # （误命中由悬停物品名 OCR 复核兜底）。2026-12-30 庭院面板实机：
+    # 1000 灵气。
     "zhenshoudan": ItemDef(
         "zhenshoudan", "珍兽丹", "item_zhenshoudan.png", BAG,
-        "300环给与（用户 2026-11-27 提供 47x48，含数量角标；阈值 0.69）",
-        threshold=0.69),
+        "300环给与（用户 2026-11-27 提供 47x48，含数量角标；阈值 0.69）；"
+        "2026-12-30 庭院面板实机：1000 灵气",
+        threshold=0.69, craftable=True, craft_cost=1000),
     # 300环「找到一个三级不可培养配饰（或三级佩饰盒子）」（用户 2026-11-28
     # 提供 47x46 图标，模板去掉左上数量角标裁 33x30，与同款数量无关）。
     # 「三级不可培养配饰」与「三级不可培养盒子/佩饰盒子」指同一件物品，
@@ -187,11 +207,14 @@ ITEMS = {
     # （2026-11-28 实机提示框 OCR 1.00 复核；用户初述「配饰盒子」实为
     # 「佩饰盒子」——规范名必须是提示名原文，给与命中与悬停关键词都用它，
     # 用错一字悬停读名即为空、报「未找到候选物品图标」）。
+    # 2026-12-30 庭院面板实机：面板名「三级不可培养配饰」，400 灵气。
     "sanjipeishihezi": ItemDef(
         "sanjipeishihezi", "三级佩饰盒子", "item_sanjipeishihezi.png", BAG,
-        "300环给与（用户 2026-11-28 提供 47x46，模板去数量角标 33x30）",
+        "300环给与（用户 2026-11-28 提供 47x46，模板去数量角标 33x30）；"
+        "2026-12-30 庭院面板实机：400 灵气",
         aliases=("三级不可培养配饰", "三级不可培养佩饰",
-                 "三级不可培养盒子", "三级配饰盒子", "三级不可培养配子")),
+                 "三级不可培养盒子", "三级配饰盒子", "三级不可培养配子"),
+        craftable=True, craft_cost=400),
     # 300环「找到属性13的炼妖石」类别型给与（用户 2026-11-27 提供模板）：
     # 炼妖石是类别，背包里任意一件属性13的炼妖石都可交。图标模板只用于
     # 定位候选格，属性由悬停提示框属性行复核。
@@ -206,27 +229,27 @@ ITEMS = {
     # 的」前缀、提示框「任务道具」无独立抗性行；与普通款（名称仅石名、
     # 提示框有抗性行）是两件不同物品，但两种都可交——普通款属性行达标
     # （+13 符合属性13 的要求，用户当日确认），+8/+9 不符不能递。
-    # 用户规则：其余炼妖石若任务需要属性13的也默认加入庭院打造
-    # （craftable + 阈值 0.9：整格模板裁中心区后同款任意角标 1.000，
-    # 异品交叉实测最高 0.767（2026-12-05 庭院 9 种复核），0.9 分离；
-    # 属性仍由悬停属性行/名称前缀复核）。
+    # 2026-12-30 庭院打造面板实机（高级庭院 聚灵台 6×5 逐格悬停+点选，
+    # 清单见 COURTYARD_CRAFT_ITEMS）：面板上的炼妖石只有 4 个具体石名槽
+    # 「属性13的武帝袍/云罗帐/灵犀角/忆梦符」（各 3000 灵气）+ 两个泛用
+    # 槽「属性9的炼妖石」（400）/「属性13的炼妖石」（2200）。此前按口头
+    # 约定把其余具体石名（辟邪珠/烈焰砂/沧海珠/蓝田玉/霄汉鼎）也标了
+    # craftable，面板并无对应槽位（任务只会按泛用槽出「属性N的炼妖石」，
+    # 见 COURTYARD_CRAFT_ATTR_SLOTS），统一改为仅面板列出的条目可打造。
     # 2026-11-30 霄汉鼎实机教训：未裁角标的模板带数量「2」+属性「+9」，
     # 面板里 +10 款（无数量角标）整图匹配仅 0.616 < 0.8，从未被悬停读取，
     # 合法属性 9-12 的物品被漏交（日志「候选物品属性均不满足 9-12」）。
     "pixiezhu": ItemDef(
         "pixiezhu", "辟邪珠", "item_pixiezhu.png", BAG,
         "300环给与-炼妖石（属性13，用户 2026-11-27 提供 48x46；"
-        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
-        "属性13的辟邪珠（聚灵台打造任务道具）"
-        "默认庭院打造",
-        category="炼妖石", attr_value=13, craftable=True, threshold=0.9,
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））",
+        category="炼妖石", attr_value=13, threshold=0.9,
         full_cell=True),
     "lieyansha": ItemDef(
         "lieyansha", "烈焰砂", "item_lieyansha.png", BAG,
         "300环给与-炼妖石（属性13，用户 2026-11-27 提供 47x47，模板去"
-        "数量/属性角标 27x31）；属性13的烈焰砂（聚灵台打造任务道具）"
-        "默认庭院打造",
-        category="炼妖石", attr_value=13, craftable=True, threshold=0.9,
+        "数量/属性角标 27x31）",
+        category="炼妖石", attr_value=13, threshold=0.9,
         full_cell=True),
     # 300环「找到9-12属性的炼妖石」区间型给与（用户 2026-11-27 提供模板，
     # 实机悬停逐一核对均为炼妖石 +9.0%）。区间 9-12 内任一件都可交；
@@ -235,50 +258,46 @@ ITEMS = {
     "canghaizhu": ItemDef(
         "canghaizhu", "沧海珠", "item_canghaizhu.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x47，抗水+9.0%；"
-        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
-        "属性13的沧海珠（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））",
+        category="炼妖石", attr_value=9, threshold=0.9,
         full_cell=True),
     "lantianyu": ItemDef(
         "lantianyu", "蓝田玉", "item_lantianyu.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x48，抗雷+9.0%；"
-        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
-        "属性13的蓝田玉（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））",
+        category="炼妖石", attr_value=9, threshold=0.9,
         full_cell=True),
     "lingxijiao": ItemDef(
         "lingxijiao", "灵犀角", "item_lingxijiao.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x47，抗混乱+9.0%；"
         "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
-        "属性13的灵犀角（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
-        full_cell=True),
+        "2026-12-30 庭院面板实机：属性13的灵犀角 3000 灵气",
+        category="炼妖石", attr_value=9, craftable=True, craft_cost=3000,
+        threshold=0.9, full_cell=True),
     "xiaohanding": ItemDef(
         "xiaohanding", "霄汉鼎", "item_xiaohanding.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 47x46，抗风+9.0%；"
         "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区；"
         "2026-11-30 面板 +10 款整图仅 0.616、漏读的教训仍是裁中心区"
-        "匹配的依据）；"
-        "属性13的霄汉鼎（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
+        "匹配的依据））",
+        category="炼妖石", attr_value=9, threshold=0.9,
         full_cell=True),
     "yunluozhang": ItemDef(
         "yunluozhang", "云罗帐", "item_yunluozhang.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供 48x48，抗封印+9.0%；"
         "2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
-        "2026-11-28 用户：属性13的云罗帐默认也配置庭院打造（craftable）。"
         "属性13 款是聚灵台打造的无角标原图（同忆梦符款），裁中心区后与原图"
         "交叉 1.000（整格图未裁时约 0.88），阈值 0.9，误命中由悬停属性行/"
-        "名称前缀复核兜底",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
-        full_cell=True),
+        "名称前缀复核兜底；2026-12-30 庭院面板实机：属性13的云罗帐 3000 灵气",
+        category="炼妖石", attr_value=9, craftable=True, craft_cost=3000,
+        threshold=0.9, full_cell=True),
     "wudipao": ItemDef(
         "wudipao", "武帝袍", "item_wudipao.png", BAG,
         "300环给与-炼妖石（属性9，用户 2026-11-27 提供；实机 可乐可口 "
         "背包帧取 48x48 模板，角标+9；2026-12-05 重采为 48x48 整格模板（full_cell，匹配裁中心区））；"
-        "属性13的武帝袍（聚灵台打造任务道具）默认庭院打造",
-        category="炼妖石", attr_value=9, craftable=True, threshold=0.9,
-        full_cell=True),
+        "2026-12-30 庭院面板实机：属性13的武帝袍 3000 灵气",
+        category="炼妖石", attr_value=9, craftable=True, craft_cost=3000,
+        threshold=0.9, full_cell=True),
     # 300环「找到1级或2级宝宝装备」等级类别型给与（用户 2026-11-27 提供
     # 庄子/粗布衣/木筝三个模板；实机 23:45 悬停提示框复核三件均
     # 「等级：1级」，任务要求 1 级或 2 级，任一候选可交）。attr_value
@@ -352,10 +371,13 @@ ITEMS = {
         "种族比武返程长安"),
     "xingmengshi": ItemDef(
         "xingmengshi", "星梦石", "item_xingmengshi.png", BAG,
-        "用户 2026-11-27 提供（45x43）"),
+        "用户 2026-11-27 提供（45x43）；2026-12-30 庭院面板实机：900 灵气",
+        craftable=True, craft_cost=900),
     "shenzhishi": ItemDef(
         "shenzhishi", "神之石", "item_shenzhishi.png", BAG,
-        "用户 2026-11-28 提供（47x47，无数量角标）"),
+        "用户 2026-11-28 提供（47x47，无数量角标）；2026-12-30 庭院面板"
+        "实机：800 灵气",
+        craftable=True, craft_cost=800),
     # ---- 背包-任务储物格 ----
     "huanfengfu": ItemDef(
         "huanfengfu", "唤风符", "mingwang_huanfengfu.png", TASK_BOX,
@@ -420,6 +442,16 @@ for _bag in BAG_ITEMS:
     ITEMS[_bag_key] = ItemDef(_bag_key, _bag_name, _bag_icon, BAG, _bag_note,
                               category=_bag_category, threshold=0.72,
                               full_cell=True)
+
+# 庭院聚灵台面板物品里的自动录入条目（2026-12-30 实机清单）：BAG_ITEMS
+# 条目在 ITEMS 字面量之后生成，按名称回填 craftable/craft_cost
+#（金丹 4200 / 灵心要诀 3000 灵气）。
+_COURTYARD_BAG_CRAFT_COSTS = {"金丹": 4200, "灵心要诀": 3000}
+for _ck, _ce in list(ITEMS.items()):
+    if _ce.name in _COURTYARD_BAG_CRAFT_COSTS:
+        ITEMS[_ck] = replace(
+            _ce, craftable=True,
+            craft_cost=_COURTYARD_BAG_CRAFT_COSTS[_ce.name])
 
 
 def item(key):
@@ -776,7 +808,7 @@ def find_by_category_range(category, low, high):
 # ---- 庭院聚灵台可打造物品（300环给与环缺物时打造） ----
 # 用户 2026-11-27 实机：给与环需要可在聚灵台打造的物品时先去庭院打造。
 # 2026-11-28 用户补充：背包里已有该物品就不需要打造，接到这类任务先查
-# 背包，没有才打造。可打造物品的单一来源是本表的 craftable 标记——
+# 背包，没有才打造。可打造物品的单一来源是物品目录的 craftable 标记——
 # craftable_items() 是全部可打造物品的枚举（key 稳定，后续按物品做
 # 自动打造开关时以 key 作为开关键、在 sanbaihuan._is_courtyard_craftable
 # 处叠加开关判定即可）。灵宝类装备都在聚灵台打造，未登记物品按
@@ -787,12 +819,146 @@ def find_by_category_range(category, low, high):
 # 遍历并默认有模板）：背包预检按无模板跳过直接去打造（游戏侧「已经打造
 # 过需要的任务品了」兜底），给与时仍按未登记物品全格悬停读名兜底。
 # 后续补到琼浆玉液图标模板时移入 ITEMS 即可。
+#
+# 2026-12-30 实机完整面板清单（替代此前逐项口头约定）：高级庭院聚灵台
+# 「我要打造物品」打造面板固定 6×5 格（前 27 格有物品，第 5 行后 3 格
+# 为空），逐格悬停读提示框标题 + 点选读「所需灵气」。下方 COURTYARD_
+# CRAFT_ITEMS 是面板原文清单（名称/灵气/行列位置）；具名物品的
+# craftable/craft_cost 登记在 ITEMS 条目上，类别/等级/卷号类走
+# courtyard_attr_craftable / courtyard_level_craftable / TIANSHU_
+# CRAFT_VOLUMES 规则——物品目录 + 本表共同构成「庭院可打造」的单一来源。
+# 面板上没有的（如辟邪珠等其余炼妖石的具体石名）不视为可庭院打造。
+@dataclass(frozen=True)
+class CourtyardCraftDef:
+    """庭院聚灵台「打造」面板的一项物品（2026-12-30 实机逐格录入）。"""
+
+    name: str        # 面板提示框标题原文（悬停读到）
+    cost: int        # 所需灵气（点击物品格后「所需灵气」行读数）
+    row: int         # 面板 6×5 网格行 1..5
+    col: int         # 面板网格列 1..6
+    aliases: tuple = ()   # 任务文案/物品目录叫法（灵气查询用）
+    note: str = ""
+
+
+COURTYARD_CRAFT_ITEMS = (
+    # ---- 第 1 行 ----
+    CourtyardCraftDef("11级装备", 3800, 1, 1,
+                      ("11-14级装备", "11~14级装备"),
+                      "等级装备槽（任务「11~14级装备」）"),
+    CourtyardCraftDef("三级不可培养配饰", 400, 1, 2,
+                      ("三级佩饰盒子",),
+                      "物品目录 sanjipeishihezi（别名同条）"),
+    CourtyardCraftDef("千年寒铁", 600, 1, 3),
+    CourtyardCraftDef("天外飞石", 2400, 1, 4, ("天外石",)),
+    CourtyardCraftDef("天书残卷第一卷", 1000, 1, 5, ("天书残卷一",),
+                      "天书残卷卷号 1"),
+    CourtyardCraftDef("天书残卷第三卷", 1000, 1, 6, ("天书残卷三",),
+                      "天书残卷卷号 3"),
+    # ---- 第 2 行 ----
+    CourtyardCraftDef("天书残卷第四卷", 1000, 2, 1, ("天书残卷四",),
+                      "天书残卷卷号 4"),
+    CourtyardCraftDef("天书残卷第五卷", 1000, 2, 2, ("天书残卷五",),
+                      "天书残卷卷号 5"),
+    CourtyardCraftDef("属性9的炼妖石", 400, 2, 3,
+                      ("9-12属性的炼妖石", "属性9-12的炼妖石",
+                       "9-12级炼妖石"),
+                      "类别炼妖石泛用槽（9-12 属性区间任务）"),
+    CourtyardCraftDef("属性13的武帝袍", 3000, 2, 4, ("武帝袍",),
+                      "物品目录 wudipao"),
+    CourtyardCraftDef("属性13的云罗帐", 3000, 2, 5, ("云罗帐",),
+                      "物品目录 yunluozhang"),
+    CourtyardCraftDef("属性13的灵犀角", 3000, 2, 6, ("灵犀角",),
+                      "物品目录 lingxijiao"),
+    # ---- 第 3 行 ----
+    CourtyardCraftDef("1级宝宝装备", 1000, 3, 1,
+                      ("1-2级宝宝装备", "1级或2级宝宝装备", "一级孩子装备"),
+                      "宝宝装备等级槽（任务「1级或2级宝宝装备」）"),
+    CourtyardCraftDef("琼浆玉液", 1400, 3, 2, (), "暂无图标模板（附加条目）"),
+    CourtyardCraftDef("金丹", 4200, 3, 3, (), "BAG_ITEMS 自动录入条目"),
+    CourtyardCraftDef("猕猴桃", 1800, 3, 4),
+    CourtyardCraftDef("属性13的忆梦符", 3000, 3, 5, ("忆梦符",),
+                      "物品目录 yimengfu"),
+    CourtyardCraftDef("内丹精华", 300, 3, 6),
+    # ---- 第 4 行 ----
+    CourtyardCraftDef("超级变身卡", 2250, 4, 1, (),
+                      "类名别名（稀有xx变身卡/属性卡）"),
+    CourtyardCraftDef("灵宝天威印", 2400, 4, 2),
+    CourtyardCraftDef("灵宝诸天印", 3400, 4, 3),
+    CourtyardCraftDef("灵心要诀", 3000, 4, 4, (), "BAG_ITEMS 自动录入条目"),
+    CourtyardCraftDef("星梦石", 900, 4, 5),
+    CourtyardCraftDef("神之石", 800, 4, 6),
+    # ---- 第 5 行（后 3 格为空）----
+    CourtyardCraftDef("珍兽丹", 1000, 5, 1),
+    CourtyardCraftDef("千年魂石", 4200, 5, 2),
+    CourtyardCraftDef("属性13的炼妖石", 2200, 5, 3, ("属性13炼妖石",),
+                      "类别炼妖石泛用槽（属性13 任务）"),
+)
+
+# 天书残卷：面板只有第一卷/第三卷/第四卷/第五卷（2026-12-30 实机清单，
+# 无第二卷）。任务卷号集合与面板卷号无交集（如「天书残卷二或六」）时
+# 聚灵台打造不出可交卷号，不算可打造（见 find_craftable）。
+TIANSHU_CRAFT_VOLUMES = (1, 3, 4, 5)
+
+# 等级类槽位（2026-12-30 面板）：装备→11级装备、宝宝装备→1级宝宝装备。
+COURTYARD_CRAFT_LEVELS = {"装备": 11, "宝宝装备": 1}
+
+# 类别型属性泛用槽（2026-12-30 面板）：炼妖石类别面板槽位属性值 9 / 13
+# （「属性9的炼妖石」400 灵气、「属性13的炼妖石」2200 灵气）。
+COURTYARD_CRAFT_ATTR_SLOTS = {"炼妖石": (9, 13)}
+
 CRAFT_NAME_PREFIX = "灵宝"
 _CRAFT_EXTRA_ENTRIES = (
     ItemDef("qiongjiangyuye", "琼浆玉液", "", BAG,
-            "用户 2026-12-15：可庭院打造（暂无图标模板）",
-            craftable=True),
+            "用户 2026-12-15：可庭院打造（暂无图标模板）；2026-12-30 "
+            "面板实机：1400 灵气",
+            craftable=True, craft_cost=1400),
+    # 2026-12-30 面板实机：超级变身卡 2250 灵气。无单一图标模板（背包里
+    # 是「稀有xx变身卡/属性卡」，给与仍走 TASK_ALIAS_PATTERNS 类名别名），
+    # 不入 ITEMS 防给与/背包图标路径误当有模板条目。
+    ItemDef("chaobianshenka", "超级变身卡", "", BAG,
+            "2026-12-30 庭院面板实机：2250 灵气（给与走类名别名）",
+            craftable=True, craft_cost=2250),
 )
+
+
+def courtyard_level_craftable(category, low, high):
+    """等级类任务（「11~14级装备」「1级或2级宝宝装备」）可庭院打造否。
+
+    面板只有「11级装备」「1级宝宝装备」两个等级槽位：任务要求区间须
+    包含该档位（11~14→11、1级或2级→1）才打造得出可交物品；区间不含
+    槽位（12~14级装备 / 2级宝宝装备）或其它等级类别面板无槽位。
+    """
+    slot = COURTYARD_CRAFT_LEVELS.get(category or "")
+    return slot is not None and int(low) <= slot <= int(high)
+
+
+def courtyard_attr_craftable(category, low, high):
+    """类别型属性任务（「属性13的炼妖石」「9-12属性的炼妖石」）可打造否。
+
+    面板内该类别的属性槽位（炼妖石 9 / 13）落在需求区间 [low, high]
+    内才可打造。
+    """
+    attrs = COURTYARD_CRAFT_ATTR_SLOTS.get(category or "", ())
+    return any(int(low) <= a <= int(high) for a in attrs)
+
+
+def courtyard_craft_cost(text):
+    """物品名/任务文案 → 庭院聚灵台所需灵气（未登记/不可打造返回 0）。
+
+    具名可打造条目取 ItemDef.craft_cost（含「属性N的」前缀与天书卷号
+    文案）；类别/等级泛用槽按面板清单 COURTYARD_CRAFT_ITEMS 的名称/
+    别名子串查表（2026-12-30 实机面板读数）。
+    """
+    t = text or ""
+    if not t:
+        return 0
+    entry = find_craftable(t)
+    if entry is not None and entry.craft_cost:
+        return entry.craft_cost
+    for cdef in COURTYARD_CRAFT_ITEMS:
+        if cdef.name in t or any(a and a in t for a in cdef.aliases):
+            return cdef.cost
+    return 0
 
 
 def craftable_items():
@@ -811,10 +977,17 @@ def find_craftable(text):
     只匹配 craftable 条目，避免同名不同款的非可打造物品抢命中。
     「属性13的忆梦符」等带属性前缀的文案按子串匹配仍能命中「忆梦符」。
     含无图标模板的具名可打造条目（_CRAFT_EXTRA_ENTRIES，如琼浆玉液）。
+    天书残卷按卷号收窄：面板只有卷一/三/四/五（TIANSHU_CRAFT_VOLUMES），
+    任务卷号与面板无交集（如「天书残卷二或六」）不算可打造。
     """
-    return _match_entries(
+    entry = _match_entries(
         [e for e in ITEMS.values() if e.craftable]
         + list(_CRAFT_EXTRA_ENTRIES), text)
+    if entry is not None and entry.key == "tianshu":
+        vols = task_info.parse_volumes(text or "")
+        if vols and not (vols & set(TIANSHU_CRAFT_VOLUMES)):
+            return None
+    return entry
 
 
 def is_craftable(name):

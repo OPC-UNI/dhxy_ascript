@@ -160,6 +160,36 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
     assert not found and skipped == 1 and len(hovers) == 23
     assert (155, 274) not in hovers
 
+    # ⑦ 三级不可培养配饰背包预检（2026-12-30 用户：盒子有模板不该再逐格
+    #    检查其它物品）：普通款三级佩饰盒子 + 灵力打造款不可培养配饰3 都
+    #    有图标模板 → 先模板批量定位（悬停读名复核），模板未命中才退回
+    #    类名全格悬停兜底
+    acc_icons = {e.icon for e in cc._accessory_icon_entries()}
+    assert {cc.item_catalog.item("sanjipeishihezi").icon,
+            cc.item_catalog.icon("bag_ef71c7ec")} <= acc_icons
+    monkeypatch.setattr(cc.bag, "open_bag", lambda win: (True, "ok"))
+    monkeypatch.setattr(cc.bag, "close_bag", lambda win: (True, "ok"))
+    icon_scans, alias_scans = [], []
+    monkeypatch.setattr(
+        cc, "_scan_category_slots",
+        lambda win, entries, low, high, tag, family=None, verify=None:
+        icon_scans.append(sorted(e.icon for e in entries))
+        or (True, "储物格 3「三级佩饰盒子」"))
+    monkeypatch.setattr(
+        cc, "_scan_alias_slots",
+        lambda win, pattern, possible, tag:
+        alias_scans.append(1) or (True, "三级佩饰盒子", [], 0, "储物格 3"))
+    found, info = cc.bag_has_accessory(None)
+    assert found and "三级不可培养配饰" in info and "储物格 3" in info
+    assert len(icon_scans) == 1 and alias_scans == []
+    assert set(icon_scans[0]) >= acc_icons
+    # 模板全未命中 → 退回类名全格悬停兜底（尚未录入模板的打造款形态）
+    monkeypatch.setattr(
+        cc, "_scan_category_slots",
+        lambda *a, **k: (False, "切换 5 个储物格后仍未找到"))
+    found, info = cc.bag_has_accessory(None)
+    assert found and alias_scans == [1] and "背包找到类名" in info
+
 
 def test_wait_progress_done_requires_two_absent_frames(monkeypatch):
     """进度标志：出现后连续两帧未命中才算完成（单帧抖动不误判）。"""

@@ -565,6 +565,7 @@ def test_choice_give_suspect_level_and_locked_craft_fallback(monkeypatch):
 
     # ② 全部加锁（locked）→ 等同缺物：关面板 → 按雅誉顺序逐个打造；
     # 打造成功后立即补点追踪链接返回给与 NPC（不等 15s 看门狗 / 环数刷新）
+    # 2026-12-30 庭院面板清单后 天书残卷四 也可庭院打造（庭院优先，灵力兜底）
     called.clear()
     sb._LAST_GIVE_TRY = 0.0
     state.update(status="locked",
@@ -572,7 +573,8 @@ def test_choice_give_suspect_level_and_locked_craft_fallback(monkeypatch):
                       "请先解锁）：修罗战靴")
     assert sb._extra_dialog_handler(object(), items_l, object()) is True
     assert called == ["grid", "close", "courtyard:11-14级装备",
-                      "lingli:11级装备", "lingli:天书残卷四"]
+                      "courtyard:天书残卷四", "lingli:11级装备",
+                      "lingli:天书残卷四"]
     assert sb._CHOICE_CRAFT_STATE["done"] is True
     assert reclicks == [(sb.TASK_TITLE, sb._give_link_picker)]
 
@@ -694,6 +696,56 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     sb._courtyard_craft_guard_impl(None, items_jd, None)
     assert calls == ["金丹"]
 
+    # 2026-12-30 庭院面板清单（27 项替代口头约定）：
+    # ① 面板新增物品（此前只走灵力打造）现在庭院可打造、庭院优先
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: True)
+    for t in ("找到一个千年寒铁(3点雅誉)，并将其交给崔无眠",
+              "找到一个星梦石(3点雅誉)，并将其交给翠花",
+              "找到一个灵心要诀(14点雅誉)，并将其交给殷丞相",
+              "找到一个超级变身卡(5点雅誉)，并将其交给殷夫人",
+              "找到一个天书残卷一或二(3点雅誉)，并将其交给阎罗王"):
+        ks = [("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+              ("快去" + t, (30, 252, 330, 295), 0.99)]
+        assert sb._courtyard_craft_key(ks)[0] is not None, t
+    # 面板无卷二/六：只要求卷二或六时不算庭院可打造；面板外具体石名
+    #（口头约定遗留的辟邪珠等）也不再视为可打造
+    ks = [("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+          ("快去找到一个天书残卷二或六(3点雅誉)，并将其交给阎罗王",
+           (30, 252, 330, 295), 0.99)]
+    assert sb._courtyard_craft_key(ks)[0] is None
+    assert not sb._is_courtyard_craftable("属性13的辟邪珠",
+                                          "找到一个属性13的辟邪珠")
+    # ② 类名/卷号类物品的背包预检沿用灵力预检同一套专门复核（超级变身卡/
+    #    三级不可培养配饰全格悬停、天书残卷按卷号），不退化成纯图标检索
+    pre_at = []
+    monkeypatch.setattr(
+        sb, "_lingli_bag_precheck",
+        lambda win, item, text, entry=None:
+        pre_at.append(item) or (False, "无"))
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: (True, "ok"))
+    for t, want in (
+            ("找到一个超级变身卡(5点雅誉)，并将其交给殷夫人", "超级变身卡"),
+            ("找到一个天书残卷一或二(3点雅誉)，并将其交给阎罗王",
+             "天书残卷一或二"),
+            ("找到一个三级不可培养配饰(2点雅誉)，并将其交给胜天籁",
+             "三级不可培养配饰")):
+        ks = [("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+              ("快去" + t, (30, 252, 330, 295), 0.99)]
+        sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+        sb._courtyard_craft_guard_impl(None, ks, None)
+        assert pre_at == [want], t
+        pre_at.clear()
+    # 恢复后续用例依赖的打桩
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: (False, "灵气不足"))
+    monkeypatch.setattr(sb, "_lingli_bag_precheck",
+                        lambda *a, **k: (False, "无"))
+    calls.clear()
+
     # 多选一（二选一）也要背包预检 + 缺物按雅誉顺序逐个尝试打造：贵的
     # 无法打造就换便宜的（2026-12-31 用户规则）。
     calls.clear()
@@ -737,11 +789,16 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     offers = [sb.task_info.GiveOffer(name="千年魂石", honor=40),
               sb.task_info.GiveOffer(name="天书残卷一", honor=3)]
     _k, name, route = sb._choice_craft_key(offers, "殷丞相")
-    assert route == "lingli" and name == "千年魂石"
+    # 2026-12-30 庭院面板清单：千年魂石/天书残卷均可庭院打造（庭院优先）
+    assert route == "courtyard" and name == "千年魂石"
     offers2 = [sb.task_info.GiveOffer(name="千年魂石", honor=40),
                sb.task_info.GiveOffer(name="灵宝天威印", honor=3)]
     _k, name, route = sb._choice_craft_key(offers2, "殷丞相")
-    assert route == "courtyard" and name == "灵宝天威印"
+    assert route == "courtyard" and name == "千年魂石"
+    # 面板无卷二/六：天书残卷二或六 无庭院候选 -> 键为空
+    assert sb._choice_craft_key(
+        [sb.task_info.GiveOffer(name="天书残卷二或六", honor=3)],
+        "殷丞相") == (None, "", "")
 
     # 双选一面板缺物兜底：候选顺序逐个尝试，贵项庭院/灵力都失败后换
     # 便宜的 9-12级炼妖石成功（2026-12-31）
@@ -812,9 +869,11 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
                         lambda: True)
     monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
                         lambda: False)
-    assert sb._choice_craft_key(offers, "殷丞相") == (None, "", "")
+    # 2026-12-30 庭院面板清单后 千年魂石 也可庭院打造：只开庭院走庭院
+    _k, name, route = sb._choice_craft_key(offers, "殷丞相")
+    assert route == "courtyard" and name == "千年魂石"
     _k, name, route = sb._choice_craft_key(offers2, "殷丞相")
-    assert route == "courtyard" and name == "灵宝天威印"
+    assert route == "courtyard" and name == "千年魂石"
 
     # ⑦ 天书残卷背包预检按卷号走 bag_has_volumes；旧给与面板无可交物品
     #    → 关面板去打造（庭院优先，灵力兜底），不再空转
@@ -853,7 +912,11 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     # - 超级变身卡：成品名「超级变身卡」，普通为稀有xx属性卡；
     # - 双选一孩子装备缺物庭院优先（2026-12-30 实机聚灵台可打造 1级
     #   宝宝装备）、庭院失败/关闭灵力兜底。
-    alias_calls = []
+    alias_calls, acc_calls = [], []
+    monkeypatch.setattr(
+        sb.courtyard_craft, "bag_has_accessory",
+        lambda win, prefix="":
+        acc_calls.append(prefix or "") or (True, "已有"))
     monkeypatch.setattr(
         sb.courtyard_craft, "bag_has_alias",
         lambda win, task_name, prefix="":
@@ -862,14 +925,12 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
                 "(2点雅誉)，并将其交给胜天籁")
     found, _binfo = _real_lingli_precheck(
         None, "三级不可培养配饰", acc_text, None)
-    assert found is True and alias_calls == ["三级不可培养配饰"]
-    alias_calls.clear()
+    assert found is True and len(acc_calls) == 1 and alias_calls == []
     found, _binfo = _real_lingli_precheck(
         None, "二级不可培养佩饰",
         "急人所急[江湖历练任务]快去找到一个二级不可培养佩饰"
         "(2点雅誉)，并将其交给胜天籁", None)
-    assert found is True and alias_calls == ["三级不可培养配饰"]
-    alias_calls.clear()
+    assert found is True and len(acc_calls) == 2 and alias_calls == []
     found, _binfo = _real_lingli_precheck(
         None, "超级变身卡",
         "急人所急[江湖历练任务]快去找到一个超级变身卡"
