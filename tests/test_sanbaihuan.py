@@ -446,8 +446,11 @@ _LV_GIVE_TEXT = ("急人所急[江湖历练任务]快去找到一个11~14级装�
 
 
 def test_choice_give_suspect_level_never_gives_or_crafts(monkeypatch):
-    """等级区间读错（2x 也没救回）：本轮不给与、不去庭院打造。"""
-    text = ("急人所急[江湖历练任务]快去找到一个1114级装备(30点雅誉)"
+    """等级区间读错（归一修复后仍可疑 + 2x 也没救回）：本轮不给与、不去庭院打造。"""
+    # 2026-12-30：1114级装备 → 11-14级装备 由 normalize_task_ocr 确定性
+    # 修复；这里用无法拆分的 9999 验证异常值拦截路径仍生效。
+    assert sb.normalize_task_ocr("找到一个1114级装备") == "找到一个11-14级装备"
+    text = ("急人所急[江湖历练任务]快去找到一个9999级装备(30点雅誉)"
             "或猕猴桃(4点雅誉)，并将其交给空慈方丈")
     items = [(text, (10, 260, 300, 280), 0.99)]
     monkeypatch.setattr(sb, "_LAST_GIVE_TRY", 0.0)
@@ -492,6 +495,56 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     assert lc.find_item("天书残卷一或二").name == "天书残卷一"
     assert lc.find_item("三级不可培养配饰（或三级佩饰盒子）").name \
         == "不可培养配饰3"
+    # 佩饰盒子 OCR 级别/配佩误读自动归一三级：给与解析/灵力映射/预检一致
+    assert lc.find_item("三级不可培养佩饰").name == "不可培养配饰3"
+    assert lc.find_item("二级不可培养佩饰").name == "不可培养配饰3"
+    assert sb.parse_required_item(
+        "急人所急[江湖历练任务]快去找到一个二级不可培养佩饰"
+        "(2点雅誉)，并将其交给胜天籁") == "三级不可培养配饰"
+    bad_items = [("急人所急[江湖历练任务]快去找到一个二级不可培养佩饰"
+                  "(2点雅誉)，并将其交给胜天籁",
+                  (10, 220, 320, 290), 0.99)]
+    assert "三级不可培养配饰" in sb._task_text_from_items(bad_items)
+    assert sb._task_text_from_items(bad_items).count("二级") == 0
+    bad_plans, _ = sb._give_plan(sb._task_text_from_items(bad_items),
+                                 "二级不可培养佩饰", None)
+    assert {n for _k, n, _e in bad_plans} == {"三级佩饰盒子", "不可培养配饰3"}
+    assert bad_plans and bad_plans[0][0] == "registered"
+    # OCR 抖动归一（2026-12-30 用户要求）：数字连写/漏符号/漏字/符号误读
+    assert sb.normalize_task_ocr("找到一个1114级装备") == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个1114装备") == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个11～14级装备") \
+        == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个11——14级装备") \
+        == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个11—14及装备") \
+        == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个11-14装备") == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个11 14级装备") \
+        == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个11-14级装各") \
+        == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个11-14级装") \
+        == "找到一个11-14级装备"
+    assert sb.normalize_task_ocr("找到一个1级或2宝宝装备") \
+        == "找到一个1-2级宝宝装备"
+    assert sb.normalize_task_ocr("找到一个912属性的炼妖石") \
+        == "找到一个9-12属性的炼妖石"
+    assert sb.normalize_task_ocr("找到一个9 12属性的炼妖石") \
+        == "找到一个9-12属性的炼妖石"
+    assert sb.normalize_task_ocr("找到一个属性912的炼妖石") \
+        == "找到一个属性9-12的炼妖石"
+    assert sb.normalize_task_ocr("找到一个1级或2级宝宝装备(4点雅誉)") \
+        == "找到一个1-2级宝宝装备(4点雅誉)"
+    assert sb.normalize_task_ocr("找到一个12级宝宝装备(4点雅誉)") \
+        == "找到一个1-2级宝宝装备(4点雅誉)"
+    # 漏字物品名唯一近似恢复（「千年寒」→「千年寒铁」）；歧义不猜
+    dropped = ("急人所急[江湖历练任务]快去找到一个千年寒(3点雅誉)"
+               "，并将其交给郭小二")
+    assert sb.parse_required_item(dropped) == "千年寒铁"
+    dropped_plans, _ = sb._give_plan(dropped, "千年寒", None)
+    assert [(k, n) for k, n, _e in dropped_plans] == [("registered", "千年寒铁")]
+    assert sb._resolve_item_name_ocr("灵宝天印") == "灵宝天印"  # 两印歧义不猜
     assert lc.find_item("1级或2级宝宝装备").name == "一级孩子装备"
     assert lc.find_item("11~14级装备").name == "11级装备"
     assert lc.find_item("天外石").name == "天外飞石"
@@ -637,6 +690,12 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
                 "(2点雅誉)，并将其交给胜天籁")
     found, _binfo = _real_lingli_precheck(
         None, "三级不可培养配饰", acc_text, None)
+    assert found is True and alias_calls == ["三级不可培养配饰"]
+    alias_calls.clear()
+    found, _binfo = _real_lingli_precheck(
+        None, "二级不可培养佩饰",
+        "急人所急[江湖历练任务]快去找到一个二级不可培养佩饰"
+        "(2点雅誉)，并将其交给胜天籁", None)
     assert found is True and alias_calls == ["三级不可培养配饰"]
     alias_calls.clear()
     found, _binfo = _real_lingli_precheck(

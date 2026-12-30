@@ -35,6 +35,7 @@ from typing import NamedTuple
 from ..core import app_utils
 from ..core.app_utils import human_click, log, norm_text
 from ..device import dialog_common
+from ..device import items as item_catalog
 from ..device import map as game_map
 from ..device import map_nav
 from ..device import silent_click
@@ -186,7 +187,7 @@ def find_item(text):
     类别（「1级或2级宝宝装备」→ 一级孩子装备；「11~14级装备」→
     11级装备）、OCR 别名「天外石」→ 天外飞石。
     """
-    raw = (text or "").strip()
+    raw = item_catalog.normalize_accessory_ocr((text or "").strip())
     if not raw:
         return None
     norm = _panel_name_norm(raw)

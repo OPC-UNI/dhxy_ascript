@@ -64,6 +64,14 @@ def test_find_by_name_accepts_ocr_alias():
     assert items.alias_hover_pattern("超级变身卡").search("稀有五行属性卡！")
     assert items.alias_catalog_possible("三级不可培养配饰", "不可培养配饰3")
     assert not items.alias_catalog_possible("三级不可培养配饰", "海蓝石")
+    # 300环 佩饰盒子 OCR 级别/配佩误读统一归一为三级规范名（用户 2026-12-30）
+    for raw in ("二级不可培养佩饰", "二级佩饰盒子", "一级佩饰盒子",
+                "三级不可培养佩饰", "三级佩饰盒子", "三级不可培养配子"):
+        assert items.normalize_accessory_ocr(raw) == "三级不可培养配饰"
+    assert items.normalize_accessory_ocr(
+        "三级不可培养配饰（或三级佩饰盒子）") \
+        == "三级不可培养配饰（或三级不可培养配饰）"
+    assert items.normalize_accessory_ocr("三级装备") == "三级装备"
 
 
 def test_find_stone_name_recovers_world_float_merge():

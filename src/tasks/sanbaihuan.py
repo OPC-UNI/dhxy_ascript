@@ -1913,6 +1913,184 @@ def _give_link_picker(items, img_np):
 _GIVE_ITEM_RE = re.compile(r"找到\s*(?:一个)?\s*([^，,（(]+)")
 
 
+# ---- 追踪文案 OCR 抖动归一（漏字/漏符号/符号误读）----
+# 2026-12-30 用户要求：物品识别错误不能只靠 2x 重识别偶发救回（2x 仍
+# 读错就原地卡死）。结构词类错误在文本层直接确定性修复：数字区间漏
+# 分隔符/分隔符读错（「1114级装备」→「11-14级装备」、「912属性」→
+# 「9-12属性」）、漏「级」（「11-14装备」→「11-14级装备」）、「装备」
+# 读成「装各/装倍/装背/装被」、宝宝装备只可能 1-2 级（「12级宝宝装备」
+# →「1-2级宝宝装备」）。物品专名另走 _resolve_item_name_ocr 唯一近似恢复。
+_OCR_FULLWIDTH_DIGITS = str.maketrans(
+    "０１２３４５６７８９級裝備巻", "0123456789级装备卷")
+_OCR_RANGE_SEP = r"[~～〜—–－−﹣至到或和及、,，.。·…/／|｜一\-]"
+_OCR_RANGE_RUN = rf"(?:{_OCR_RANGE_SEP}\s*)+"
+_OCR_EQUIP_OCR_RE = re.compile(r"装[各倍背被]")
+_OCR_ATTR_WORD_RE = re.compile(r"属[姓性往]")
+_OCR_RANGE_JI_RE = re.compile(
+    rf"(\d+\s*{_OCR_RANGE_RUN}\d+)\s*[及极](?!\s*级)")
+_OCR_RANGE_BETWEEN_RE = re.compile(
+    rf"(\d+)\s*级?\s*{_OCR_RANGE_RUN}级?\s*(\d+)\s*级")
+_OCR_RANGE_LEVEL_MISSING_RE = re.compile(
+    rf"(\d+)\s*级?\s*{_OCR_RANGE_RUN}(\d+)\s*(?=(?:宝宝|孩子)?装)")
+_OCR_LEVEL_EQ_RE = re.compile(r"(\d+)\s*级\s*(\d+)\s*级")
+_OCR_ATTR_RANGE_RE = re.compile(
+    rf"(\d+)\s*{_OCR_RANGE_RUN}(\d+)(?=\s*属性)")
+_OCR_ATTR_AFTER_RE = re.compile(
+    rf"(属性\s*)(\d+)\s*{_OCR_RANGE_RUN}(\d+)")
+_OCR_SPACE_LEVEL_RE = re.compile(r"(\d+)\s+(\d+)\s*(?=级)")
+_OCR_SPACE_LEVEL_EQ_RE = re.compile(
+    r"(\d+)\s+(\d+)\s*(?=(?:宝宝|孩子)?装)")
+_OCR_SPACE_ATTR_RE = re.compile(r"(\d+)\s+(\d+)\s*(?=属性)")
+_OCR_ATTR_SPACE_AFTER_RE = re.compile(r"(属性\s*)(\d+)\s+(\d+)")
+_OCR_LEVEL_MISSING_RE = re.compile(
+    r"(\d+\s*-\s*\d+)\s*(?=(?:宝宝|孩子)?装)")
+_OCR_SINGLE_JI_RE = re.compile(
+    r"(\d+)\s*[及极]\s*(?=(?:宝宝|孩子)?装)")
+_OCR_LEVEL_CONCAT_RE = re.compile(
+    r"(?<!\d)(\d{3,4})\s*级?\s*(?=(?:宝宝|孩子)?装)")
+_OCR_LEVEL_CAT_RE = re.compile(
+    r"(\d+(?:\s*-\s*\d+)?\s*级)\s*装(?!备|各|倍|背|被)")
+_OCR_BABY_DROP_RE = re.compile(
+    r"(?<!\d)(\d+)(?:\s*-\s*(\d+))?\s*级\s*装备")
+_OCR_BABY_CONCAT_RE = re.compile(
+    r"(?<!\d)(\d{2})\s*级?\s*(?=(?:宝宝|孩子)装)")
+_OCR_ATTR_CONCAT_RE = re.compile(r"(?<![\d-])(\d{3,4})(?=\s*属性)")
+_OCR_ATTR_AFTER_CONCAT_RE = re.compile(r"(属性\s*)(\d{3,4})(?!\d)")
+
+
+def _ocr_split_concat(digits, max_val=99):
+    """连写数字拆成升序两段（两段都 ≤ max_val 且 ≤ 2 位）→ (lo, hi)。
+
+    「1114」→(11,14)、「912」→(9,12)；多解/无解返回 None（不瞎拆）。
+    """
+    if not (3 <= len(digits) <= 4):
+        return None
+    cands = []
+    for i in range(1, len(digits)):
+        a, b = digits[:i], digits[i:]
+        if len(a) > 2 or len(b) > 2:
+            continue
+        lo, hi = int(a), int(b)
+        if 0 < lo < hi <= max_val:
+            cands.append((lo, hi))
+    return cands[0] if len(cands) == 1 else None
+
+
+def _ocr_pair(m):
+    a, b = int(m.group(1)), int(m.group(2))
+    if a > b:
+        a, b = b, a
+    return f"{a}-{b}"
+
+
+def _ocr_pair_level(m):
+    return _ocr_pair(m) + "级"
+
+
+def _ocr_pair_with_prefix(m):
+    """带前缀组（属性）的区间 m：group1 前缀、group2/3 数字。"""
+    a, b = int(m.group(2)), int(m.group(3))
+    if a > b:
+        a, b = b, a
+    return f"{m.group(1)}{a}-{b}"
+
+
+def normalize_task_ocr(text):
+    """300环任务文案 OCR 抖动归一（漏符号/漏字/符号误读，确定性修复）。"""
+    t = (text or "").translate(_OCR_FULLWIDTH_DIGITS)
+    t = item_catalog.normalize_accessory_ocr(t)
+    if not t:
+        return t
+    t = _OCR_EQUIP_OCR_RE.sub("装备", t)
+    t = _OCR_ATTR_WORD_RE.sub("属性", t)
+    t = _OCR_RANGE_JI_RE.sub(r"\1级", t)
+    t = _OCR_RANGE_BETWEEN_RE.sub(_ocr_pair_level, t)
+    t = _OCR_RANGE_LEVEL_MISSING_RE.sub(_ocr_pair_level, t)
+    t = _OCR_LEVEL_EQ_RE.sub(_ocr_pair_level, t)
+    t = _OCR_ATTR_RANGE_RE.sub(_ocr_pair, t)
+    t = _OCR_ATTR_AFTER_RE.sub(_ocr_pair_with_prefix, t)
+    t = _OCR_SPACE_LEVEL_RE.sub(_ocr_pair, t)
+    t = _OCR_SPACE_ATTR_RE.sub(_ocr_pair, t)
+    t = _OCR_ATTR_SPACE_AFTER_RE.sub(_ocr_pair_with_prefix, t)
+    t = _OCR_LEVEL_MISSING_RE.sub(r"\1级", t)
+    t = _OCR_SINGLE_JI_RE.sub(r"\1级", t)
+
+    def _space_level_eq(m):
+        return _ocr_pair(m) + "级"
+
+    t = _OCR_SPACE_LEVEL_EQ_RE.sub(_space_level_eq, t)
+
+    def _level_concat(m):
+        digits = m.group(1)
+        if int(digits) <= GIVE_LEVEL_MAX:
+            return m.group(0)
+        pair = _ocr_split_concat(digits)
+        return f"{pair[0]}-{pair[1]}级" if pair else m.group(0)
+
+    t = _OCR_LEVEL_CONCAT_RE.sub(_level_concat, t)
+
+    def _baby_concat(m):
+        digits = m.group(1)
+        if int(digits[0]) < int(digits[1]) and int(digits[1]) <= 2:
+            return f"{digits[0]}-{digits[1]}级"
+        return m.group(0)
+
+    t = _OCR_BABY_CONCAT_RE.sub(_baby_concat, t)
+    t = _OCR_LEVEL_CAT_RE.sub(r"\1装备", t)
+
+    def _baby_drop(m):
+        lo = int(m.group(1))
+        hi = int(m.group(2) or lo)
+        if 1 <= lo <= hi <= 2:
+            return m.group(0)[:-2] + "宝宝装备"
+        return m.group(0)
+
+    t = _OCR_BABY_DROP_RE.sub(_baby_drop, t)
+
+    def _attr_concat(m):
+        digits = m.group(1)
+        if int(digits) <= 30:
+            return m.group(0)
+        pair = _ocr_split_concat(digits)
+        return f"{pair[0]}-{pair[1]}" if pair else m.group(0)
+
+    t = _OCR_ATTR_CONCAT_RE.sub(_attr_concat, t)
+
+    def _attr_after_concat(m):
+        digits = m.group(2)
+        if int(digits) <= 30:
+            return m.group(0)
+        pair = _ocr_split_concat(digits)
+        if pair is None:
+            return m.group(0)
+        return f"{m.group(1)}{pair[0]}-{pair[1]}"
+
+    t = _OCR_ATTR_AFTER_CONCAT_RE.sub(_attr_after_concat, t)
+    return t
+
+
+def _resolve_item_name_ocr(name):
+    """给与物品名 OCR 近似恢复（配饰归一 + 掉/多 1 字唯一恢复）。
+
+    2x 重识别之后仍读错的兜底：名称未命中登记名/别名/类名别名时，按
+    item_catalog.find_similar_name 唯一恢复掉/多一个字（「千年寒」→
+    「千年寒铁」）；属性/等级类别结构名不参与近似恢复；歧义不猜。
+    """
+    name = normalize_task_ocr(name or "").strip()
+    if not name:
+        return name
+    if item_catalog.find_by_name(name) is not None \
+            or item_catalog.find_all_by_name(name) \
+            or item_catalog.alias_patterns(name):
+        return name
+    if parse_required_attr_range(name) \
+            or parse_required_attr_item(name)[0] is not None \
+            or parse_required_level_item(name) is not None:
+        return name
+    sim = item_catalog.find_similar_name(name)
+    return sim.name if sim is not None else name
+
+
 def parse_required_item(text):
     """从任务文案解析给与物品名（去「一个」前缀/品质括号/标点）。
 
@@ -1925,11 +2103,12 @@ def parse_required_item(text):
     粘着「N点雅誉」片段也要剥掉——物品名不会以「雅誉」结尾（2026-12-09
     实机：庭院打造名称、给与关键词都带出「点雅誉」）。
     """
-    m = _GIVE_ITEM_RE.search(text or "")
+    m = _GIVE_ITEM_RE.search(normalize_task_ocr(text or ""))
     if not m:
         return ""
     name = m.group(1).strip("。！!；;: 、\"'“”）)】」』")
-    return re.sub(r"\s*(?:获得|获取)?\s*\d*\s*点?雅[誉]?\s*$", "", name)
+    name = re.sub(r"\s*(?:获得|获取)?\s*\d*\s*点?雅[誉]?\s*$", "", name)
+    return _resolve_item_name_ocr(name)
 
 
 def _task_text_from_items(items):
@@ -1958,7 +2137,7 @@ def _task_text_from_items(items):
                 t = t[dup:]
         text += t
         prev = r
-    return text
+    return normalize_task_ocr(text)
 
 
 # ---- 庭院打造类给与（用户 2026-11-27）：可打造物品先去聚灵台 ----
@@ -2156,6 +2335,8 @@ def _lingli_bag_precheck(win, item, text, entry):
     跳过打造（此前恒跳过预检→每次都给已有的天书去老君丹房白跑/
     白耗灵力，且灵力打造失败后给与面板无物可交卡死）。
     """
+    item = normalize_task_ocr(item or "")
+    text = normalize_task_ocr(text or "")
     if "天书残卷" in (item or "") or "天书残卷" in (text or ""):
         vols = parse_required_volumes(text) or parse_required_volumes(item)
         if vols:
@@ -2201,9 +2382,11 @@ def _craft_text_best(win, text):
     或补全后能解析出可打造/灵力打造物品就采用（不要求目标可读）。
     正常环/非给与环零开销。
     """
+    raw = text or ""
+    suspect = _give_spec_suspect(raw)   # 归一修复前的原始 1x 可疑信号
+    text = normalize_task_ocr(raw)
     if win is None or not text or not _give_ring_text(text):
         return text
-    suspect = _give_spec_suspect(text)
     inexact = _give_level_inexact(text) or _give_attr_name_inexact(text)
 
     def _known(t):
@@ -2215,7 +2398,7 @@ def _craft_text_best(win, text):
     incomplete = not _give_text_complete(text)
     if not (suspect or inexact or (incomplete and not _known(text))):
         return text
-    alt = _give_text_zoom(win)
+    alt = normalize_task_ocr(_give_text_zoom(win) or "")
     if not alt or alt == text:
         return text
     if (suspect and not _give_spec_suspect(alt)) \
@@ -3095,23 +3278,25 @@ def _give_plan(text, phrase, entry, allow_alt=False):
     alias 悬停兜底，用于图标模板不同的灵力打造成品；关闭时保持旧快路径
     （缺物直接判缺，不白扫全格悬停）。
     """
+    text = normalize_task_ocr(text or "")
     offers = task_info.parse_give_offers(text)
     if offers:
         ordered = task_info.order_give_offers(
             offers, high_first=settings.load_give_honor_high_first())
         attempts, seen, vols = [], set(), set()
         for offer in ordered:
+            oname = _resolve_item_name_ocr(offer.name)
             # 同名多条目（灵宝天威印两款印鉴图标，2026-12-09 实机）全部
             # 作为候选逐个尝试；find_all_by_name 只认完全相等的名称/别名，
             # 天书残卷第X卷这类子串匹配仍走 find_by_name 兜底
-            ents = item_catalog.find_all_by_name(offer.name)
+            ents = item_catalog.find_all_by_name(oname)
             if not ents:
-                ent = item_catalog.find_by_name(offer.name)
+                ent = item_catalog.find_by_name(oname)
                 ents = [ent] if ent is not None else []
             if not ents:
-                kind = ("alias" if item_catalog.alias_patterns(offer.name)
+                kind = ("alias" if item_catalog.alias_patterns(oname)
                         else "unknown")
-                attempts.append((kind, offer.name, None))
+                attempts.append((kind, oname, None))
                 continue
             for ent in ents:
                 if ent.key == "tianshu":
@@ -3122,7 +3307,7 @@ def _give_plan(text, phrase, entry, allow_alt=False):
                 attempts.append(("registered", ent.name, ent))
             # 同名异款若已登记独立图标模板（如以后录入的「不可培养配饰3」
             # 自动条目）：名称命中任务别名正则的条目一并作为图标候选。
-            pat = item_catalog.alias_hover_pattern(offer.name)
+            pat = item_catalog.alias_hover_pattern(oname)
             if pat is not None:
                 for ent in item_catalog.ITEMS.values():
                     if ent.key in seen:
@@ -3132,7 +3317,7 @@ def _give_plan(text, phrase, entry, allow_alt=False):
                         seen.add(ent.key)
                         attempts.append(("registered", ent.name, ent))
             if allow_alt and pat is not None:
-                attempts.append(("alias", offer.name, None))
+                attempts.append(("alias", oname, None))
         return attempts, vols
     attempts = []
     if phrase:
@@ -3171,10 +3356,11 @@ def _choice_give_candidates(text, offers=None):
         offers, high_first=settings.load_give_honor_high_first())
     out, seen = [], set()
     for offer in ordered:
+        oname = _resolve_item_name_ocr(offer.name)
         # 同名多条目（灵宝天威印两款印鉴图标）两款图标都参与面板定位
-        ents = item_catalog.find_all_by_name(offer.name)
+        ents = item_catalog.find_all_by_name(oname)
         if not ents:
-            ent = item_catalog.find_by_name(offer.name)
+            ent = item_catalog.find_by_name(oname)
             ents = [ent] if ent is not None else []
         for ent in ents:
             if ent.key in seen:
@@ -3325,11 +3511,31 @@ def _give_attr_name_inexact(text):
     道具永远匹配不上。名称不精确命中说明可能掉字，先 2x 重识别校正文案
     （与天书卷号同法），校正不了再由 _resolve_attr_item_name 近似恢复。
     """
-    attr, cat = parse_required_attr_item(text or "")
-    if attr is None or not cat:
-        return False
-    return not (item_catalog.find_by_category(cat)
-                or item_catalog.find_all_by_name(cat))
+    text = text or ""
+    # 类别前缀截断（「9-12属性的炼」「属性13的炼」）：归一成炼妖石后看着
+    # 可用，但说明 1x 读残了，先 2x 补全（2026-12-24 实机风格的截断）。
+    m_item = _ATTR_ITEM_RE.search(text)
+    if m_item:
+        raw_cat = (m_item.group(2) or "").strip()
+        if raw_cat and raw_cat != "炼妖石" \
+                and "炼妖石".startswith(raw_cat):
+            return True
+    m_rng = _ATTR_RANGE_RE.search(text)
+    if m_rng:
+        raw_cat = (m_rng.group(5) or "").strip()
+        if raw_cat and raw_cat != "炼妖石" \
+                and "炼妖石".startswith(raw_cat):
+            return True
+    attr, cat = parse_required_attr_item(text)
+    if attr is not None and cat:
+        return not (item_catalog.find_by_category(cat)
+                    or item_catalog.find_all_by_name(cat))
+    if m_rng:
+        raw_cat = (m_rng.group(5) or "").strip()
+        return not (item_catalog.find_by_category(
+                        _normalize_attr_category(raw_cat))
+                    or item_catalog.find_all_by_name(raw_cat))
+    return False
 
 
 def _give_level_inexact(text):
@@ -3399,7 +3605,9 @@ def _give_text_best(win, text):
     即说明 1x 丢/误读了该卷，采用 2x 整段（其卷号来自固定区域 2x 放大
     重识别，本帧实测读取正确）。
     """
-    suspect = _give_spec_suspect(text)
+    raw = text or ""
+    suspect = _give_spec_suspect(raw)   # 归一修复前的原始 1x 可疑信号
+    text = normalize_task_ocr(raw)
     inexact = _give_attr_name_inexact(text)
     lv_inexact = _give_level_inexact(text)
     name_inexact = _give_name_inexact(text)
@@ -3407,7 +3615,7 @@ def _give_text_best(win, text):
             and not suspect and not inexact and not lv_inexact \
             and not name_inexact:
         return text
-    alt = _give_text_zoom(win)
+    alt = normalize_task_ocr(_give_text_zoom(win) or "")
     if not alt or alt == text:
         return text
     vols_text = parse_required_volumes(text)
@@ -3651,6 +3859,7 @@ def _choice_panel_offers(items):
     """从双选一面板两列读回候选 → GiveOffer（追踪文案丢行时的权威兜底）。"""
     offers = []
     for name, honor in give_flow.choice_panel_options(items):
+        name = _resolve_item_name_ocr(name)
         offers.extend(task_info.offer_from_name(name, honor))
     return offers
 
@@ -3711,32 +3920,33 @@ def _choice_matchers(offers):
     matchers = []
     all_registered = bool(ordered)
     for offer in ordered:
-        level = parse_required_level_item(offer.name)
+        oname = _resolve_item_name_ocr(offer.name)
+        level = parse_required_level_item(oname)
         if level is not None:
             matchers.append((offer.label(), _level_matcher(
                 level[0], level[1], level[2])))
             all_registered = False
             continue
-        spec = _attr_category_spec(offer.name)
+        spec = _attr_category_spec(oname)
         if spec is not None:
             _cat, low, high = spec
             matchers.append((offer.label(), _attr_matcher(low, high)))
             all_registered = False
             continue
-        ent = item_catalog.find_by_name(offer.name)
+        ent = item_catalog.find_by_name(oname)
         if ent is None:
-            alias = item_catalog.alias_hover_pattern(offer.name)
+            alias = item_catalog.alias_hover_pattern(oname)
             if alias is not None:
                 matchers.append((offer.label(), _alias_matcher(alias)))
             else:
-                matchers.append((offer.label(), _name_matcher(offer.name)))
+                matchers.append((offer.label(), _name_matcher(oname)))
             all_registered = False
             continue
         if ent.key == "tianshu":
-            volumes = set(offer.volumes) or parse_required_volumes(offer.name)
+            volumes = set(offer.volumes) or parse_required_volumes(oname)
             matchers.append((offer.label(), _volume_matcher(volumes)))
             continue
-        pat = item_catalog.alias_hover_pattern(offer.name) \
+        pat = item_catalog.alias_hover_pattern(oname) \
             or item_catalog.alias_hover_pattern(ent.name)
         matchers.append((offer.label(), _entry_tooltip_matcher(ent, pat)))
     return matchers, all_registered
@@ -3756,17 +3966,18 @@ def _choice_catalog_possible(offers):
     """
     alias_names, alias_pats, name_needs = [], [], []
     for offer in offers or ():
-        if parse_required_level_item(offer.name) is not None:
+        oname = _resolve_item_name_ocr(offer.name)
+        if parse_required_level_item(oname) is not None:
             return None
-        if _attr_category_spec(offer.name) is not None:
+        if _attr_category_spec(oname) is not None:
             return None
-        pat = item_catalog.alias_hover_pattern(offer.name)
-        ent = item_catalog.find_by_name(offer.name)
+        pat = item_catalog.alias_hover_pattern(oname)
+        ent = item_catalog.find_by_name(oname)
         if ent is None:
             if pat is not None:
-                alias_names.append(offer.name)
+                alias_names.append(oname)
             else:
-                name_needs.append(offer.name)
+                name_needs.append(oname)
         else:
             name_needs.append(ent.name)
             if pat is not None:
@@ -3797,27 +4008,28 @@ def _choice_craft_key(offers, target):
     offers = list(offers or ())
     if settings.load_sanbaihuan_courtyard_craft():
         for offer in offers:
-            level = parse_required_level_item(offer.name)
+            oname = _resolve_item_name_ocr(offer.name)
+            level = parse_required_level_item(oname)
             if level is not None and level[2].endswith("装备") \
                     and level[2] != "宝宝装备" \
                     and level[0] <= GIVE_LEVEL_MAX \
                     and level[1] <= GIVE_LEVEL_MAX:
                 return (("level", level[0], level[1], norm_text(target)),
-                        offer.name, "courtyard")
-            ent = item_catalog.find_craftable(offer.name)
+                        oname, "courtyard")
+            ent = item_catalog.find_craftable(oname)
             if ent is not None:
-                return (("item", ent.key, norm_text(target)), offer.name,
+                return (("item", ent.key, norm_text(target)), oname,
                         "courtyard")
             # 类别型属性候选（「属性13的炼妖石」）：类别下条目可打造，
             # 缺物时同样去庭院打造（用户 2026-11-30）
-            spec = _craftable_attr_category(offer.name)
+            spec = _craftable_attr_category(oname)
             if spec is not None:
                 cat, low, high = spec
                 return (("attr", cat, low, high, norm_text(target)),
-                        offer.name, "courtyard")
+                        oname, "courtyard")
     if settings.load_sanbaihuan_lingli_craft():
         for offer in offers:
-            entry = lingli_craft.find_item(offer.name)
+            entry = lingli_craft.find_item(_resolve_item_name_ocr(offer.name))
             if entry is not None:
                 return (("lingli", entry.name, norm_text(target)),
                         entry.name, "lingli")
