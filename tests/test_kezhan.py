@@ -593,10 +593,14 @@ class _FlagFrameWin:
 
 
 def test_flag_exhausted_dialog_close_and_zhanggui_click_avoids_flag(monkeypatch):
-    """飞行旗次数用尽与方式2点击点（2026-12-25 用户实机）：
+    """飞行旗次数用尽/多路标选择列表与方式2点击点（2026-12-25/30 用户实机）：
     - 次数不足对话框点「收起来」关闭，不点「快送我去」；方式3 立即失败
       不空等传送超时；正常快送对话框仍点「快送我去」；
     - 点旗只弹对话框不关图：次数不足后 _go_to_inn 复用开着的图走方式2；
+    - 同点多飞行路标选择列表（2026-12-30 用户截图 OCR 样本）：优先点
+      飞行旗（>孔明灯），不点「调整路标」；飞行旗次数 0 选孔明灯、全 0
+      仍点首选行走现有次数不足流程；点选后不关小地图并继续等传送，
+      点选超限（无响应）交外层降级；
     - 方式2 点击点在「掌柜」黄字左半（x=873 < 旗杆 x=884），不再压中
       飞行旗（旧值 (883,605) 正中旗杆会重开飞行旗对话框）。"""
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
@@ -605,6 +609,9 @@ def test_flag_exhausted_dialog_close_and_zhanggui_click_avoids_flag(monkeypatch)
     monkeypatch.setattr(kezhan.time, "sleep",
                         lambda s: clock.__setitem__("t", clock["t"] + s))
     real_by_zhanggui = kezhan._enter_inn_by_zhanggui_label
+    real_try_fast_travel = kezhan._try_fast_travel
+    real_wait_after_entry = kezhan._wait_inn_after_entry
+    real_enter_by_flag = kezhan._enter_inn_by_flag
     frame_score = {"v": 0.6}
     monkeypatch.setattr(kezhan, "dialog_frame_score",
                         lambda img: frame_score["v"])
@@ -695,6 +702,82 @@ def test_flag_exhausted_dialog_close_and_zhanggui_click_avoids_flag(monkeypatch)
     assert ok and clicks == [(873, 605)]
     assert 871 <= clicks[0][0] <= 881      # 「掌」黄字 x871-881
     assert clicks[0][0] < 884               # 旗杆 x=884 左侧
+
+    # ---- 多飞行路标选择列表（2026-12-30 用户截图 OCR 实测样本）----
+    chooser_items = [
+        ("调整路标", [1053, 603, 1126, 632], 1.0),
+        ("高级飞行旗剩余次数9", [799, 604, 993, 631], 0.98),
+        ("调整路标", [1053, 626, 1125, 655], 1.0),
+        ("孔明灯", [797, 628, 857, 654], 1.0),
+        ("剩余次数277", [913, 628, 1007, 654], 1.0),
+    ]
+    monkeypatch.setattr(
+        kezhan.game_map, "find_template_in",
+        lambda img, icon, threshold=0.8, region=None: (1111, 227))
+    monkeypatch.setattr(
+        kezhan.game_map, "ocr_regions",
+        lambda img, regions: ((list(chooser_items), None)
+                              if regions == (kezhan.FLAG_CHOOSER_REGION,)
+                              else ([], None)))
+    monkeypatch.setattr(kezhan, "_click_fast_travel_option",
+                        lambda w, items, np: False)
+    monkeypatch.setattr(kezhan, "_try_flag_dialog",
+                        lambda w, items, np: False)
+    monkeypatch.setattr(kezhan, "move_away", lambda w: None)
+    monkeypatch.setattr(kezhan, "_try_fast_travel", real_try_fast_travel)
+    clicks.clear()
+    assert kezhan._try_fast_travel(_FlagFrameWin(), object()) \
+        == kezhan.FAST_TRAVEL_CHOOSER_CLICKED
+    assert len(clicks) == 1
+    cx, cy = clicks[0]
+    assert 799 <= cx <= 890 and 604 <= cy <= 631   # 「高级飞行旗」链接内
+    assert cx < 1053                               # 不点「调整路标」
+    target = kezhan._flag_chooser_target(chooser_items)
+    assert target["key"] == kezhan.FLAG_CHOOSER_FLAG_KEY
+    assert target["count"] == 9
+
+    # 优先级与兜底：飞行旗次数 0 → 选孔明灯；都 0 → 仍点首选行（触发
+    # 游戏次数不足对话框走现有收起来→方式2）；无锚点文本不误选
+    t_flag0 = kezhan._flag_chooser_target([
+        ("调整路标", [1053, 603, 1126, 632], 1.0),
+        ("高级飞行旗剩余次数0", [799, 604, 993, 631], 1.0),
+        ("调整路标", [1053, 626, 1125, 655], 1.0),
+        ("孔明灯", [797, 628, 857, 654], 1.0),
+        ("剩余次数277", [913, 628, 1007, 654], 1.0),
+    ])
+    assert t_flag0["key"] == kezhan.FLAG_CHOOSER_KONGMING_KEY
+    assert t_flag0["count"] == 277
+    t_all0 = kezhan._flag_chooser_target([
+        ("调整路标", [1053, 603, 1126, 632], 1.0),
+        ("高级飞行旗剩余次数0", [799, 604, 993, 631], 1.0),
+        ("孔明灯剩余次数0", [797, 628, 900, 654], 1.0),
+    ])
+    assert t_all0["key"] == kezhan.FLAG_CHOOSER_FLAG_KEY
+    assert kezhan._flag_chooser_target([
+        ("开启孔明灯、飞行旗快捷传送", [479, 676, 700, 693], 1.0),
+    ]) is None
+
+    # 点选后继续等传送/快送对话框，点选超上限（无响应）交外层降级
+    monkeypatch.setattr(kezhan, "_wait_inn_after_entry", real_wait_after_entry)
+    monkeypatch.setattr(kezhan, "_try_fast_travel",
+                        lambda w, img: kezhan.FAST_TRAVEL_CHOOSER_CLICKED)
+    monkeypatch.setattr(kezhan, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(kezhan.map_nav, "cancel_requested", lambda: False)
+    ok, info = kezhan._wait_inn_after_entry(_FlagFrameWin(), 15,
+                                            handle_fast_travel=True)
+    assert not ok and info == kezhan.FLAG_CHOOSER_NO_RESPONSE_INFO
+    panel_calls = []
+    monkeypatch.setattr(kezhan, "close_scene_panels",
+                        lambda *a, **k: panel_calls.append(1))
+    waits = []
+    monkeypatch.setattr(
+        kezhan, "_wait_inn_after_entry",
+        lambda w, t, handle_fast_travel=False:
+        waits.append((t, handle_fast_travel)) or (True, "到达"))
+    monkeypatch.setattr(kezhan, "_enter_inn_by_flag", real_enter_by_flag)
+    ok, _info = kezhan._enter_inn_by_flag(_FlagFrameWin(), (891, 592))
+    assert ok and panel_calls == []
+    assert waits == [(kezhan.FLAG_ENTER_TIMEOUT, True)]
 
 
 def test_claim_stand_walk_and_zhanggui_alt4_ocr(monkeypatch):

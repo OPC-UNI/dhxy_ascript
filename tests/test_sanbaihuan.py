@@ -894,6 +894,39 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
         "(3点雅誉)，并将其交给彩翼仙子", None)
     assert found is True and vols_calls == [[5, 7, 8, 9]]
 
+    # ⑦a 换环过渡帧 1x 丢卷号（2026-12-30 18:41 实机「天书残卷」）→ 2x
+    #     重识别补回卷号再按卷号背包预检，不再「卷号未解析」跳过直接打造
+    lost = ("急人所急[江湖历练任务]快去找到一个天书残卷(3点雅誉)，"
+            "并将其交给鱼老")
+    fixed = ("急人所急[江湖历练任务]快去找到一个天书残卷第一卷(3点雅誉)，"
+             "并将其交给鱼老")
+    zoom_calls = []
+    _real_zoom = sb._give_text_zoom
+    _real_precheck = sb._lingli_bag_precheck
+    monkeypatch.setattr(sb, "_give_text_zoom",
+                        lambda win: zoom_calls.append(1) or fixed)
+    assert sb._craft_text_best(object(), lost) == fixed
+    assert zoom_calls == [1]
+    assert sb._craft_text_best(object(), fixed) == fixed  # 带卷号不重读
+    assert zoom_calls == [1]
+    vols_calls.clear()
+    crafted = []
+    monkeypatch.setattr(sb, "_lingli_bag_precheck", _real_lingli_precheck)
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: crafted.append(1) or (True, "ok"))
+    items_lost = [("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+                  ("快去找到一个天书残卷(3点雅誉)，并将其交给鱼老",
+                   (30, 252, 330, 295), 0.99)]
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard_impl(object(), items_lost, None)
+    assert vols_calls == [[1]] and crafted == []
+    assert sb._CRAFT_TASK_STATE["done"] is True
+    monkeypatch.setattr(sb, "_give_text_zoom", _real_zoom)
+    monkeypatch.setattr(sb, "_lingli_bag_precheck",
+                        lambda *a, **k: (False, "无"))
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda *a, **k: (False, "灵气不足"))
+
     closed = []
     monkeypatch.setattr(sb.give_flow, "close_give_panel",
                         lambda win, prefix="": closed.append(1) or True)
@@ -1067,6 +1100,9 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     sb._RING_STATE["read_at"] = 0.0  # 上次刷新间隔已到
 
     reads = []
+    tw_idle = {"v": 20.0}
+    monkeypatch.setattr(sb.app_utils, "track_walk_idle_seconds",
+                        lambda: tw_idle["v"])
     monkeypatch.setattr(sb, "is_in_battle_frame", lambda img: False)
     monkeypatch.setattr(sb.battle_lib, "watch_in_battle", lambda: False)
     monkeypatch.setattr(sb, "dialog_frame_score", lambda img: 0.0)
@@ -1078,8 +1114,29 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     assert sb._ring_refresh_tick(None, [], None) is False and reads == []
     monkeypatch.setattr(sb._RING_WALK, "walking",
                         lambda win=None, img=None, quick_verify=False: False)
+    # 刚点过追踪链接起步窗口内不刷新（2026-12-30 18:55 庭院打造完点链接
+    # 7s 后到期环数刷新打断寻路，人物站定空等 15s 看门狗才补点）
+    tw_idle["v"] = 3.0
+    assert sb._ring_refresh_tick(None, [], None) is False and reads == []
+    tw_idle["v"] = 20.0
     assert sb._ring_refresh_tick(None, [], None) is True
     assert reads == [1] and sb._RING_STATE["no"] == 20
+
+    # 环数刷新后立即补点追踪链接恢复寻路（不等 15s 看门狗）；战斗中不点
+    reclicks2, marked = [], []
+    monkeypatch.setattr(
+        sb.task_tracker, "track_task",
+        lambda win, title, **k:
+        reclicks2.append((title, k.get("green_picker"))) or (True, "ok"))
+    monkeypatch.setattr(sb.app_utils, "mark_track_walk",
+                        lambda: marked.append(1))
+    assert sb._reclick_track_after_refresh(object()) is True
+    assert reclicks2 == [(sb.TASK_TITLE, sb._give_link_picker)]
+    assert marked == [1]
+    monkeypatch.setattr(sb.battle_lib, "watch_in_battle", lambda: True)
+    assert sb._reclick_track_after_refresh(object()) is False
+    assert len(reclicks2) == 1
+    monkeypatch.setattr(sb.battle_lib, "watch_in_battle", lambda: False)
 
     # ⑧b 对话框选项点击保护窗口：点开战选项「我来助你平静」后 20s 内
     #    环数刷新不投递 Alt+Q（2026-12-23 实机：点完 2s 后恰逢进战斗）；

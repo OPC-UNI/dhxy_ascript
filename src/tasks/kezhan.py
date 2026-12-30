@@ -12,7 +12,8 @@
    1.2 不在洛阳客栈 → 三种进入方式（用户 2026-12-24，按命中顺序）：
        - 方式3 飞行旗：洛阳城小地图识别「客栈」飞行旗模板
          (kezhan_feixingqi.png)，命中则点图标飞进去（含快送/飞行旗
-         对话框选项；快捷传送次数不足时点「收起来」关闭对话框后
+         对话框选项；同点多飞行路标（高级飞行旗/孔明灯）选择列表优先
+         选飞行旗（>孔明灯）；快捷传送次数不足时点「收起来」关闭对话框后
          改走方式2）；没有飞行旗不盲点坐标
        - 方式2 任务筛选点掌柜（准确率最高）：小地图勾「任务」筛选 →
          点黄色「掌柜」（避开同处的飞行旗）→ 自动进客栈并自动点开领取
@@ -194,7 +195,24 @@ FLAG_EXHAUSTED_HINTS = ("剩余次数不足", "无法使用快捷飞行")
 FLAG_DIALOG_CLOSE_OPTION = "收起来"
 FAST_TRAVEL_CLICKED = "clicked"       # _try_fast_travel：已点前往选项，等传送
 FAST_TRAVEL_EXHAUSTED = "exhausted"   # _try_fast_travel：次数用尽，已点收起来
+FAST_TRAVEL_CHOOSER_CLICKED = "chooser_clicked"  # 已点多路标选择列表中的飞行路标项
 FLAG_EXHAUSTED_INFO = "飞行旗剩余次数不足（已点「收起来」关闭对话框）"
+# ---- 多个飞行路标同点时的选择列表（2026-12-30 用户实机截图）----
+# 点击小地图「客栈」飞行旗后若同位置设了多个飞行路标（高级飞行旗 +
+# 孔明灯），不直接传送而是小地图右下角弹选择列表（黄框绿字链接）：
+# 「高级飞行旗 剩余次数9 调整路标」「孔明灯 剩余次数277 调整路标」。
+# 用户规则：优先选飞行旗（飞行旗>孔明灯）飞过去；次数用尽时仍走现有
+# 「剩余次数不足」对话框逻辑（收起来→方式2 降级）。
+# 区域 OCR 条带（1378x831 实测：列表 bbox x797-1129 y603-656，留边且
+# 不含底部勾选行 y≥676；条带内 OCR 实测 5 框、置信度 0.98~1.00）：
+FLAG_CHOOSER_REGION = (780, 590, 1150, 672)
+FLAG_CHOOSER_ANCHOR = "调整路标"      # 行右侧链接（结构锚点，防误认其它文本）
+FLAG_CHOOSER_COUNT_HINT = "剩余次数"  # 每行次数列关键字
+FLAG_CHOOSER_FLAG_KEY = "飞行"        # 飞行旗行（OCR 可能把「旗」读成「棋」）
+FLAG_CHOOSER_KONGMING_KEY = "孔明灯"  # 孔明灯行（飞行旗不可用时的次选）
+FLAG_CHOOSER_ROW_TOL = 12             # 同行聚类 y 中心容差（行距实测 ~24px）
+FLAG_CHOOSER_MAX_CLICKS = 2           # 等待循环内最多点选次数（防空点循环）
+FLAG_CHOOSER_NO_RESPONSE_INFO = "飞行路标选择后未传送（点选次数已达上限）"
 FAST_DIALOG_TEXT = "你要到洛阳客栈"    # 点击后可能出现的快送对话框文案
 FAST_DIALOG_OPTION = "快送我去"       # 快送对话框绿色选项
 ARRIVE_TIMEOUT = 120                  # 等待寻路完成的超时（秒）
@@ -1143,7 +1161,8 @@ def _wait_dialog_closed(win, timeout=1.2):
 
 
 def _try_fast_travel(win, img):
-    """检测快送/飞行旗对话框并处理；返回 FAST_TRAVEL_CLICKED / FAST_TRAVEL_EXHAUSTED / None。
+    """检测快送/飞行旗对话框并处理；返回 FAST_TRAVEL_CLICKED /
+    FAST_TRAVEL_CHOOSER_CLICKED / FAST_TRAVEL_EXHAUSTED / None。
 
     快送对话框为居中对话框，区域 OCR（全帧 930ms → 区域 ~100ms）；
     帧由调用方提供（清理前预查与等待循环两处共用）。
@@ -1155,6 +1174,10 @@ def _try_fast_travel(win, img):
     剩余次数不足，无法使用快捷飞行，请及时补充！」，点「快送我去」不
     传送且对话框不关→先点「收起来」关闭对话框，返回 FAST_TRAVEL_EXHAUSTED
     交调用方改走方式2/1（不再空等传送）。
+    2026-12-30 用户实机：同位置设了多个飞行路标（高级飞行旗 + 孔明灯）
+    时点旗不直接传送，而是小地图右下角弹选择列表——标准对话框不在场且
+    小地图仍在场时才做该区域 OCR，优先选飞行旗（>孔明灯），返回
+    FAST_TRAVEL_CHOOSER_CLICKED 交调用方继续等传送/快送对话框。
     """
     items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
     if _flag_exhausted_dialog(items):
@@ -1168,6 +1191,15 @@ def _try_fast_travel(win, img):
         return FAST_TRAVEL_CLICKED
     if _try_flag_dialog(win, items, img_np):
         return FAST_TRAVEL_CLICKED
+    # 多路标选择列表只存在于小地图面板上：先用条带模板确认小地图在场
+    # （~20ms，直接传送后地图已关的常态路径省掉一次区域 OCR ~100ms）
+    if game_map.find_template_in(img, game_map.MINI_MAP_OPEN_ICON,
+                                 region=game_map.MINI_MAP_REGION) is None:
+        return None
+    chooser_items, chooser_np = game_map.ocr_regions(
+        img, (FLAG_CHOOSER_REGION,))
+    if _click_flag_chooser(win, chooser_items, chooser_np):
+        return FAST_TRAVEL_CHOOSER_CLICKED
     return None
 
 
@@ -1185,6 +1217,98 @@ def _try_flag_dialog(win, items, img_np):
                 f"已点「{needle}」", "SYS")
             return True
     return False
+
+
+def _flag_chooser_target(items):
+    """从多飞行路标选择列表的 OCR 项里挑出应点的行；返回 dict 或 None。
+
+    列表（2026-12-30 用户截图，1378x831 OCR 实测）：
+      调整路标 | 高级飞行旗剩余次数9 | 调整路标 | 孔明灯 | 剩余次数277
+    结构锚点「调整路标」/「剩余次数」至少出现一个（防把小地图其它文字
+    误当列表，底部勾选行「开启孔明灯、飞行旗快捷传送」两者都没有）；
+    行按 y 中心聚类（行距实测 ~24px），物品名关键字「飞行」优先于
+    「孔明灯」（OCR 可能把「旗」读成「棋」，统一匹配「飞行」）。剩余
+    次数「剩余次数N」可同框或同行另一框，读不到按未知/可用处理。
+    优先选有剩余次数的飞行旗行，其次有剩余次数的孔明灯行；全部为 0
+    时仍返回首选行（点后触发游戏「剩余次数不足」对话框，走既有收起来
+    →方式2 降级逻辑）。
+    返回 {"key", "text", "count", "rect", "pt"}；pt 按关键字在 OCR 框内
+    的相对位置取点（合并行「高级飞行旗剩余次数9」点游戏名部分，绝不
+    落到右侧「调整路标」链接上）。
+    """
+    norm_items = [(norm_text(txt), rect, score)
+                  for txt, rect, score in items if score >= 0.55]
+    if not any(FLAG_CHOOSER_ANCHOR in nt or FLAG_CHOOSER_COUNT_HINT in nt
+               for nt, _r, _s in norm_items):
+        return None
+    rows = []
+    for nt, rect, _score in norm_items:
+        if not nt:
+            continue
+        cy = (rect[1] + rect[3]) / 2.0
+        row = next((r for r in rows
+                    if abs(r["cy"] - cy) <= FLAG_CHOOSER_ROW_TOL), None)
+        if row is None:
+            row = {"cy": cy, "texts": []}
+            rows.append(row)
+        row["texts"].append((rect[0], nt, rect))
+    candidates = []
+    for row in rows:
+        row["texts"].sort(key=lambda x: x[0])
+        joined = "".join(t[1] for t in row["texts"])
+        key = None
+        if FLAG_CHOOSER_FLAG_KEY in joined:
+            key = FLAG_CHOOSER_FLAG_KEY
+        elif FLAG_CHOOSER_KONGMING_KEY in joined:
+            key = FLAG_CHOOSER_KONGMING_KEY
+        if key is None:
+            continue
+        info = next(((nt, rect) for _x, nt, rect in row["texts"]
+                     if key in nt), None)
+        if info is None:
+            continue
+        nt, rect = info
+        frac = (nt.find(key) + len(key) / 2.0) / max(1, len(nt))
+        cx = int(round(rect[0] + frac * (rect[2] - rect[0])))
+        cy = int(round((rect[1] + rect[3]) / 2.0))
+        m = re.search(re.escape(FLAG_CHOOSER_COUNT_HINT) + r"(\d+)", joined)
+        candidates.append({
+            "key": key, "text": nt,
+            "count": int(m.group(1)) if m else None,
+            "rect": rect, "pt": (cx, cy),
+        })
+    if not candidates:
+        return None
+
+    def _usable(c):
+        return c["count"] is None or c["count"] > 0
+
+    ordered = ([c for c in candidates
+                if c["key"] == FLAG_CHOOSER_FLAG_KEY and _usable(c)]
+               + [c for c in candidates
+                  if c["key"] == FLAG_CHOOSER_KONGMING_KEY and _usable(c)]
+               + [c for c in candidates if c["key"] == FLAG_CHOOSER_FLAG_KEY]
+               + [c for c in candidates
+                  if c["key"] == FLAG_CHOOSER_KONGMING_KEY])
+    return ordered[0]
+
+
+def _click_flag_chooser(win, items, img_np):
+    """多飞行路标选择列表：优先点飞行旗（>孔明灯）；命中并点击返回 True。"""
+    target = _flag_chooser_target(items)
+    if target is None:
+        return False
+    if img_np is not None and not task_tracker.is_green_text(
+            img_np, target["rect"]):
+        return False  # 非绿字链接（误识别文本）不点
+    cx, cy = target["pt"]
+    human_click(win, cx, cy)
+    move_away(win)
+    count = target["count"]
+    count_desc = (f"剩余次数{count}" if count is not None else "次数未知")
+    log(f"[客栈] 多个飞行路标选项：选择「{target['text']}」"
+        f"（{count_desc}）@({cx},{cy})", "SYS")
+    return True
 
 
 def _pos_is_inn(pos):
@@ -1273,11 +1397,14 @@ def _wait_inn_after_entry(win, timeout, handle_fast_travel=False):
 
     每轮询截一帧复用：战斗跳过、快送/飞行旗对话框判定（仅方式3 需要，
     handle_fast_travel=True）与位置识别同帧（性能规则 1 决策点三件套）。
+    多路标选择列表点选后继续等传送/快送对话框，最多点选
+    FLAG_CHOOSER_MAX_CLICKS 次（防点选无响应空循环，超限交外层降级）。
     寻路等待期间不做 Alt+C 恢复（Alt+C 会打断自动寻路）；位置长时间
     不变（寻路被打断/无响应）提前结束交给外层。
     """
     deadline = time.time() + timeout
     clicked = False
+    chooser_clicks = 0
     last = None
     unchanged = 0
     polls = 0
@@ -1293,6 +1420,13 @@ def _wait_inn_after_entry(win, timeout, handle_fast_travel=False):
             travel = _try_fast_travel(win, img)
             if travel == FAST_TRAVEL_EXHAUSTED:
                 return False, FLAG_EXHAUSTED_INFO
+            if travel == FAST_TRAVEL_CHOOSER_CLICKED:
+                chooser_clicks += 1
+                if chooser_clicks > FLAG_CHOOSER_MAX_CLICKS:
+                    return False, FLAG_CHOOSER_NO_RESPONSE_INFO
+                log("[客栈] 已点击飞行路标选项，等待传送/快送对话框", "SYS")
+                time.sleep(1.0)
+                continue
             if travel == FAST_TRAVEL_CLICKED:
                 clicked = True
                 log("[客栈] 已点击快送/飞行旗选项，等待传送", "SYS")
@@ -1325,10 +1459,12 @@ def _enter_inn_by_flag(win, pt):
     """方式3（优化）：点击洛阳城小地图「客栈」飞行旗图标飞入客栈。
 
     飞行旗点击可能直接传送（地图自动关闭），也可能弹出「快送/飞行旗」
-    对话框需点绿色选项（_try_fast_travel 处理）；两种都按「洛阳客栈」
-    地名（繁简兼容）确认到达。快捷传送次数不足时点「收起来」关对话框
-    并返回 (False, FLAG_EXHAUSTED_INFO)——小地图仍在场，调用方可复用
-    走方式2。返回 (是否成功, 描述)。
+    对话框需点绿色选项（_try_fast_travel 处理）；同位置有多个飞行路标
+    （高级飞行旗+孔明灯）时不传送而弹选择列表，优先选飞行旗（>孔明灯），
+    选完继续等传送/快送对话框。两种都按「洛阳客栈」地名（繁简兼容）确认
+    到达。快捷传送次数不足时点「收起来」关对话框并返回
+    (False, FLAG_EXHAUSTED_INFO)——小地图仍在场，调用方可复用走方式2。
+    返回 (是否成功, 描述)。
     """
     human_click(win, pt[0], pt[1])
     log(f"[客栈] 方式3：已点击小地图「客栈」飞行旗 @({pt[0]},{pt[1]})", "SYS")
@@ -1343,10 +1479,16 @@ def _enter_inn_by_flag(win, pt):
         # 返回交 _go_to_inn 复用仍在场的小地图走方式2，不空等传送超时
         return False, FLAG_EXHAUSTED_INFO
     clicked = travel == FAST_TRAVEL_CLICKED
+    chooser_clicked = travel == FAST_TRAVEL_CHOOSER_CLICKED
     if clicked:
         log("[客栈] 已点击快送/飞行旗选项，等待传送", "SYS")
         time.sleep(2.0)
-    if not clicked:
+    elif chooser_clicked:
+        log("[客栈] 已点击飞行路标选项，等待传送/快送对话框", "SYS")
+        time.sleep(1.0)
+    if not clicked and not chooser_clicked:
+        # 点了选择列表项后小地图仍在场（等快送对话框/直接传送由游戏处理），
+        # 不能主动关图；只有既无对话框也无列表时才清理残留面板
         close_scene_panels(win, "客栈")
     return _wait_inn_after_entry(win, FLAG_ENTER_TIMEOUT,
                                  handle_fast_travel=not clicked)
@@ -1424,7 +1566,8 @@ def _go_to_inn(win):
 
     打开洛阳城小地图后：
     1. 方式3 飞行旗：先识别玩家「客栈」飞行旗模板 kezhan_feixingqi.png，
-       命中则点击图标飞进去（含快送/飞行旗对话框选项处理）。
+       命中则点击图标飞进去（含快送/飞行旗对话框选项处理；同位置多个
+       飞行路标时在小地图右下角选择列表里优先选飞行旗，其次孔明灯）。
     2. 方式2 任务筛选点掌柜（准确率最高）：没有飞行旗时，小地图勾选
        「任务」筛选 → 点击黄色「掌柜」→ 自动进客栈并自动点开领取对话，
        点完立即取消「任务」勾选。

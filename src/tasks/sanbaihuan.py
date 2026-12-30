@@ -298,6 +298,12 @@ RING_DETAIL_POLL = 0.4
 # 运行中刷新环数间隔（秒）：任务栏开关一次约 3~6s，仅用于进度展示，
 # 5 分钟一次足够；开始/领取后必定校准，环数最多滞后一个周期。
 RING_REFRESH_INTERVAL = 300.0
+# 点过追踪链接/寻路起步后的刷新避让窗口（秒）：起步几秒内位置文字可能
+# 未刷新、室内换场景过渡帧坐标静止，站定门会误判可刷新——Alt+Q 任务栏
+# 开合会把刚起步的寻路打断（2026-12-30 18:55 实机：庭院打造完成 18:55:15
+# 点链接 → 18:55:22 到期环数刷新 → 人物站定空等 15s 寻路停滞看门狗才
+# 补点）。刷新只用于进度展示，延后到起步窗口外真正停稳的间隙。
+RING_REFRESH_START_GRACE = 10.0
 # 刷新前要求人物真正站定：
 # 行走中开任务栏会让刷新与暗雷战斗撞车——实机 19:07 面板读到一半进
 # 战斗，close 的 X 模板失配/Alt+Q 被战斗锁，任务栏残留在战斗画面中央
@@ -721,6 +727,33 @@ def _ring_stats_complete():
     debug_overlay.record_rounds(TOTAL_RINGS - int(prev) + 1)
 
 
+def _reclick_track_after_refresh(win):
+    """环数刷新（Alt+Q 任务栏开合）后立即补点追踪链接恢复寻路。
+
+    刷新恰在点完追踪链接后触发时（2026-12-30 18:55 实机：庭院打造完成
+    18:55:15 点链接 → 18:55:22 环数刷新 → 站定空等 15s 寻路停滞看门狗
+    才补点），任务栏开合后人物站定没有自动续走；刷新读完关面板后立即
+    补点一次追踪链接，起步寻路不空等 15s（与打造完成补点
+    _reclick_track_after_craft 同一手法）。无追踪任务（剧情过渡
+    waiting_tracker）/战斗中不点，失败只记 INFO 交看门狗兜底。
+    返回是否已点击。
+    """
+    if win is None or battle_lib.watch_in_battle():
+        return False
+    try:
+        ok, info = task_tracker.track_task(
+            win, TASK_TITLE, green_picker=_give_link_picker)
+    except Exception as e:  # noqa: BLE001 —— 补点失败交看门狗兜底
+        log(f"{TAG}环数刷新后补点追踪链接异常: {e}", "WARN")
+        return False
+    if ok:
+        app_utils.mark_track_walk()
+        log(f"{TAG}环数刷新后已补点追踪链接恢复寻路", "SYS")
+    else:
+        log(f"{TAG}环数刷新后补点追踪链接未执行：{info}", "INFO")
+    return ok
+
+
 def _ring_refresh_tick(win, items, img):
     """运行中限频从任务栏刷新当前环数（用户 2026-11-28 指定路径）。
 
@@ -730,6 +763,8 @@ def _ring_refresh_tick(win, items, img):
     2s 后投递 Alt+Q 恰逢进战斗，2026-12-23 实机）、人物真正站定
     （WalkGuard 像素差分 + 坐标 OCR 复核，防暗雷战斗撞车且免疫背景动画
     误判）；小游戏/给与面板已在 _wait_handler 前序分支处理，不会走到这里。
+    刷新完成关面板后立即补点追踪链接（_reclick_track_after_refresh），
+    不空等 15s 寻路停滞看门狗。
     返回 True = 本帧执行了刷新（follow 跳过本帧识别）。
     """
     if not _RING_STATE.get("active"):
@@ -740,6 +775,10 @@ def _ring_refresh_tick(win, items, img):
     # 对话框选项刚点过：选项可能触发进战斗/切场景（开战选项给更长窗口），
     # 过渡期内不投递 Alt+Q 打开任务栏；窗口结束且战斗未起再正常刷新。
     if option_click_grace_left(now) > 0:
+        return False
+    # 刚点过追踪链接/手动寻路起步：起步窗口内不刷新（见
+    # RING_REFRESH_START_GRACE），避免 Alt+Q 打断刚起步的寻路。
+    if app_utils.track_walk_idle_seconds() < RING_REFRESH_START_GRACE:
         return False
     if battle_lib.watch_in_battle() or is_in_battle_frame(img):
         return False
@@ -772,6 +811,7 @@ def _ring_refresh_tick(win, items, img):
         log(f"{TAG}环数刷新失败：{info}", "WARN")
     # 面板开关后重建站定基线（close 点击也会造成位置区外的画面变化）
     _RING_WALK.reset()
+    _reclick_track_after_refresh(win)
     return True
 
 
@@ -2425,6 +2465,18 @@ def _target_note(target):
     return f"（交给{target}）" if target else ""
 
 
+def _give_tianshu_inexact(text):
+    """天书残卷文案是否丢了/读坏卷号（「天书残卷第一卷」→「天书残卷」/
+    「天书残卷第—卷」）。
+
+    卷号解析为空须 2x 重识别补全：否则打造预检因卷号未解析跳过、直接
+    去庭院打造（2026-12-30 18:41 实机换环过渡帧 1x 只读出「天书残卷」，
+    背包预检被跳过白耗 1000 灵气），可为空时也无法按卷号复核背包。
+    """
+    text = text or ""
+    return "天书残卷" in text and not parse_required_volumes(text)
+
+
 def _craft_text_best(win, text):
     """打造预检文案：给与环 1x 文本不可用时 2x 重识别补全。
 
@@ -2432,9 +2484,9 @@ def _craft_text_best(win, text):
     类别解析全失败、守卫静默退出。给与面板的 _give_text_best 不能直接
     复用——其采用 alt 要求文案完整（含给与目标），而目标换行读不出。
     守卫只在 follow 外层点链接前调用（每环 1~2 次）：给与环且 1x 可疑/
-    名称不精确/解析不出可打造候选时截一帧 2x 重识别，只要可疑值消除
-    或补全后能解析出可打造/灵力打造物品就采用（不要求目标可读）。
-    正常环/非给与环零开销。
+    名称不精确/解析不出可打造候选/天书残卷卷号丢失时截一帧 2x 重识别，
+    只要可疑值消除、卷号补回或补全后能解析出可打造/灵力打造物品就采用
+    （不要求目标可读）。正常环/非给与环零开销。
     """
     raw = text or ""
     suspect = _give_spec_suspect(raw)   # 归一修复前的原始 1x 可疑信号
@@ -2442,6 +2494,7 @@ def _craft_text_best(win, text):
     if win is None or not text or not _give_ring_text(text):
         return text
     inexact = _give_level_inexact(text) or _give_attr_name_inexact(text)
+    tianshu_inexact = _give_tianshu_inexact(text)
 
     def _known(t):
         it = parse_required_item(t)
@@ -2450,7 +2503,8 @@ def _craft_text_best(win, text):
                     or lingli_craft.find_item(it))
 
     incomplete = not _give_text_complete(text)
-    if not (suspect or inexact or (incomplete and not _known(text))):
+    if not (suspect or inexact or tianshu_inexact
+            or (incomplete and not _known(text))):
         return text
     alt = normalize_task_ocr(_give_text_zoom(win) or "")
     if not alt or alt == text:
@@ -2458,6 +2512,7 @@ def _craft_text_best(win, text):
     if (suspect and not _give_spec_suspect(alt)) \
             or (inexact and not (_give_level_inexact(alt)
                                  or _give_attr_name_inexact(alt))) \
+            or (tianshu_inexact and not _give_tianshu_inexact(alt)) \
             or (not _known(text) and _known(alt)):
         log(f"{TAG}打造预检文案 2x 重识别补全：{alt[:60]}", "INFO")
         return alt
