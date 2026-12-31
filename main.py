@@ -595,6 +595,18 @@ if __name__ == '__main__':
         log("[系统] 同一安装目录已有实例在运行，本次启动退出（已请求显示已有面板）", "WARN")
         sys.exit(0)
 
+    # ---- WebView2 运行环境预检（打包版目标机常见缺失）----
+    # 部分电脑（Win10 LTSC 2019 / 精简镜像等）未预装 Microsoft Edge
+    # WebView2 运行时：pywebview 会静默回退 IE/MSHTML 内核，SDK 在 IE 窗口
+    # 加载后才弹「缺少运行环境」框，且打包版没有 tkinter 进度窗、装完还
+    # 要求重启（2026-12-31 实测反馈）。在授权门/建窗之前主动预检：缺失时
+    # 询问并一键下载安装（原生进度窗，装完直接继续启动，无需重启）；运行
+    # 时存在但 pywebview 注册表探测会漏判时显式指定运行时目录。
+    from src.app import webview2_runtime
+    if not webview2_runtime.ensure_ready():
+        instance_lock.release(_instance_lock)
+        sys.exit(1)
+
     # ---- 授权守门员：雪松 License Manager（设备绑定 + 在线校验）----
     # 本地许可证优先（RSA-PSS 验签 + 状态/有效期/硬件指纹），每次启动和
     # 点「启动」任务前在线心跳；未激活不退出主程序——激活页输入卡密即可，

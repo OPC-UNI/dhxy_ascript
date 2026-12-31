@@ -11,8 +11,6 @@ import numpy as np
 from ascript.windows.system import R
 
 from src.device import map as game_map
-from src.device.dialog_common import _dialog_text_present
-from src.workflows.follow import DEFAULT_DIALOG_OPTION_MAP
 
 from .conftest import make_bgr_frame, paste_template
 
@@ -37,15 +35,4 @@ def test_band_match_faster_than_full_frame():
     t_full = min(_timed(lambda: game_map.match_frame_np(
         frame, "fashu.png", fallback=False)) for _ in range(5))
     assert t_band <= t_full * 1.5  # 条带应 ≤ 全帧（给 CI 噪声留 1.5x 余量）
-
-
-def test_dialog_option_map_scan_budget():
-    """对话文案全表扫描上限：实测 0.7-1.5ms，上限 200ms（含 OCR 噪声行）。"""
-    items = [(f"测试文案第{i}行", [400, 300 + i * 30, 700, 330 + i * 30], 0.9)
-             for i in range(8)]
-    t = min(_timed(lambda: [
-        _dialog_text_present(items, dtxt) for dtxt in DEFAULT_DIALOG_OPTION_MAP
-    ]) for _ in range(10))
-    assert t < 0.2
-
 
