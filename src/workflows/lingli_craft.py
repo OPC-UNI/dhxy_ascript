@@ -185,9 +185,13 @@ def find_item(text):
     炼妖石」→ 9-12级炼妖石）、天书卷号（「天书残卷一或二」→ 天书残
     卷一；面板无卷二）、三级不可培养配饰（→ 不可培养配饰3）、等级
     类别（「1级或2级宝宝装备」→ 一级孩子装备；「11~14级装备」→
-    11级装备）、OCR 别名「天外石」→ 天外飞石。
+    11级装备）、OCR 别名「天外石」→ 天外飞石、装备 OCR 抖动归一
+    （「1-2级宝宝支备」→「1-2级宝宝装备」）。调用方即使传入未归一
+    文本，等级类别也必须能映射到周易条目（否则庭院灵气不足时没有
+    灵力兜底路线，2026-12-31 实机）。
     """
-    raw = item_catalog.normalize_accessory_ocr((text or "").strip())
+    raw = item_catalog.normalize_equip_ocr(
+        item_catalog.normalize_accessory_ocr((text or "").strip()))
     if not raw:
         return None
     norm = _panel_name_norm(raw)

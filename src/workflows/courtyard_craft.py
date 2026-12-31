@@ -18,7 +18,8 @@
 
 灵气不足兜底（2026-12-23）：选中后「所需灵气」大于聚灵台对话框
 「灵气储存量」时不再白点「打造」等确认框超时——直接返回「灵气不足：
-所需灵气 X，灵气储存量 Y」，失败收尾 Esc 关闭打造面板，由 300环 路由
+所需灵气 X，灵气储存量 Y」，失败收尾关闭打造面板（Esc 关不掉本面板，
+先 Esc 后点右上角 X 并复查，2026-12-31 实机补），由 300环 路由
 改走老君丹房灵力打造（若该物品在周易清单内）。
 
 2026-11-27 实机标定（可乐可口 36096466）：
@@ -97,6 +98,11 @@ ALREADY_CRAFTED_REGION = (400, 380, 1000, 520)
 CRAFT_BTN_ICON = "courtyard_craft_btn.png"       # 57x22「打造」
 CRAFT_BTN_THRESHOLD = 0.9
 CRAFT_BTN_BAND = (250, 120, 1150, 720)           # 面板位置未知时的宽条带
+# 打造面板右上角关闭 X 相对「打造」按钮中心的偏移（2026-12-31 实机：
+# 按钮 (803,565) → X 中心 (844,259)）。Esc 关不掉本面板（实机灵气不足
+# 失败后连按 3 次 Esc，11s 后截图面板仍在，脚本转灵力打造时面板残留），
+# 与灵力打造面板同款须点 X 关闭。
+CRAFT_CLOSE_OFFSET = (41, -306)
 CRAFT_CONFIRM_ICON = "courtyard_craft_confirm.png"  # 56x24「确定」
 CRAFT_CONFIRM_THRESHOLD = 0.9
 # 实机确认框「确定」中心 (611,487)（用户 2026-11-27 截图模板 1.0000 命中）
@@ -174,6 +180,8 @@ def _log_spirit_info(items):
 
     实机文案：「聚灵台的灵气储存量：17615/20000」「每小时回灵：150/600」。
     识别失败只提示、不阻断流程（信息行是浮层文字，偶发 OCR 漏读）。
+    读到储存量时同步记入灵气读数缓存（_note_spirit_reading），供下一环
+    按回灵速率估算庭院灵气是否明确不够、直接走灵力打造（2026-12-31）。
     返回当前灵气储存量（int）或 None（未读到则跳过灵气不足预检）。
     """
     text = "".join(t for t, _r, s in (items or []) if s >= 0.5)
@@ -181,11 +189,85 @@ def _log_spirit_info(items):
     regen = re.search(r"每小时回灵[：:]\s*(\d+)\s*/\s*(\d+)", text)
     if storage:
         log(f"{TAG}灵气储存量 {storage.group(1)}/{storage.group(2)}", "SYS")
+        _note_spirit_reading(int(storage.group(1)), int(storage.group(2)),
+                             int(regen.group(1)) if regen else None)
     if regen:
         log(f"{TAG}每小时回灵 {regen.group(1)}/{regen.group(2)}", "SYS")
     if not storage and not regen:
         log(f"{TAG}聚灵台对话框未识别到灵气信息（忽略）", "WARN")
     return int(storage.group(1)) if storage else None
+
+
+# ---- 聚灵台灵气读数缓存（2026-12-31 用户：明确灵气不够时直接灵力打造）----
+# 每次打开聚灵台对话框记下「灵气储存量 X/上限」「每小时回灵 R/上限」和
+# 时间（用户 2026-12-31：回灵最低 150/小时、最高 600/小时，对话框可读到
+# 当前值）；下一环打造前按回灵速率外推当前储量，估算明确低于本次所需
+# 灵气时直接跳过庭院走老君丹房灵力打造，不再每环白跑一趟聚灵台才发现
+# 「灵气不足」；外推会在估算跨过所需值时自动回到庭院尝试（日志给出预计
+# 回够时间）。只用于「跳过庭院」的提前判断，不做相反方向；回灵读不到
+# 时取下限 150/h（宁可晚回庭院，不虚估提前空跑）。
+SPIRIT_CAP_DEFAULT = 20000
+SPIRIT_REGEN_MIN = 150          # 每小时回灵下限（用户 2026-12-31）
+SPIRIT_REGEN_MAX = 600          # 每小时回灵上限（用户 2026-12-31）
+SPIRIT_REGEN_DEFAULT = SPIRIT_REGEN_MIN
+_SPIRIT_STATE = {"storage": None, "cap": SPIRIT_CAP_DEFAULT,
+                 "regen": SPIRIT_REGEN_DEFAULT, "at": 0.0}
+
+
+def _note_spirit_reading(storage, cap=None, regen=None):
+    """记录一次聚灵台灵气读数（供后续估算/提前跳过庭院使用）。"""
+    if storage is None:
+        return
+    try:
+        st = int(storage)
+    except (TypeError, ValueError):
+        return
+    try:
+        reg = int(regen) if regen is not None else SPIRIT_REGEN_DEFAULT
+    except (TypeError, ValueError):
+        reg = SPIRIT_REGEN_DEFAULT
+    _SPIRIT_STATE.update(
+        storage=st,
+        cap=int(cap or SPIRIT_CAP_DEFAULT),
+        regen=max(SPIRIT_REGEN_MIN, min(reg, SPIRIT_REGEN_MAX)),
+        at=time.time())
+
+
+def spirit_estimate():
+    """按最近一次聚灵台读数外推当前灵气储量 → dict 或 None（无读数）。"""
+    if _SPIRIT_STATE.get("storage") is None:
+        return None
+    elapsed = max(0.0, time.time() - float(_SPIRIT_STATE.get("at") or 0.0))
+    regen = max(0, int(_SPIRIT_STATE.get("regen") or 0))
+    cap = int(_SPIRIT_STATE.get("cap") or SPIRIT_CAP_DEFAULT)
+    base = int(_SPIRIT_STATE["storage"])
+    est = min(cap, base + regen * elapsed / 3600.0)
+    return {"storage": base, "estimate": int(est), "cap": cap,
+            "regen": regen, "elapsed": elapsed}
+
+
+def spirit_known_insufficient(cost):
+    """按最近读数外推：庭院灵气是否明确不够 cost 点（True=可跳过庭院）。"""
+    try:
+        cost = int(cost or 0)
+    except (TypeError, ValueError):
+        return False
+    est = spirit_estimate()
+    return bool(cost > 0 and est is not None and est["estimate"] < cost)
+
+
+def spirit_insufficient_note(cost):
+    """跳过庭院直接灵力打造时的日志说明；无读数/够用时返回空串。"""
+    if not spirit_known_insufficient(cost):
+        return ""
+    est = spirit_estimate()
+    mins = int(est["elapsed"] // 60)
+    need = int(cost) - est["estimate"]
+    reg = max(1, est["regen"])
+    eta = (need * 60 + reg - 1) // reg
+    return (f"庭院灵气估算不足（上次读数 {est['storage']} + 回灵约 "
+            f"{est['regen']}/h × {mins} 分钟 ≈ {est['estimate']} < "
+            f"所需 {int(cost)}，预计约 {eta} 分钟后可回够）")
 
 
 def _wait_green_option(win, needles, timeout=DIALOG_WAIT_TIMEOUT):
@@ -478,8 +560,26 @@ def _panel_visible(win):
     return score >= CRAFT_BTN_THRESHOLD
 
 
+def _click_panel_close(win):
+    """点打造面板右上角 X（相对打造按钮锚点偏移），返回是否已点击。
+
+    面板可定位（打造按钮模板命中）才点，定位不到返回 False 不盲点。
+    """
+    img = win.capture(force_activate=False)
+    if img is None:
+        return False
+    score, pt = game_map.best_match_np(
+        game_map.bgr_frame(img), CRAFT_BTN_ICON, region=CRAFT_BTN_BAND)
+    if score < CRAFT_BTN_THRESHOLD:
+        return False
+    cx, cy = pt[0] + CRAFT_CLOSE_OFFSET[0], pt[1] + CRAFT_CLOSE_OFFSET[1]
+    human_click(win, cx, cy)
+    log(f"{TAG}已点击打造面板关闭按钮 @({cx},{cy})", "INFO")
+    return True
+
+
 def _send_esc(win):
-    """按一次 Esc（静默模式走窗口消息，2026-11-27 实测可关面板/对话框）。"""
+    """按一次 Esc（静默模式走窗口消息；可关管家/聚灵台对话框）。"""
     if app_utils.silent_mode_on():
         silent_click.send_silent_hotkey(win, (), "esc")
     else:
@@ -487,17 +587,41 @@ def _send_esc(win):
         Keyboard.key("esc")  # 物理模式：需游戏窗口在前台
 
 
-def _close_panel_if_open(win):
-    """打造面板仍在场时按 Esc 关闭，并等面板消失（防挡住后续点击）。"""
+def _close_panel(win):
+    """关闭打造面板：先试 Esc，面板仍在则点右上角 X 关闭并复查。
+
+    2026-12-31 实机：灵气不足失败后 _close_residual_ui 连按 3 次 Esc
+    面板仍未关闭（11s 后截图仍在），脚本已转去老君丹房导致面板残留；
+    Esc 关不掉打造面板（与灵力打造面板同款），必须点右上角 X。
+    返回是否已确认面板关闭。
+    """
     if not _panel_visible(win):
         return False
     _send_esc(win)
-    for _ in range(5):
+    for _ in range(3):
         time.sleep(0.2)
         if not _panel_visible(win):
             break
-    log(f"{TAG}已按 Esc 关闭打造面板", "INFO")
-    return True
+    used_x = False
+    for _ in range(2):
+        if not _panel_visible(win):
+            break
+        if not _click_panel_close(win):
+            break
+        used_x = True
+        time.sleep(0.4)
+    closed = not _panel_visible(win)
+    if closed:
+        log(f"{TAG}已关闭打造面板（{'右上角 X' if used_x else 'Esc'}）",
+            "INFO")
+    else:
+        log(f"{TAG}关闭打造面板失败：面板仍在场", "WARN")
+    return closed
+
+
+def _close_panel_if_open(win):
+    """打造面板仍在场时关闭（Esc 无效点 X）并复查（防挡住后续点击）。"""
+    return _close_panel(win)
 
 
 def _dialog_option_visible(win):
@@ -512,22 +636,26 @@ def _dialog_option_visible(win):
 
 
 def _close_residual_ui(win):
-    """失败收尾：面板或管家/聚灵台对话框残留时按 Esc 关闭。
+    """失败收尾：关闭残留打造面板（Esc 无效点右上角 X）+ 对话框。
 
-    残留对话框会挡住 follow 的任务链接点击，让整轮跟踪空转。可能同时
-    叠着提示框/二次确认 + 打造面板两层，单次 Esc 只关最上层——循环按
-    Esc 并复查（最多 3 次）直到面板与对话框都消失。
+    残留面板/对话框会挡住 follow 的任务链接点击与后续打造。打造面板
+    Esc 关不掉（2026-12-31 实机：灵气不足失败后连按 Esc 面板仍在），
+    统一走 _close_panel（Esc 后仍可见即点 X）；聚灵台/管家对话框继续
+    用 Esc 循环关闭并复查。
     """
+    closed = False
+    if _panel_visible(win):
+        closed = _close_panel(win)
     pressed = False
     for _ in range(3):
-        if not (_panel_visible(win) or _dialog_option_visible(win)):
+        if not _dialog_option_visible(win):
             break
         _send_esc(win)
         pressed = True
         time.sleep(0.3)
     if pressed:
-        log(f"{TAG}已按 Esc 关闭残留面板/对话框", "INFO")
-    return pressed
+        log(f"{TAG}已按 Esc 关闭残留对话框", "INFO")
+    return closed or pressed
 
 
 def _open_butler_dialog(win):
@@ -1171,19 +1299,23 @@ def bag_has_level(win, low, high, prefix=TAG):
     """背包是否有等级达标的装备（「11~14级装备」等未登记类别）。
 
     图标模板未覆盖的等级类别（普通装备各等级/周易灵力打造款「11级
-    装备」名称自带等级，用户 2026-12-24）：全格悬停读提示框文字行，
-    按「等级：N级」/【等级】N级/打造款名称等级判定区间。只识别不打造/
-    不给与。返回 (found, info)。
+    装备」名称自带等级，用户 2026-12-24）：先按物品目录模板排除已
+    登记的非人物装备格（材料/消耗品/炼妖石/宝宝装备等必不是 11~14
+    级人物装备，2026-12-31 用户：已录入的模板不该再逐格检查），再对
+    其余格悬停读提示框文字行，按「等级：N级」/【等级】N级/打造款名称
+    等级判定区间。已登记的人物装备（夜魔斗篷/神行靴/水晶珠链等）保留
+    悬停复核等级。只识别不打造/不给与。返回 (found, info)。
     """
     tag = prefix or TAG
-    possible = {e.name for e in item_catalog.ITEMS.values()}
+    possible = {e.name for e in item_catalog.ITEMS.values()
+                if e.category == "人物装备"}
     ok, info = bag.open_bag(win)
     if not ok:
         return None, f"打开背包失败：{info}"
     try:
         found, hit, tried, skipped, desc = _scan_lines_slots(
             win, lambda lines: _lines_level_hit(lines, low, high),
-            possible, tag)
+            possible, tag, baby_cover=True)
     finally:
         closed, cinfo = bag.close_bag(win)
         if not closed:
@@ -1243,13 +1375,15 @@ def _near_cover_point(pt, cover, tol=give_flow.CATALOG_CELL_TOLERANCE):
                for _s, x, y in cover)
 
 
-def _scan_lines_slot(win, img, accept_lines, possible_names, tag):
+def _scan_lines_slot(win, img, accept_lines, possible_names, tag,
+                     baby_cover=False):
     """当前储物格全格悬停：提示框全部行交给 accept_lines 判定。
 
     空格与同帧已登记非同类物品的格子跳过悬停（物品目录模板批量排除，
     possible_names 为名称仍可能满足目标的已登记物品，不作排除证据）；
-    未登记物品的格子逐一悬停读提示框全部行。返回
-    (found, 命中行, 读到行列表, 跳过格数)。
+    baby_cover=True 允许宝宝装备模板也作排除证据（目标确定不是宝宝装备
+    时用，见 bag_cover_points）。未登记物品的格子逐一悬停读提示框全部
+    行。返回 (found, 命中行, 读到行列表, 跳过格数)。
     """
     anchor = bag.find_bag_box(win)
     if anchor is None:
@@ -1257,7 +1391,8 @@ def _scan_lines_slot(win, img, accept_lines, possible_names, tag):
         return False, "", [], 0
     bgr = game_map.bgr_frame(img)
     cover = give_flow.bag_cover_points(
-        bgr, "", possible_names, region=_bag_grid_region(anchor))
+        bgr, "", possible_names, region=_bag_grid_region(anchor),
+        baby_cover=baby_cover)
     empty = set(bag.bag_empty_cells(img, anchor))
     tried, skipped = [], 0
     for pt in bag.bag_grid_points(anchor):
@@ -1275,7 +1410,8 @@ def _scan_lines_slot(win, img, accept_lines, possible_names, tag):
     return False, "", tried, skipped
 
 
-def _scan_lines_slots(win, accept_lines, possible_names, tag):
+def _scan_lines_slots(win, accept_lines, possible_names, tag,
+                      baby_cover=False):
     """背包逐储物格全格悬停扫描（按页签切换，扫过的格不重复）。
 
     与 _scan_category_slots 同一储物格切换节奏：从第 1 格页签起按
@@ -1290,7 +1426,8 @@ def _scan_lines_slots(win, accept_lines, possible_names, tag):
         if img is None:
             return False, "", [], 0, "截帧失败"
         found, hit, tried, skipped = _scan_lines_slot(
-            win, img, accept_lines, possible_names, tag)
+            win, img, accept_lines, possible_names, tag,
+            baby_cover=baby_cover)
         return found, hit, tried, skipped, "当前储物格"
     offsets = bag.storage_slot_offsets(win, box)
     tried, skipped = [], 0
@@ -1306,7 +1443,8 @@ def _scan_lines_slots(win, accept_lines, possible_names, tag):
         if img is None:
             continue
         found, hit, slot_tried, slot_skipped = _scan_lines_slot(
-            win, img, accept_lines, possible_names, tag)
+            win, img, accept_lines, possible_names, tag,
+            baby_cover=baby_cover)
         tried.extend(slot_tried)
         skipped += slot_skipped
         if found:

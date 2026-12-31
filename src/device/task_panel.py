@@ -125,6 +125,14 @@ TASK_PANEL_DAILY_ANCHORS = ("常规玩法", "五环任务", "客栈任务", "雁
 TASK_PANEL_SCROLL_LINES = 3
 TASK_PANEL_MAX_SCROLLS = 8
 TASK_PANEL_SCROLL_WAIT = 0.35
+# 分组行距列表底边不足该高度（px）时，展开后的子任务行会被截在可视区
+# 外读不到（2026-12-31 实机：列表行距 ~19px，江湖历练任务[2] 分组行
+# rect 底 578 / 列表区底 611，余量 33px，子行「历练征程」OCR 读不到；
+# 实测向下滚一次 -3 行后分组升到 518、两子行 538/559 全部可见）。
+# 取 60px（约 3 行）留余量；分组下方空间充足仍缺子行时不滚动（属真缺
+# 子行/刷新问题，保持原折叠/重展开逻辑）。
+TASK_PANEL_CHILD_REVEAL_GAP = 60
+TASK_PANEL_CHILD_REVEAL_SCROLLS = 2
 
 _GROUP_COUNT_RE = re.compile(r"[\[［【]\s*(\d+)\s*[\]］】]")
 
@@ -689,6 +697,105 @@ def scroll_list(win, lines, prefix=TAG):
     return True, f"列表滚动 {lines:+d} 行"
 
 
+def _near_list_bottom(panel, group_row):
+    """分组行是否贴近列表可视区底边（子行可能被截在可视区外）。
+
+    只认分组框确实落在列表区内且距底边余量 ≤ TASK_PANEL_CHILD_REVEAL_GAP
+    的情况；余量为负（分组框越界/面板坐标异常）按不贴底处理，避免盲滚。
+    """
+    try:
+        gap = panel["list_region"][3] - group_row["rect"][3]
+    except Exception:  # noqa: BLE001 —— 结构异常按不贴底处理
+        return False
+    return 0 <= gap <= TASK_PANEL_CHILD_REVEAL_GAP
+
+
+def _scroll_to_child(win, keyword, child_keyword, prefix=TAG,
+                     abort_check=None,
+                     max_scrolls=TASK_PANEL_CHILD_REVEAL_SCROLLS):
+    """分组行贴列表底边且读不到目标子行时，向下滚动把子行露出来。
+
+    2026-12-31 实机 300环：任务多时「江湖历练任务[2]」分组滚到列表
+    底缘，展开后的子行「历练征程」被截在可视区外 OCR 读不到，旧逻辑
+    误判「缺子行」反复折叠/重展开三次失败、当前环数读成未知。只在
+    分组行距列表底边不足 TASK_PANEL_CHILD_REVEAL_GAP 时滚（分组下方
+    空间充足仍缺子行属真缺子行，不滚，交调用方原逻辑处理）。
+    返回 (child_row | None, group_row | None, 滚动次数)。
+    """
+    group = None
+    last = None
+    for i in range(max_scrolls + 1):
+        if abort_check is not None and abort_check():
+            return None, group, i
+        rows, bgr, _img, panel = _read_list(win)
+        if rows is None or bgr is None or panel is None:
+            return None, group, i
+        group = find_group_row(rows, keyword)
+        if group is None:
+            return None, None, i
+        child = first_child_row(rows, group, child_keyword)
+        if child is not None:
+            return child, group, i
+        if not _near_list_bottom(panel, group):
+            return None, group, i
+        cur = _rows_text(rows)
+        if last is not None and cur == last:
+            return None, group, i  # 已滚到底，行内容不再变化
+        last = cur
+        if i >= max_scrolls:
+            break
+        ok, _info = scroll_list(win, -TASK_PANEL_SCROLL_LINES, prefix)
+        if not ok:
+            return None, group, i
+    return None, group, max_scrolls
+
+
+def reveal_group_children(win, keyword, prefix=TAG, abort_check=None,
+                          max_scrolls=TASK_PANEL_CHILD_REVEAL_SCROLLS):
+    """读取分组行的子任务行；分组贴列表底边时向下滚动露出子行。
+
+    供 probe_chain 的列表判定用（2026-12-31 实机：分组贴底时子行读成
+    「无」，虽可按计数判 running，但子行信息/暂停态判定都依赖它）。
+    仅分组图标已展开、且分组行贴近列表底边时滚动；折叠态不滚。
+    返回 (rows, group_row | None, children, 描述)。
+    """
+    rows, bgr, _img, panel = _read_list(win)
+    if rows is None or bgr is None or panel is None:
+        return rows, None, [], "任务列表读取失败"
+    group = find_group_row(rows, keyword)
+    if group is None:
+        return rows, None, [], f"未找到「{keyword}」分组"
+    children = child_rows(rows, group)
+    if children:
+        return rows, group, children, "子行已可见"
+    state, _pt, _scores = group_expanded_state(bgr, group["rect"])
+    if state != "expanded":
+        return rows, group, children, f"分组{state}，无可见子行"
+    last = _rows_text(rows)
+    for i in range(1, max_scrolls + 1):
+        if abort_check is not None and abort_check():
+            break
+        if not _near_list_bottom(panel, group):
+            break
+        ok, _info = scroll_list(win, -TASK_PANEL_SCROLL_LINES, prefix)
+        if not ok:
+            break
+        rows2, bgr2, _img2, panel2 = _read_list(win)
+        if rows2 is None or bgr2 is None or panel2 is None:
+            break
+        group2 = find_group_row(rows2, keyword)
+        if group2 is None:
+            return rows2, None, [], "分组行已滚出可视区"
+        children2 = child_rows(rows2, group2)
+        if children2:
+            return rows2, group2, children2, f"向下滚动 {i} 次后读到子行"
+        if _rows_text(rows2) == last:
+            break
+        rows, bgr, panel, group = rows2, bgr2, panel2, group2
+        last = _rows_text(rows)
+    return rows, group, child_rows(rows, group), "向下滚动后仍无子行"
+
+
 def scan_list_for(win, keyword, *, tab=None, anchors=(), prefix=TAG,
                   scroll=True, require_group=False,
                   max_scrolls=TASK_PANEL_MAX_SCROLLS, abort_check=None):
@@ -786,12 +893,28 @@ def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG,
             return False, "未定位到任务栏面板", None
         group = find_group_row(rows, keyword)
         if group is None:
-            # 任务栏可能停在其它标签页（上次停留记忆）：切回「当前任务」
-            # 后重读一次；仍找不到才判定无分组
-            if attempt == 0 and _click_current_tab(win, panel, prefix):
-                time.sleep(TASK_PANEL_POLL_INTERVAL)
+            # 第一屏可能看不到目标分组（任务多时上方分组全展开把列表拉长，
+            # 2026-12-31 实机：第一屏只到帮派玩法子项，「江湖历练任务」在
+            # 下方须滑动才出现）：先双向滚动列表找分组行
+            hit, sinfo = scan_list_for(
+                win, keyword, prefix=prefix, require_group=True,
+                abort_check=abort_check)
+            if hit is None:
+                # 也可能任务栏停在其它标签页（上次停留记忆）：切回
+                # 「当前任务」后重读一次；仍找不到才判定无分组
+                if attempt == 0 and _click_current_tab(win, panel, prefix):
+                    time.sleep(TASK_PANEL_POLL_INTERVAL)
+                    continue
+                return False, (f"任务列表中未找到「{keyword}」分组"
+                               f"（{sinfo}）"), None
+            log(f"{prefix}滚动列表找到「{hit.get('text', keyword)}」分组"
+                f"（{sinfo}）", "SYS")
+            rows, bgr, _img, panel = _read_list(win)
+            if rows is None:
                 continue
-            return False, f"任务列表中未找到「{keyword}」分组", None
+            group = find_group_row(rows, keyword)
+            if group is None:
+                continue
         child = first_child_row(rows, group, child_keyword)
         if child is not None:
             return True, f"「{group['text']}」已展开", group
@@ -813,6 +936,29 @@ def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG,
             if count == 0 and any_child is None:
                 return True, (
                     f"「{group['text']}」已展开（分组下无任务）"), group
+            # 分组贴列表底边：子行被截在可视区外（任务多时分组靠底），
+            # 先向下滚动把子行露出来，别误判缺子行反复折叠/重展开
+            # （2026-12-31 实机 300环「历练征程」贴底读不到）
+            if _near_list_bottom(panel, group):
+                child2, group2, nsc = _scroll_to_child(
+                    win, keyword, child_keyword, prefix=prefix,
+                    abort_check=abort_check)
+                if child2 is not None:
+                    log(f"{prefix}向下滚动 {nsc} 次后找到"
+                        f"「{child_keyword}」子行", "SYS")
+                    return True, f"「{group2['text']}」已展开", group2
+                if nsc > 0 and group2 is not None:
+                    # 滚动后分组行上移：按当前帧刷新分组/图标位置
+                    rows, bgr, _img, panel = _read_list(win)
+                    g_now = find_group_row(rows or [], keyword)
+                    if g_now is not None:
+                        if first_child_row(
+                                rows, g_now, child_keyword) is not None:
+                            return True, f"「{g_now['text']}」已展开", g_now
+                        group = g_now
+                        _st, new_pt, _sc = group_expanded_state(
+                            bgr, group["rect"])
+                        pt = new_pt if new_pt is not None else pt
             # 图标=已展开但缺目标子行：点击图标收起，下一轮重新展开刷新
             # 列表（实机重展开后可读到完整子行；若图标判错、实为折叠态
             # 这次点击正好展开，下一轮即可读到目标子行）
@@ -836,6 +982,7 @@ def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG,
             f"{'折叠' if state == 'collapsed' else '未知态'}图标"
             f" ({click_pt[0]},{click_pt[1]})", "SYS")
         deadline = time.time() + TASK_PANEL_EXPAND_TIMEOUT
+        scrolled = False
         while time.time() < deadline:
             if abort_check is not None and abort_check():
                 return False, "展开分组等待时放弃", None
@@ -848,6 +995,21 @@ def ensure_group_expanded(win, keyword=TASK_PANEL_DEMON_KEYWORD, prefix=TAG,
                 continue
             if first_child_row(rows2, group2, child_keyword) is not None:
                 return True, f"「{group2['text']}」展开成功", group2
+            if child_keyword and not scrolled \
+                    and _near_list_bottom(panel2, group2):
+                # 展开已生效但分组贴底、子行仍在可视区外：向下滚动露出
+                # 子行（2026-12-31 实机：展开后子行落在列表底缘 OCR 外）
+                state2, _pt2, _s2 = group_expanded_state(
+                    bgr2, group2["rect"])
+                if state2 == "expanded":
+                    scrolled = True
+                    child3, group3, nsc = _scroll_to_child(
+                        win, keyword, child_keyword, prefix=prefix,
+                        abort_check=abort_check)
+                    if child3 is not None:
+                        log(f"{prefix}向下滚动 {nsc} 次后找到"
+                            f"「{child_keyword}」子行", "SYS")
+                        return True, f"「{group3['text']}」展开成功", group3
         if child_keyword:
             last_info = (f"「{group['text']}」点击后未出现"
                          f"「{child_keyword}」子任务行")

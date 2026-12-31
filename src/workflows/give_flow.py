@@ -714,6 +714,12 @@ def _grid_points():
 # 同类卡（「五叶属性卡」）照常悬停读提示框复核，不漏交。判定函数由
 # 任务侧传入（items.alias_catalog_possible），本模块只负责按点跳过。
 CATALOG_EXCLUDE_THRESHOLD = 0.9
+# 目录登记了专用阈值（数量角标模板：摄妖香/珍兽丹 0.69，实测渲染 0.79
+# 起步、同屏噪声 ≤0.52）时，在背包格排除里用的下限：0.9 永远排除不掉
+# 这些格子（实测摄妖香 0.816）→ 每轮逐格悬停（2026-12-31 用户：11~14
+# 级装备仍悬停摄妖香）；取 0.75 比查找阈值严一档（宁可多悬停）又能覆盖
+# 0.79 起的真实渲染。
+BAG_COVER_REGISTERED_THRESHOLD_FLOOR = 0.75
 CATALOG_CELL_TOLERANCE = 12   # 图标命中中心与格中心的最大偏差（像素）
 # 空格子跳过：只跳确定是纯底色的格子（给与面板格底色与背包/双选一面板
 # 同款 (32,28,0)，采样 ±16px 不碰 45px 格距的格子边框）。颜色不符时
@@ -845,12 +851,15 @@ BAG_CELL_CROP = item_catalog.BAG_CELL_CROP
 BAG_CELL_COVER_THRESHOLD = 0.95
 
 
-def bag_cover_points(bgr, family, names=(), region=None):
+def bag_cover_points(bgr, family, names=(), region=None, baby_cover=False):
     """背包物品格：同帧高置信认出非候选类别已登记物品的命中点。
 
     返回 [(score, x, y), ...]（分数降序）。region 为背包物品格搜索带。
     family：候选类别（如「炼妖石」）——同类别条目是候选，不作排除证据；
     宝宝装备同族图标高度相似，同样不参与（同 _nonfamily_cover_points）。
+    baby_cover=True：允许宝宝装备模板也作排除证据——仅用于目标类别
+    明确不是宝宝装备的扫描（如 300环「11~14级装备」找人物装备，宝宝
+    装备等级 1-2 必不达标，2026-12-31 用户：已录入模板不该再逐格悬停）。
     整格截图模板（item_bag_*.png）用中心图标区 + 0.95 阈值；其余已登记
     图标本身已是裁好的物品图标，沿用 0.9（与给与面板排除一致）。
     """
@@ -861,13 +870,17 @@ def bag_cover_points(bgr, family, names=(), region=None):
         # 未分类条目（category=""），否则自动录入的全部已登记物品都被
         # 当候选族排除出 cover，逐格悬停白耗（2026-12-30 诊断宝宝装备）。
         if (family and entry.category == family) \
-                or entry.category == "宝宝装备":
+                or (entry.category == "宝宝装备" and not baby_cover):
             continue
         if names and ({entry.name} | set(entry.aliases or ())) & names:
             continue
         crop = item_catalog.icon_match_crop(entry.icon)
         if crop is not None:
             threshold = BAG_CELL_COVER_THRESHOLD
+        elif entry.threshold > 0:
+            # 数量角标模板（摄妖香/珍兽丹）：用目录登记阈值（设 0.75 下限）
+            threshold = max(float(entry.threshold),
+                            BAG_COVER_REGISTERED_THRESHOLD_FLOOR)
         else:
             threshold = CATALOG_EXCLUDE_THRESHOLD
         for score, x, y in game_map.match_frame_all(

@@ -96,14 +96,16 @@ TOOLTIP_UP = 330
 TOOLTIP_DOWN = 45
 # 装备判定（用户 2026-11-29：背包第五格都是装备，采集没有意义）
 # 人物装备提示框带【装备部位】/【品质】等字段；召唤兽（孩子）装备没有这些
-# 字段，识别标志是描述行的「宝宝的…」或「性别要求：男/女/无」+「等级：N级」
-# （2026-11-29 可乐可口实机：帽子/鞋子/扇子有性别要求，乐器类「宝螺筝」没有
-# 性别要求、只有「宝宝的乐器…」，只认性别要求会漏判）。宝宝装备**要录入**
-# （300环「找到N级宝宝装备」等级给与环需要），但要登记为 items.py 手写条目
-# category="宝宝装备"、attr_value=等级——本工具不自动写 items.py，只提示
-# （裁片存预览目录供登记取用）。
+# 字段，识别标志是描述行的「宝宝的…」/「宝宝读的书…」或「性别要求：男/
+# 女/无」+「等级：N级」（2026-11-29 可乐可口实机：帽子/鞋子/扇子有性别
+# 要求，乐器类「宝螺筝」没有性别要求、只有「宝宝的乐器…」；2026-12-31
+# 用户指出「孟子」：书类宝宝装备描述是「宝宝读的书，四书之一，…等级：
+# 1级」——没有「宝宝的」字样也没有性别要求，漏判成普通物品）。宝宝装备
+# **要录入**（300环「找到N级宝宝装备」等级给与环需要），但要登记为
+# items.py 手写条目 category="宝宝装备"、attr_value=等级——本工具不自动
+# 写 items.py，只提示（裁片存预览目录供登记取用）。
 CHAR_EQUIP_MARKS = ("装备部位", "品质】", "装备角色", "特技】")
-BABY_EQUIP_MARKS = ("宝宝的", "性别要求")
+BABY_EQUIP_MARKS = ("宝宝的", "宝宝读的书", "性别要求")
 BABY_EQUIP_LEVEL_RE = re.compile(r"等级\s*[：:]\s*(\d+)\s*级")
 
 AUTO_KEY_PREFIX = "bag_"
@@ -481,9 +483,12 @@ def _register(records, role, overwrite, dry_run, include_equip=False):
                   f"不逐卷登记）")
             continue
         texts = rec.get("texts", [])
-        bag_category = _bag_category(texts)
         char_equip = any(mark in t for t in texts
                          for mark in CHAR_EQUIP_MARKS)
+        # 人物装备登记 category='人物装备'（2026-12-31）：300环「11~14级
+        # 装备」背包扫描靠类别判定哪些已登记模板仍可能是目标（人物装备
+        # 保留悬停复核等级，其它已登记物品模板直接排除跳过）。
+        bag_category = "人物装备" if char_equip else _bag_category(texts)
         if char_equip:
             stats["equip"] += 1
             if not include_equip:

@@ -354,6 +354,7 @@ def test_run_loop_week_done_dialog_marks_week_and_ends(monkeypatch):
     栏，旧逻辑按追踪消失计完成把 123/300 环链误记完成并写当天进度）→
     退避重试复核，仍失败不计完成、不写当天进度，回主循环等待恢复。"""
     follow_calls, claim_calls = [], []
+    real_probe_chain = sb.probe_chain  # ③的 _prep_run_loop 会打桩 probe_chain
     _prep_run_loop(monkeypatch,
                    ("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成"),
                    follow_calls, claim_calls)
@@ -449,6 +450,68 @@ def test_run_loop_week_done_dialog_marks_week_and_ends(monkeypatch):
     assert sb._RING_STATE["active"] is False
     assert len(cleared) == 2  # 跟踪前一次 + 结束任务时一次
     assert any(lv == "ERROR" and "结束任务" in m for lv, m in logs)
+
+    # ⑤ 任务多时分组贴列表底边：子行被截在可视区外读不到（2026-12-31
+    #    实机 19:17 江湖历练任务[2] 贴底 → 子行读成「无」）→ _panel_rows
+    #    调 reveal_group_children 向下滚动露出子行
+    real_panel_rows = sb._panel_rows
+    grp_cut = _fake_row("江湖历练任务[2]", (436, 556, 572, 578), 567)
+    ch_rank = _fake_row("急人所急", (452, 577, 520, 597), 588)
+    ch_ring = _fake_row("历练征程", (452, 549, 520, 570), 559)
+    monkeypatch.setattr(
+        sb.task_panel, "scan_list_for",
+        lambda *a, **k: (grp_cut, "当前可见区已找到「江湖历练任务」"))
+    monkeypatch.setattr(sb.task_panel, "read_list_rows",
+                        lambda w: ([grp_cut], "ok"))
+    rev = []
+    monkeypatch.setattr(
+        sb.task_panel, "reveal_group_children",
+        lambda w, kw, prefix="": rev.append(kw) or (
+            [grp_cut, ch_rank, ch_ring], grp_cut, [ch_rank, ch_ring],
+            "向下滚动 1 次后读到子行"))
+    g_row, g_children, pinfo = real_panel_rows(object())
+    assert rev == [sb.TASK_GROUP_KEYWORD]
+    assert [c["text"] for c in g_children] == ["急人所急", "历练征程"]
+    assert "向下滚动 1 次后读到子行" in pinfo
+
+    # ④ 暂停态详情首帧未刷新（空/上一任务残留）→ 轮询重读到暂停详情，
+    #    不得误判 none 触发「本周已领取过」直接结束（2026-12-31 16:16
+    #    实机暂停 191/300 被读成 none 周日提前退出）；详情始终读不到
+    #    有效内容时返回未知（None）交上层重试，也不按 none 处理。
+    clock = [0.0]
+    monkeypatch.setattr(sb.time, "time", lambda: clock[0])
+    monkeypatch.setattr(sb.time, "sleep",
+                        lambda s: clock.__setitem__(0, clock[0] + 1.0))
+    monkeypatch.setattr(sb.task_panel, "open_task_panel",
+                        lambda w, p: (True, "已打开"))
+    monkeypatch.setattr(sb.task_panel, "close_task_panel",
+                        lambda w, p: (True, "已关闭"))
+    monkeypatch.setattr(sb.task_panel, "read_detail_lines_zoom",
+                        lambda w, zoom=2.0: ([], "ok"))
+    monkeypatch.setattr(sb, "log", lambda *a, **k: None)
+    group_row = _fake_row("日江湖历练任务[1]", (436, 539, 569, 562), 550)
+    child_row = _fake_row("历练征程", (450, 559, 519, 581), 570)
+    monkeypatch.setattr(sb, "_panel_rows",
+                        lambda w, p: (group_row, [child_row], "已读取"))
+    monkeypatch.setattr(sb.task_panel, "select_row",
+                        lambda w, row, prefix="": (True, "ok"))
+    monkeypatch.setattr(sb, "_read_ring_from_child",
+                        lambda w, p=sb.TAG: ((191, 300), "ok"))
+    detail_seq = iter([
+        ([], "ok"),  # 首帧空白（切页/选中尚未刷新）
+        ([("任务目的：上一任务残留", (660, 320, 930, 340), 0.99)], "ok"),
+        ([("现在处于暂停状态", (660, 430, 930, 455), 0.99),
+          ("目前环数：191/300", (660, 517, 797, 541), 0.99),
+          ("本周免费暂停次数：2/15", (660, 532, 833, 558), 0.99)], "ok"),
+    ])
+    monkeypatch.setattr(sb.task_panel, "read_detail_lines",
+                        lambda w: next(detail_seq, ([], "ok")))
+    assert real_probe_chain(object()) == ("paused", 191, 300,
+                                          "任务栏状态读取完成")
+    monkeypatch.setattr(sb.task_panel, "read_detail_lines",
+                        lambda w: ([], "ok"))
+    st, ring, total, info = real_probe_chain(object())
+    assert st is None and "详情读取失败" in info
 
 
 # ---- 环数刷新止损（用户 2026-11-28：寻路不刷新 + 战斗中立即放弃） ----
@@ -677,6 +740,27 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
         == "找到一个1-2级宝宝装备(4点雅誉)"
     assert sb.normalize_task_ocr("找到一个12级宝宝装备(4点雅誉)") \
         == "找到一个1-2级宝宝装备(4点雅誉)"
+    # 2026-12-31 实机「1级或2级宝宝支备」：装→支需确定性归一为装备，
+    # 否则 lingli find_item 映射不到周易「一级孩子装备」、无灵力兜底
+    assert sb.normalize_task_ocr("找到一个1级或2级宝宝支备(4点雅誉)") \
+        == "找到一个1-2级宝宝装备(4点雅誉)"
+    assert sb.normalize_task_ocr("找到一个11-14级支备") \
+        == "找到一个11-14级装备"
+    assert lc.find_item("1-2级宝宝支备").name == "一级孩子装备"
+    # 等级类别：庭院路线归一成立时，灵力路线必须同步有周易条目兜底
+    # （未在确定性修复表内的残留脏类别也不得丢掉灵力路线）
+    _lk, _li, _lt, _lent = sb._lingli_craft_key([
+        ("急人所急[江湖历练任务]", (30, 231, 189, 253), 0.99),
+        ("快去找到一个1级或2级宝宝奇备(4点雅誉)，并将其交给村长",
+         (30, 252, 330, 295), 0.99)])
+    assert _lent is not None and _lent.name == "一级孩子装备"
+    # 归一抹平的脏类别（未在确定性修复表内）仍须触发 2x 重识别
+    assert sb._give_level_inexact(
+        "急人所急[江湖历练任务]快去找到一个1-2级宝宝装备(4点雅誉)"
+        "，并将其交给村长") is False
+    assert sb._give_level_inexact(
+        "急人所急[江湖历练任务]快去找到一个1级或2级宝宝奇备(4点雅誉)"
+        "，并将其交给村长") is True
     # 漏字物品名唯一近似恢复（「千年寒」→「千年寒铁」）；歧义不猜
     dropped = ("急人所急[江湖历练任务]快去找到一个千年寒(3点雅誉)"
                "，并将其交给郭小二")
@@ -1105,6 +1189,18 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     assert lv_scan == [("宝宝装备", 1, 2)]
     assert cy_craft == ["1-2级宝宝装备"]
     assert lc_craft == ["一级孩子装备"] and sb._CRAFT_TASK_STATE["done"]
+    # 2026-12-31 实机 OCR「宝宝支备」：归一后必须照常庭院优先 + 灵力
+    # 兜底（脏名称曾使 lingli 路线缺失，灵气不足直接结束任务）
+    lv_scan.clear()
+    cy_craft.clear()
+    lc_craft.clear()
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    dirty_items = [(lv_text.replace("宝宝装备", "宝宝支备"),
+                    (10, 252, 330, 280), 0.99)]
+    sb._courtyard_craft_guard_impl(None, dirty_items, None)
+    assert lv_scan == [("宝宝装备", 1, 2)]
+    assert cy_craft == ["1-2级宝宝装备"]
+    assert lc_craft == ["一级孩子装备"] and sb._CRAFT_TASK_STATE["done"]
     # 恢复后续 ⑨ 依赖的打桩（宝宝装备预检未命中 → 庭院失败 → 灵力兜底）
     monkeypatch.setattr(sb.lingli_craft, "craft_item", fake_lingli)
     monkeypatch.setattr(
@@ -1455,3 +1551,47 @@ def test_lingli_mapping_and_craft_routes(monkeypatch):
     with pytest.raises(sb.GiveItemUnavailable) as ei2:
         sb._choice_craft_fallback(None, offers_one, "殷丞相")
     assert "给与面板无可交物品" in str(ei2.value)
+
+    # ⑩ 庭院灵气明确不够（聚灵台上次读数 + 回灵外推 < 本次所需）→ 跳过
+    #    庭院直接灵力打造（2026-12-31 用户）：单候选与多选一两条路
+    st = {"storage": 940, "cap": 20000, "regen": 600, "at": time.time()}
+    monkeypatch.setattr(sb.courtyard_craft, "_SPIRIT_STATE", st)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_courtyard_craft",
+                        lambda: True)
+    monkeypatch.setattr(sb.settings, "load_sanbaihuan_lingli_craft",
+                        lambda: True)
+    cy_skip, ll_skip = [], []
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda win, name, prefix="":
+                        cy_skip.append(name) or (False, "灵气不足"))
+    monkeypatch.setattr(sb.lingli_craft, "craft_item",
+                        lambda win, name, prefix="":
+                        ll_skip.append(name) or (True, "ok"))
+    monkeypatch.setattr(sb, "log", lambda *a, **k: None)
+    sb._CRAFT_TASK_STATE.update(key=None, done=False, fails=0)
+    sb._courtyard_craft_guard_impl(None, items, None)   # 灵宝天威印 2400
+    assert cy_skip == [] and ll_skip == ["灵宝天威印"]
+    assert sb._CRAFT_TASK_STATE["done"] is True
+    # 多选一（11~14级装备 或 天书卷）：庭院候选都明确不够 → 全部跳过，
+    # 直接灵力候选；庭院 craft_item 一次都不调
+    cy_skip.clear()
+    ll_skip.clear()
+    cands = [
+        (("level", 11, 14, "杨戬"), "11-14级装备", "courtyard"),
+        (("item", "tianshu", "杨戬"), "天书残卷五", "courtyard"),
+        (("lingli", "11级装备", "杨戬"), "11级装备", "lingli"),
+        (("lingli", "天书残卷五", "杨戬"), "天书残卷五", "lingli"),
+    ]
+    ok, _info, label = sb._try_craft_candidates(None, cands, "杨戬")
+    assert ok and label == "灵力打造" and cy_skip == []
+    assert ll_skip == ["11级装备"]
+    # 灵气恢复到够（估算 ≥ 所需）自动回到庭院优先
+    st["storage"] = 5000
+    st["at"] = time.time()
+    cy_skip.clear()
+    ll_skip.clear()
+    monkeypatch.setattr(sb.courtyard_craft, "craft_item",
+                        lambda win, name, prefix="":
+                        cy_skip.append(name) or (True, "ok"))
+    ok2, _info2, label2 = sb._try_craft_candidates(None, cands, "杨戬")
+    assert ok2 and label2 == "庭院打造" and cy_skip == ["11-14级装备"]

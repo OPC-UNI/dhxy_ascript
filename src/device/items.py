@@ -60,7 +60,7 @@ class ItemDef:
     icon: str
     storage: str = BAG
     note: str = ""
-    category: str = ""      # 游戏内类别（如「炼妖石」「宝宝装备」），类别型给与用
+    category: str = ""      # 游戏内类别（如「炼妖石」「宝宝装备」「人物装备」），类别型给与/等级装备扫描用
     attr_value: int = 0     # 类别型给与的数值属性：炼妖石=图标角标「+N」，
                             # 宝宝装备=装备等级；0=未登记
     aliases: tuple = ()     # 任务文案 OCR 变体（如「天外石」= 天外飞石）
@@ -103,7 +103,7 @@ ITEMS = {
     "xianglian": ItemDef(
         "xianglian", "水晶珠链", "fuzhuangdian_xianglian.png", BAG,
         "五环购买/给与（服装店 2 级装备；背包/给与面板模板 1.00）",
-        aliases=("项链",)),
+        aliases=("项链",), category="人物装备"),
     "jiuzhuanhuanhuntang": ItemDef(
         "jiuzhuanhuanhuntang", "九转还魂汤",
         "kezhan__jiuzhuanhuanhuntang.png", BAG, "客栈给与-苏巧儿"),
@@ -308,6 +308,14 @@ ITEMS = {
         "zhuangzi", "庄子", "item_zhuangzi.png", BAG,
         "300环给与-宝宝装备（1级，用户 2026-11-27 提供 46x47）",
         category="宝宝装备", attr_value=1),
+    # 2026-12-31 长相思背包采集：提示框「宝宝读的书，四书之一，…等级：
+    # 1级」——书类宝宝装备没有「性别要求」，描述是「宝宝读的书」不是
+    # 「宝宝的…」，采集脚本旧判据漏判成普通物品（用户指出）。48x48 格子
+    # 截图（含底色），阈值同其它背包采集宝宝装备 0.8。
+    "mengzi": ItemDef(
+        "mengzi", "孟子", "item_mengzi.png", BAG,
+        "300环给与-宝宝装备（1级，2026-12-31 长相思背包采集）",
+        category="宝宝装备", attr_value=1, threshold=0.8),
     "cubuyi": ItemDef(
         "cubuyi", "粗布衣", "item_cubuyi.png", BAG,
         "300环给与-宝宝装备（1级，用户 2026-11-27 提供 47x47）",
@@ -576,6 +584,24 @@ _ACCESSORY_CANON = "三级不可培养配饰"
 def normalize_accessory_ocr(text):
     """300环 佩饰盒子/不可培养配饰 名称 OCR 归一（级别一律三级）。"""
     return _ACCESSORY_OCR_RE.sub(_ACCESSORY_CANON, text or "")
+
+
+# 300环 装备/宝宝装备 名称 OCR 抖动归一：2026-12-31 实机追踪把「1级或2级
+# 宝宝装备」的「装」读成「支」（「1-2级宝宝支备」）。脏名称让 lingli
+# find_item（只认「宝宝装备/孩子装备/装备」子串）映射不到周易「一级孩子
+# 装备」，庭院灵气不足时没有灵力兜底路线，直接把任务判成无法提交物品。
+# 「装」之后的错字（装各/装倍/装背/装被/装支）与「宝宝/孩子/数字级」后
+# 的残缺形态（宝宝支备/宝宝备/宝宝装/1级支备）一律确定性命名为「装备」。
+_EQUIP_OCR_RE = re.compile(r"装[各倍背被支]")
+_EQUIP_TAIL_OCR_RE = re.compile(
+    r"(宝宝|孩子|(?:\d+\s*-\s*)?\d+\s*级)\s*"
+    r"(?:装备|装(?!备)|[各倍背被支]?备)")
+
+
+def normalize_equip_ocr(text):
+    """300环 装备/宝宝装备 名称 OCR 归一（错字/缺字 → 「装备」）。"""
+    t = _EQUIP_OCR_RE.sub("装备", text or "")
+    return _EQUIP_TAIL_OCR_RE.sub(r"\1装备", t)
 
 
 TASK_ALIAS_PATTERNS = {

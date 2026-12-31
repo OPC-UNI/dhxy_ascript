@@ -14,6 +14,9 @@ import numpy as np
 from src.workflows import courtyard_craft as cc
 from src.workflows import follow as fw
 
+# _patch_courtyard_entry 会把 cc._log_spirit_info 打桩；保留真实函数供 ⑨ 用
+_REAL_LOG_SPIRIT_INFO = cc._log_spirit_info
+
 
 class _Win:
     def __init__(self):
@@ -146,13 +149,66 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
     assert nf == [(100, 200)]
     assert ("item_bag_5295acc7.png", 0.95,
             cc.item_catalog.BAG_CELL_CROP) in seen
+    # 2026-12-31 用户：11~14级装备扫描不能把已录入的模板也逐格检查。
+    # possible 只保留已登记人物装备（悬停复核等级）；其它普通已登记物品
+    # 与宝宝装备（baby_cover=True，目标必不是宝宝装备）都作排除证据。
+    poss = {e.name for e in cc.item_catalog.ITEMS.values()
+            if e.category == "人物装备"}
+    assert {"水晶珠链", "夜魔斗篷", "神行靴"} <= poss
+    seen2 = []
+
+    def _fake_match_all2(bgr, icon, threshold=0.8, region=None, crop=None):
+        seen2.append(icon)
+        hits = {
+            "item_bag_54407eea.png": (0.99, 100, 200),  # 玫瑰仙叶（普通）
+            "item_zhuangzi.png": (0.99, 150, 200),      # 庄子（宝宝装备）
+            "item_bag_f85ef965.png": (0.99, 200, 200),  # 夜魔斗篷（人物装备）
+        }
+        return [hits[icon]] if icon in hits else []
+
+    monkeypatch.setattr(cc.game_map, "match_frame_all", _fake_match_all2)
+    pts2 = cc.give_flow.bag_cover_points("bgr", "", poss,
+                                         region=(0, 0, 300, 300),
+                                         baby_cover=True)
+    assert {(x, y) for _s, x, y in pts2} == {(100, 200), (150, 200)}
+    assert "item_bag_54407eea.png" in seen2 and "item_zhuangzi.png" in seen2
+    assert "item_bag_f85ef965.png" not in seen2  # 人物装备保留悬停
+    # 数量角标模板（摄妖香 0.69：实测渲染 0.79 起步）按登记阈值（0.75
+    # 下限）参与排除，否则 0.816<0.9 永远排除不掉 → 每轮逐格悬停
+    tinfo = {}
+
+    def _fake_match_all3(bgr, icon, threshold=0.8, region=None, crop=None):
+        if icon == "sheyaoxiang.png":
+            tinfo["threshold"] = threshold
+            return [(0.82, 82, 593)]
+        return []
+
+    monkeypatch.setattr(cc.game_map, "match_frame_all", _fake_match_all3)
+    pts3 = cc.give_flow.bag_cover_points("bgr", "", poss,
+                                         region=(0, 0, 300, 300),
+                                         baby_cover=True)
+    assert tinfo["threshold"] == \
+        cc.give_flow.BAG_COVER_REGISTERED_THRESHOLD_FLOOR
+    assert pts3 and pts3[0][1:] == (82, 593)
+    caps = []
+
+    def _fake_scan_lines_slots(win, accept, possible, tag,
+                               baby_cover=False):
+        caps.append((possible, baby_cover))
+        return False, "", [], 0, "已扫 1 个储物格"
+
+    monkeypatch.setattr(cc, "_scan_lines_slots", _fake_scan_lines_slots)
+    monkeypatch.setattr(cc.bag, "open_bag", lambda win: (True, "ok"))
+    monkeypatch.setattr(cc.bag, "close_bag", lambda win: (True, "ok"))
+    found, _info = cc.bag_has_level(None, 11, 14)
+    assert found is False and caps == [(poss, True)]
     # 全格悬停扫描确实跳过 cover 命中的格中心
     hovers = []
     monkeypatch.setattr(cc.bag, "find_bag_box", lambda win: (100, 100))
     monkeypatch.setattr(cc.bag, "bag_empty_cells", lambda img, anchor: [])
     monkeypatch.setattr(cc.give_flow, "bag_cover_points",
-                        lambda bgr, fam, names=(), region=None:
-                        [(0.99, 155, 274)])
+                        lambda bgr, fam, names=(), region=None,
+                        baby_cover=False: [(0.99, 155, 274)])
     monkeypatch.setattr(cc.give_flow, "read_tooltip_lines",
                         lambda win, pt, **k: hovers.append(pt) or [])
     found, hit, tried, skipped = cc._scan_lines_slot(
@@ -189,6 +245,55 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
         lambda *a, **k: (False, "切换 5 个储物格后仍未找到"))
     found, info = cc.bag_has_accessory(None)
     assert found and alias_scans == [1] and "背包找到类名" in info
+
+    # ⑧ 打造面板关闭：Esc 关不掉时必须点右上角 X（2026-12-31 实机灵气
+    #    不足失败后连按 Esc 面板仍在，转灵力打造时面板残留）：X 相对
+    #    打造按钮中心偏移 (41,-306)，实机按钮 (803,565) → X (844,259)
+    x_clicks = []
+    monkeypatch.setattr(cc.game_map, "bgr_frame", lambda img: img)
+    monkeypatch.setattr(cc.game_map, "best_match_np",
+                        lambda bgr, icon, region=None: (1.0, (803, 565)))
+    monkeypatch.setattr(cc, "human_click",
+                        lambda w, x, y: x_clicks.append((x, y)))
+    monkeypatch.setattr(cc, "log", lambda *a, **k: None)
+    assert cc._click_panel_close(_Win()) is True
+    assert x_clicks == [(844, 259)]
+    # Esc 后仍可见 → 点 X；X 后面板消失才判关闭
+    monkeypatch.setattr(cc.time, "sleep", lambda _s: None)
+    esc = []
+    monkeypatch.setattr(cc, "_send_esc", lambda w: esc.append(1))
+    monkeypatch.setattr(cc, "_click_panel_close",
+                        lambda w: x_clicks.append("x") or True)
+    vis = iter([True, True, True, True, True, False, False])
+    monkeypatch.setattr(cc, "_panel_visible", lambda w: next(vis))
+    assert cc._close_panel(_Win()) is True
+    assert esc == [1] and x_clicks[-1] == "x"
+
+    # ⑨ 聚灵台灵气读数缓存（2026-12-31 用户：明确灵气不够直接灵力打造；
+    #    回灵 150~600/小时，对话框可读到当前值）
+    st = {"storage": None, "cap": 20000, "regen": 150, "at": 0.0}
+    monkeypatch.setattr(cc, "_SPIRIT_STATE", st)
+    assert cc.spirit_known_insufficient(1000) is False  # 无读数不跳过
+    monkeypatch.setattr(cc, "_log_spirit_info", _REAL_LOG_SPIRIT_INFO)
+    storage = cc._log_spirit_info([
+        ("聚灵台的灵气储存量：940/20000", (0, 0, 1, 1), 0.99),
+        ("每小时回灵：600/600", (0, 0, 1, 1), 0.99)])
+    assert storage == 940 and st["regen"] == 600
+    assert cc.spirit_known_insufficient(1000) is True
+    assert cc.spirit_known_insufficient(900) is False
+    note = cc.spirit_insufficient_note(1000)
+    assert "所需 1000" in note and "可回够" in note
+    # 回灵 600/h：30 分钟后 ≈ 1240 ≥ 1000 → 自动回庭院尝试
+    st["at"] -= 1800
+    assert cc.spirit_known_insufficient(1000) is False
+    assert cc.spirit_insufficient_note(1000) == ""
+    # 回灵读不到取 150/h 下限；越界值夹到 150~600
+    cc._note_spirit_reading(500, 20000, None)
+    assert st["regen"] == cc.SPIRIT_REGEN_MIN
+    cc._note_spirit_reading(500, 20000, 999)
+    assert st["regen"] == cc.SPIRIT_REGEN_MAX
+    cc._note_spirit_reading(500, 20000, 10)
+    assert st["regen"] == cc.SPIRIT_REGEN_MIN
 
 
 def test_wait_progress_done_requires_two_absent_frames(monkeypatch):

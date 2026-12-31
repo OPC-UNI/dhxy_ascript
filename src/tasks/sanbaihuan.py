@@ -207,6 +207,16 @@ def _panel_rows(win, prefix=TAG):
     group = task_panel.find_row(rows, TASK_GROUP_KEYWORD,
                                 require_group=True) or row
     children = task_panel.child_rows(rows, group)
+    if not children:
+        # 任务多时分组行可能贴列表底边、子行被截在可视区外读不到
+        # （2026-12-31 实机 江湖历练任务[2] 贴底判成「子行 无」）：
+        # 分组已展开且贴底时向下滚动露出子行
+        rows2, group2, children2, dinfo = task_panel.reveal_group_children(
+            win, TASK_GROUP_KEYWORD, prefix=prefix)
+        if group2 is not None:
+            group, children = group2, children2
+            if children:
+                info = f"{info}；{dinfo}"
     return group, children, f"已读取日常活动列表：{info}"
 
 
@@ -359,6 +369,52 @@ def _panel_detail_text(items):
     """任务详情 OCR 行 → 拼接文本（低置信度行剔除）。"""
     return "".join(t for t, _r, s in (items or [])
                    if s >= task_panel.TASK_PANEL_MIN_OCR_SCORE)
+
+
+# 300环详情内容特征词：用于确认右侧详情已刷新为 300环（区别于切页/
+# 选中行瞬间残留的其它任务详情或空帧）。暂停/无任务两种详情都来自
+# 同一任务说明（百年前萧家先祖…300环…萧举人）与任务状态段。
+RING_DETAIL_CONTEXT = ("萧家", "萧举人", "300环", "江湖历练", "历练征程",
+                       "契约录", "百兽", "灵兽真言", "目前环数", "暂停")
+
+
+def _read_detail_settled(win, deadline_s=None):
+    """选中分组行后轮询任务详情，直到读到暂停判据或稳定的 300环 详情。
+
+    2026-12-31 16:16 实机：选中行后只读一次详情，切页/选中瞬间右侧
+    仍为空白或上一任务详情 → 无「目前环数/暂停」被误判 none → 误走
+    「本周已领取过300环」直接结束（实际暂停 191/300）。改为轮询重读
+    （最长 RING_DETAIL_TIMEOUT），1x 始终无结论时 2x 放大复核一次。
+    返回 (detail_text, settled)：settled=False 表示始终没读到有效
+    300环 详情，调用方不得按 none 处理。
+    """
+    deadline = time.time() + (RING_DETAIL_TIMEOUT if deadline_s is None
+                              else deadline_s)
+    last = ""
+    while True:
+        items, _info = task_panel.read_detail_lines(win)
+        text = _panel_detail_text(items)
+        if any(n in text for n in PAUSED_DETAIL_NEEDLES):
+            return text, True
+        if text:
+            same = text == last
+            last = text
+            # 有 300环特征且连续两次读数一致（详情刷新完成，确为无任务）
+            if same and any(n in text for n in RING_DETAIL_CONTEXT):
+                return text, True
+        if time.time() >= deadline:
+            break
+        time.sleep(RING_DETAIL_POLL)
+    try:
+        zitems, _zinfo = task_panel.read_detail_lines_zoom(win)
+    except Exception:  # noqa: BLE001 —— 放大识别失败按无结论处理
+        zitems = None
+    ztext = _panel_detail_text(zitems)
+    if any(n in ztext for n in PAUSED_DETAIL_NEEDLES):
+        return ztext, True
+    if any(n in ztext for n in RING_DETAIL_CONTEXT):
+        return ztext, True
+    return (ztext or last), False
 
 
 def _read_ring_from_child(win, prefix=TAG, abort_check=None):
@@ -536,11 +592,16 @@ def probe_chain(win, prefix=TAG):
             # 选中行）；已展开时这次点击会把分组折叠，paused 分支随后由
             # _read_ring_from_child 重新展开，不做额外处理。
             task_panel.select_row(win, group, prefix)
-            detail_items, _dinfo = task_panel.read_detail_lines(win)
-            detail_text = _panel_detail_text(detail_items)
+            detail_text, settled = _read_detail_settled(win)
             detail_read = True
             state = chain_state_in_rows(group["text"], child_texts,
                                         detail_text)
+            if state == "none" and not settled:
+                # 详情未刷新/读不到有效内容：不能按「无任务」处理（每周
+                # 限制会据此误判本周已领取直接结束），交上层稍后重试
+                log(f"{prefix}任务详情未读到有效内容（可能仍在刷新），"
+                    "状态不确定，稍后重试", "WARN")
+                return None, None, None, "任务栏详情读取失败"
         # 暂停计数（本周免费暂停次数 X/15）：与状态判定同一份分组详情，
         # 读到即刷新；周号随读数记录，跨周后旧值不参与续跑限制判定。
         pause = parse_pause_count(detail_text)
@@ -2008,13 +2069,14 @@ _GIVE_ITEM_RE = re.compile(r"找到\s*(?:一个)?\s*([^，,（(]+)")
 # 读错就原地卡死）。结构词类错误在文本层直接确定性修复：数字区间漏
 # 分隔符/分隔符读错（「1114级装备」→「11-14级装备」、「912属性」→
 # 「9-12属性」）、漏「级」（「11-14装备」→「11-14级装备」）、「装备」
-# 读成「装各/装倍/装背/装被」、宝宝装备只可能 1-2 级（「12级宝宝装备」
-# →「1-2级宝宝装备」）。物品专名另走 _resolve_item_name_ocr 唯一近似恢复。
+# 读成「装各/装倍/装背/装被/支备」等（item_catalog.normalize_equip_ocr，
+# 2026-12-31 实机「1级或2级宝宝支备」→「1-2级宝宝装备」）、宝宝装备
+# 只可能 1-2 级（「12级宝宝装备」→「1-2级宝宝装备」）。物品专名另走
+# _resolve_item_name_ocr 唯一近似恢复。
 _OCR_FULLWIDTH_DIGITS = str.maketrans(
     "０１２３４５６７８９級裝備巻", "0123456789级装备卷")
 _OCR_RANGE_SEP = r"[~～〜—–－−﹣至到或和及、,，.。·…/／|｜一\-]"
 _OCR_RANGE_RUN = rf"(?:{_OCR_RANGE_SEP}\s*)+"
-_OCR_EQUIP_OCR_RE = re.compile(r"装[各倍背被]")
 _OCR_ATTR_WORD_RE = re.compile(r"属[姓性往]")
 _OCR_RANGE_JI_RE = re.compile(
     rf"(\d+\s*{_OCR_RANGE_RUN}\d+)\s*[及极](?!\s*级)")
@@ -2091,7 +2153,7 @@ def normalize_task_ocr(text):
     t = item_catalog.normalize_accessory_ocr(t)
     if not t:
         return t
-    t = _OCR_EQUIP_OCR_RE.sub("装备", t)
+    t = item_catalog.normalize_equip_ocr(t)
     t = _OCR_ATTR_WORD_RE.sub("属性", t)
     t = _OCR_RANGE_JI_RE.sub(r"\1级", t)
     t = _OCR_RANGE_BETWEEN_RE.sub(_ocr_pair_level, t)
@@ -2446,6 +2508,15 @@ def _lingli_craft_key(items, text=None):
         return None, "", "", None
     entry = lingli_craft.find_item(item) or lingli_craft.find_item(text)
     if entry is None:
+        # 等级类别兜底：庭院路线经 parse_required_level_item 归一类别
+        # （含「宝宝」即宝宝装备），与 find_item 的裸子串匹配不对称——
+        # 2026-12-31 实机「1-2级宝宝支备」庭院路线成立、灵力路线却缺失，
+        # 灵气不足时无从兜底。用户规则：300环不会出现庭院/灵力都无法打造
+        # 的物品，故等级解析成立时按归一类别补找周易条目。
+        lvl = parse_required_level_item(text)
+        if lvl is not None:
+            entry = lingli_craft.find_item(f"{lvl[0]}-{lvl[1]}级{lvl[2]}")
+    if entry is None:
         return None, "", "", None
     key = ("lingli", norm_text(entry.name), norm_text(target))
     return key, item, target, entry
@@ -2671,7 +2742,16 @@ def _courtyard_craft_guard_impl(win, items, img_np):
         log(f"{TAG}背包预检：{binfo}", "INFO")
     routes = []
     if cy_key is not None:
-        routes.append(("courtyard", name))
+        skip_note = ""
+        if ll_entry is not None:
+            # 2026-12-31 用户：上次聚灵台读数外推明确灵气不够本次所需，
+            # 直接走灵力打造，不再每环白跑一趟庭院才发现「灵气不足」
+            skip_note = courtyard_craft.spirit_insufficient_note(
+                item_catalog.courtyard_craft_cost(name))
+        if skip_note:
+            log(f"{TAG}{skip_note}，跳过庭院打造直接走灵力打造", "SYS")
+        else:
+            routes.append(("courtyard", name))
         if ll_entry is not None:
             routes.append(("lingli", ll_entry.name))
     else:
@@ -2695,7 +2775,8 @@ def _courtyard_craft_guard_impl(win, items, img_np):
                         f"{COURTYARD_CRAFT_RETRY_GAP:.0f}s 后重试", "WARN")
                     time.sleep(COURTYARD_CRAFT_RETRY_GAP)
         else:
-            tip = "庭院打造失败，改走" if cy_key is not None else ""
+            tip = ("庭院打造失败，改走"
+                   if any(r[0] == "courtyard" for r in routes) else "")
             log(f"{TAG}任务需要可打造物品「{name}」{_target_note(target)}，"
                 f"{tip}老君丹房灵力打造「{craft_name}」", "SYS")
             for attempt in range(1, COURTYARD_CRAFT_ATTEMPTS + 1):
@@ -3847,7 +3928,7 @@ def _give_attr_name_inexact(text):
 
 
 def _give_level_inexact(text):
-    """等级类别给与的类别是否查不到登记（OCR 掉/错字 → 2x 重识别）。
+    """等级类别给与的类别是否有 OCR 抖动（→ 2x 重识别校正）。
 
     与 _give_attr_name_inexact 同法：宝宝装备被读成「宝宝备」时由
     _normalize_level_category 归一，但更隐蔽的变体（丢「宝宝」等）仍会
@@ -3855,15 +3936,24 @@ def _give_level_inexact(text):
     对不上任何提示行，永远给不出去，2026-12-09 实机）。类别查不到登记
     先 2x 校正文案。裸「装备」（「11~14级装备」）是合法的未登记类别
     （候选按提示框等级行区间判定，不依赖目录），不触发重识别。
+
+    2026-12-31 实机「1级或2级宝宝支备」：_normalize_level_category 把
+    任何含「宝宝」的类别都归一到已登记的「宝宝装备」，旧检查只看归一
+    后的类别 → 误判「精确」不触发 2x，脏名称一路带到灵力打造映射失败。
+    原始类别本身也须是登记类别（或「孩子装备」别名）才算精确，被归一
+    兜底抹平的脏类别同样触发 2x 复核。
     """
     text = text or ""
     offers = task_info.parse_give_offers(text) or [None]
     for offer in offers:
-        level = parse_required_level_item(offer.name if offer is not None
-                                          else text)
+        src = offer.name if offer is not None else text
+        level = parse_required_level_item(src)
         if level is None or level[2] == "装备":
             continue
-        if not item_catalog.find_by_category(level[2]):
+        m = _LEVEL_ITEM_RE.search(src)
+        raw_cat = (m.group(4) or "").strip() if m else ""
+        if raw_cat not in ("宝宝装备", "孩子装备") \
+                and not item_catalog.find_by_category(raw_cat):
             return True
     return False
 
@@ -4407,8 +4497,18 @@ def _try_craft_candidates(win, candidates, target):
     用户规则：贵的无法打造就打造便宜的。
     """
     last_info, last_label = "", ""
+    has_lingli = any(c[2] == "lingli" for c in candidates)
     for _ck, craft_name, route in candidates:
         label = "灵力打造" if route == "lingli" else "庭院打造"
+        if route == "courtyard" and has_lingli:
+            # 2026-12-31 用户：已知庭院灵气估算不够本次所需 → 跳过该
+            # 庭院候选直接尝试后续灵力打造候选（不再每环白跑聚灵台）
+            note = courtyard_craft.spirit_insufficient_note(
+                item_catalog.courtyard_craft_cost(craft_name))
+            if note:
+                log(f"{TAG}{note}，跳过庭院打造「{craft_name}」，"
+                    f"改走灵力打造", "SYS")
+                continue
         last_label = label
         if route == "courtyard":
             log(f"{TAG}任务需要可打造物品「{craft_name}」"

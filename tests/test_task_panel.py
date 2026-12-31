@@ -245,6 +245,149 @@ def test_read_first_group_task_expands_and_skips_selected_child(monkeypatch):
     assert ok is False and len(clicks) == 3, bad_info
     assert "历练征程" in bad_info
 
+    # 2026-12-31 实机：任务多时分组贴列表底边，展开后子行「历练征程」被
+    # 截在可视区外读不到（日志「子行 无 / 当前环数 未知」）。下面用
+    # 列表区底 611、分组行底 578（余量 33px ≤ 60）复现：
+    panel_b = {"list_region": (436, 317, 641, 611),
+               "detail_region": (660, 317, 947, 611),
+               "list_header": (435, 295, 655, 316),
+               "detail_header": (659, 295, 950, 316)}
+    BOTTOM_PART = _items(
+        ("江湖历练任务[2]", (437, 556, 572, 578)),
+        ("急人所急", (451, 577, 520, 597)),
+    )
+    BOTTOM_FULL = _items(
+        ("江湖历练任务[2]", (437, 507, 572, 529)),
+        ("急人所急", (451, 528, 520, 550)),
+        ("历练征程", (451, 549, 520, 570)),
+    )
+    monkeypatch.setattr(tp, "locate_panel", lambda _b: panel_b)
+    monkeypatch.setattr(tp, "_capture_bgr", lambda _w: (object(), object()))
+
+    # a) 已展开 + 分组贴底：向下滚动 1 次露出子行 → 直接成功，不点图标
+    st = {"scrolled": False, "scrolls": 0}
+
+    def fake_ocr_b(_img, region):
+        if tuple(region) == tuple(panel_b["list_region"]):
+            return list(BOTTOM_FULL if st["scrolled"] else BOTTOM_PART), None
+        return list(DETAIL_ITEMS), None
+
+    def fake_scroll_b(_w, lines, prefix=tp.TAG):
+        st["scrolls"] += 1
+        st["scrolled"] = True
+        return True, f"列表滚动 {lines:+d} 行"
+
+    monkeypatch.setattr(game_map, "ocr_region", fake_ocr_b)
+    monkeypatch.setattr(tp, "group_expanded_state",
+                        lambda _b, _r: ("expanded", (446, 569), (0.97, 0.80)))
+    monkeypatch.setattr(tp, "scroll_list", fake_scroll_b)
+    clicks.clear()
+    ok, info, grp = tp.ensure_group_expanded(
+        object(), "江湖历练任务", child_keyword="历练征程")
+    assert ok and grp is not None and st["scrolls"] == 1 and clicks == [], info
+
+    # b) 折叠态起始：点图标展开后子行仍贴底 → 轮询里滚动露出子行
+    st2 = {"phase": 0, "scrolls": 0}
+    BOTTOM_COLLAPSED = _items(("江湖历练任务[2]", (437, 556, 572, 578)))
+
+    def state_b(_b, _r):
+        return (("collapsed", (446, 569), (0.80, 0.97))
+                if st2["phase"] == 0
+                else ("expanded", (446, 569), (0.97, 0.80)))
+
+    def fake_ocr_c(_img, region):
+        if tuple(region) != tuple(panel_b["list_region"]):
+            return list(DETAIL_ITEMS), None
+        if st2["phase"] == 0:
+            return list(BOTTOM_COLLAPSED), None
+        return list(BOTTOM_FULL if st2["phase"] >= 2
+                    else BOTTOM_PART), None
+
+    def fake_click_c(_w, x, y):
+        clicks.append((x, y))
+        st2["phase"] = 1
+
+    def fake_scroll_c(_w, lines, prefix=tp.TAG):
+        st2["scrolls"] += 1
+        st2["phase"] = 2
+        return True, f"列表滚动 {lines:+d} 行"
+
+    monkeypatch.setattr(game_map, "ocr_region", fake_ocr_c)
+    monkeypatch.setattr(tp, "group_expanded_state", state_b)
+    monkeypatch.setattr(tp, "human_click", fake_click_c)
+    monkeypatch.setattr(tp, "scroll_list", fake_scroll_c)
+    clicks.clear()
+    ok, info, grp = tp.ensure_group_expanded(
+        object(), "江湖历练任务", child_keyword="历练征程")
+    assert ok and grp is not None and clicks == [(446, 569)], info
+    assert st2["scrolls"] == 1
+
+    # c) reveal_group_children（probe_chain 列表判定）：贴底展开但子行全
+    #    读不到 → 滚动 1 次读到子行
+    sr = {"scrolled": False, "scrolls": 0}
+    BOTTOM_GROUP_ONLY = _items(
+        ("江湖历练任务[2]", (437, 556, 572, 578)))
+
+    def fake_ocr_r(_img, region):
+        if tuple(region) == tuple(panel_b["list_region"]):
+            return list(BOTTOM_FULL if sr["scrolled"]
+                        else BOTTOM_GROUP_ONLY), None
+        return list(DETAIL_ITEMS), None
+
+    def fake_scroll_r(_w, lines, prefix=tp.TAG):
+        sr["scrolls"] += 1
+        sr["scrolled"] = True
+        return True, f"列表滚动 {lines:+d} 行"
+
+    monkeypatch.setattr(game_map, "ocr_region", fake_ocr_r)
+    monkeypatch.setattr(tp, "group_expanded_state",
+                        lambda _b, _r: ("expanded", (446, 569), (0.97, 0.80)))
+    monkeypatch.setattr(tp, "scroll_list", fake_scroll_r)
+    _rows_r, group_r, ch_r, rinfo = tp.reveal_group_children(
+        object(), "江湖历练任务")
+    assert sr["scrolls"] == 1 and group_r is not None
+    assert [c["text"] for c in ch_r] == ["急人所急", "历练征程"]
+    assert "向下滚动 1 次后读到子行" in rinfo
+
+    # d) 第一屏没有目标分组（上方分组全展开把列表拉长）：ensure 先滚动
+    #    列表找到分组行再展开（2026-12-31 实机：第一屏只到帮派玩法子项）
+    FIRST_SCREEN = _items(
+        ("常规玩法[7]", (437, 317, 541, 339)),
+        ("五环任务", (451, 336, 520, 358)),
+        ("雁塔除妖[1]", (437, 355, 541, 377)),
+        ("雁塔除妖", (451, 374, 520, 396)),
+        ("帮派玩法[5]", (437, 393, 541, 415)),
+        ("日日勤耕", (451, 412, 520, 434)),
+    )
+    LOWER = _items(
+        ("江湖历练任务[2]", (437, 419, 541, 441)),
+        ("急人所急", (451, 438, 520, 460)),
+        ("历练征程", (451, 457, 520, 479)),
+    )
+    sf = {"pos": "top", "scrolls": []}
+
+    def fake_scroll_d(_w, lines, prefix=tp.TAG):
+        sf["scrolls"].append(lines)
+        if lines < 0:
+            sf["pos"] = "lower"
+        return True, f"列表滚动 {lines:+d} 行"
+
+    def fake_ocr_d(_img, region):
+        if tuple(region) == tuple(panel_b["list_region"]):
+            return list(LOWER if sf["pos"] == "lower"
+                        else FIRST_SCREEN), None
+        return list(DETAIL_ITEMS), None
+
+    monkeypatch.setattr(tp, "scroll_list", fake_scroll_d)
+    monkeypatch.setattr(game_map, "ocr_region", fake_ocr_d)
+    monkeypatch.setattr(tp, "group_expanded_state",
+                        lambda _b, _r: ("expanded", (446, 430), (0.97, 0.80)))
+    clicks.clear()
+    ok, info, grp = tp.ensure_group_expanded(
+        object(), "江湖历练任务", child_keyword="历练征程")
+    assert ok and grp is not None and clicks == [], info
+    assert sf["scrolls"] == [3, -3]  # 先上滚到顶（无变化）再向下找到
+
 
 NO_MARKER_ITEMS = [it for it in EXPANDED_ITEMS if it[0] != "[~]"]
 
