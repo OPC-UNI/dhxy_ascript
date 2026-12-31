@@ -272,7 +272,7 @@ def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300),
     """
     from src.device import map_nav
 
-    _mw_shadu._reset_shadu_state()  # 巡查状态跨用例复位（防前序用例残留）
+    _mw_shadu._reset_shadu_state()  # 搜索状态跨用例复位（防前序用例残留）
 
     def _start(w, map_name, x, y, log_fn=None, on_map_open=None):
         calls.append(("nav", (x, y)))
@@ -298,25 +298,29 @@ def _patch_shadu_search(monkeypatch, calls, pos=("蟠桃园", 300, 300),
                         lambda w, t: (True, "已到达"))
 
 
-def test_shadu_search_and_patrol_pick(monkeypatch):
+def test_shadu_search_and_click_approach(monkeypatch):
     """① 点中文案但未接管：立即返回失败留在本区域，不得继续走远路点。
 
     2026-12-05 死循环回归：点击后角色走到怪旁未进战斗，旧逻辑继续
     下一个路点/冷却后从第 1 路点重走，越走越远。现要求「未接管」
     直接返回 False 交给限频重试，且只发生一次导航与一次点击。
 
-    ② 巡查按蛇形循环序推进：底行不再被全局最近贪心拖到第 56 点。
-    2026-12-16 实机：扫完 y=148 行西端 (6,148) 后，旧全局最近贪心因
-    (6,124)/(6,172) 等距按索引选北，一路向北扫完整张图上半部，底行
-    y=196（(6,196)/(30,196) 覆盖实机怪物 [16,196]）直到第 56/63 点
-    才到。现应从最近网格点起步沿蛇形顺序推进，底行 2 步内到达。
+    ② 固定路点本轮扫完未找到：清空已扫记录、下一轮重新搜索（2026-12-31
+    用户：全图巡查意义不大，去掉网格巡查；固定路点循环搜索不卡死）。
 
-    ③ 扫描 NPC：模板命中不按 Alt+4（玩家名字不会挡住 NPC 本体模板）；
+    ③ 远距点击无响应 → 右键走近 NPC 再重扫重点：2026-12-31 实机
+    「沙都修罗」在屏幕下方 ≈280px，点文案上方 40px 连续 3 轮无反应
+    （人物未起步、无战斗/对话）。点击短时无响应后须右键点 NPC 侧向
+    90px 走近（朝屏幕中间一侧），等走位结束重扫定位后再点，战斗/
+    对话接管才算成功；点击让人物自己起步（自动走近）也等站定重扫再点。
+
+    ④ 扫描 NPC：模板命中不按 Alt+4（玩家名字不会挡住 NPC 本体模板）；
     模板未命中走文字名字 OCR 前才按 Alt+4 隐藏玩家昵称（用户 2026-12-20）。
     """
     calls = []
     order_fn = _mw_shadu._shadu_waypoint_order
     real_scan_npc = _mw_shadu._shadu_scan_npc
+    real_click_verify = _mw_shadu._shadu_click_and_verify
     _patch_shadu_search(monkeypatch, calls,
                         pos=(_mw_shadu.SHADU_MAP, 111, 130), engaged=False)
     # 本用例验证就近优先：站在第 5 路点，重搜应从第 5 路点开始
@@ -326,45 +330,85 @@ def test_shadu_search_and_patrol_pick(monkeypatch):
     ok, info = _mw_shadu._shadu_search_npc(object())
     assert ok is False and "未接管" in info
     assert calls == [("nav", (111, 130)), ("click", (640, 280))]
+    # ② 本轮固定路点全部扫完未找到 → 清空已扫记录（不再切全图巡查）
+    calls.clear()
+    monkeypatch.setattr(_mw_shadu, "_shadu_scan_npc",
+                        lambda w: (None, "模板/文案均未找到"))
+    ok, info = _mw_shadu._shadu_search_npc(object())
+    assert ok is False and "下一轮" in info
+    assert len(calls) == len(_mw_shadu.SHADU_WAYPOINTS)
+    assert _mw_shadu._shadu_waypoint_seen == set()
     monkeypatch.setattr(_mw_shadu, "_shadu_scan_npc", real_scan_npc)
-    # ② 巡查按蛇形循环序推进
-    pts = _mw_shadu._shadu_patrol_points()
-    # 固定路点终点附近切入巡查：最近点起步后沿蛇形推进到底行
-    pos = (_mw_shadu.SHADU_MAP, 33, 171)
-    seen = set()
-    picks = []
-    for _ in range(3):
-        idx, target = _mw_shadu._shadu_patrol_pick(pos, seen)
-        picks.append(target)
-        seen.add(idx)
-        pos = (_mw_shadu.SHADU_MAP, target[0], target[1])
-    assert picks == [(30, 172), (6, 172), (6, 196)]
-    # 整轮按序扫完全部网格点（不重复不遗漏），扫完才返回 None
-    pos = (_mw_shadu.SHADU_MAP, 33, 171)
-    seen = set()
-    order = []
-    while True:
-        idx, target = _mw_shadu._shadu_patrol_pick(pos, seen)
-        if idx is None:
-            break
-        assert idx not in seen
-        order.append(target)
-        seen.add(idx)
-        pos = (_mw_shadu.SHADU_MAP, target[0], target[1])
-    assert len(order) == len(pts) and set(order) == set(pts)
-    # 除整轮回绕那一步外相邻巡查点间距 ≤ 步长（从脚下连续推进不跳图）
-    steps = [max(abs(a[0] - b[0]), abs(a[1] - b[1]))
-             for a, b in zip(order, order[1:])]
-    assert sum(1 for s in steps if s > _mw_shadu.SHADU_PATROL_STEP) <= 1
-    # ③ 模板命中不按 Alt+4；模板未命中才在文字 OCR 前按
+    # ③ 远距点击无响应 → 右键走近 → 重扫 → 再点 → 接管
+    monkeypatch.setattr(_mw_shadu, "_shadu_click_and_verify",
+                        real_click_verify)
     from src.core import app_utils
+    frame = np.zeros((20, 20, 3), np.uint8)
+    win = _FakeWin([frame])
+    win.rect = type("R", (), {"width": 1378})()
+    state = {"battle": False}
+    hits = []
+
+    def _click(win, x, y, button="primary", park=True):
+        hits.append((x, y, button))
+        if button == "primary" and sum(
+                1 for h in hits if h[2] == "primary") == 2:
+            state["battle"] = True
+
+    monkeypatch.setattr(_mw_shadu, "human_click", _click)
+    monkeypatch.setattr(_mw_shadu, "is_in_battle_frame",
+                        lambda bgr: state["battle"])
+    monkeypatch.setattr(_mw_shadu, "dialog_frame_score", lambda bgr: 0.0)
+    monkeypatch.setattr(_mw_shadu.game_map, "read_map_position",
+                        lambda w, img=None: (_mw_shadu.SHADU_MAP, 126, 33))
+    rescans = []
+
+    def _rescan(w):
+        rescans.append(1)
+        return (520, 500), "文案找到「沙都修罗」"
+
+    monkeypatch.setattr(_mw_shadu, "_shadu_scan_npc", _rescan)
+    monkeypatch.setattr(_mw_shadu, "SHADU_CLICK_RESPONSE_WAIT", 0.0)
+    ok, _einfo = _mw_shadu._shadu_click_and_verify(win, (710, 677))
+    assert ok is True and rescans == [1]
+    # 首点左键 NPC → 无响应 → 右键 NPC 左侧 90px（朝屏幕中间一侧）→
+    # 重扫定位 (520,500) → 再点左键 → 战斗接管
+    assert hits == [(710, 677, "primary"), (620, 677, "secondary"),
+                    (520, 500, "primary")]
+    # ③b 点击后人物起步（自动走近）→ 等站定重扫再点（不走近）
+    state2 = {"battle": False, "moved": False, "polls": 0}
+    hits.clear()
+    rescans.clear()
+
+    def _click2(win, x, y, button="primary", park=True):
+        hits.append((x, y, button))
+        state2["moved"] = True
+        if sum(1 for h in hits if h[2] == "primary") == 2:
+            state2["battle"] = True
+
+    def _pos2(w, img=None):
+        if not state2["moved"]:
+            return (_mw_shadu.SHADU_MAP, 126, 33)
+        state2["polls"] += 1
+        if state2["polls"] <= 2:      # 前两轮在走动（位置变化）
+            return (_mw_shadu.SHADU_MAP, 126, 33 + state2["polls"])
+        return (_mw_shadu.SHADU_MAP, 128, 35)   # 站定
+
+    monkeypatch.setattr(_mw_shadu, "human_click", _click2)
+    monkeypatch.setattr(_mw_shadu, "is_in_battle_frame",
+                        lambda bgr: state2["battle"])
+    monkeypatch.setattr(_mw_shadu.game_map, "read_map_position", _pos2)
+    ok, _einfo = _mw_shadu._shadu_click_and_verify(win, (710, 677))
+    assert ok is True and rescans == [1]
+    assert hits == [(710, 677, "primary"), (520, 500, "primary")]
+    # ④ 模板命中不按 Alt+4；模板未命中才在文字 OCR 前按
+    monkeypatch.setattr(_mw_shadu, "_shadu_scan_npc", real_scan_npc)
     events = []
     app_utils.reset_alt4_clear()
     monkeypatch.setattr(
         _mw_shadu.app_utils, "press_alt4_clear",
         lambda win, prefix="": events.append(("alt4", prefix))
         or "已按 Alt+4 完全清屏")
-    frame = np.zeros((20, 20, 3), np.uint8)
     monkeypatch.setattr(_mw_shadu.game_map, "best_match_np",
                         lambda frame, icon, region=None: (0.95, (500, 300)))
     pt, info = _mw_shadu._shadu_scan_npc(_FakeWin([frame]))

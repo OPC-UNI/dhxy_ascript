@@ -56,9 +56,11 @@
    后先查 NPC 本体模板 mingwang_shaduxiuluo（阈值 0.75，命中直接点
    模板中心），未命中再 OCR 世界区域找「沙都修罗」文案（按动态面板
    矩形排除追踪面板同名文案，世界区全宽两段 OCR）→ 找到点击文案上方
-   40px；固定点全部未找到则切换**全图巡查**（2026-12-13 用户规则：
-   按实测坐标包络生成网格，反复巡查整张蟠桃园直到任务完成，不允许
-   卡死），见 SHADU_PATROL_* / _shadu_patrol_step。
+   40px；点击短时无响应（人物未起步、无战斗/对话，距离过远直接点
+   NPC 无效）则右键点 NPC 侧向 90px 走近后重新定位再点（2026-12-31
+   实机）；固定点本轮全部扫完未找到则清空已扫记录、下一轮继续循环
+   搜索（2026-12-31 用户：全图巡查意义不大，去掉网格巡查），见
+   mingwang_shadu._shadu_click_and_verify / _shadu_search_npc。
    五庄封印（仙族，2026-11-10 用户规则 + 2026-11-17 动态元素）：
    追踪面板出现两个「X藏之位」绿字链接（五行任选两个：金/木/水/火/土，
    实机已见 金+土、水+火、火+木），点第一个；到达目的地（位置连续
@@ -173,6 +175,27 @@
    「钓鱼」长按小游戏（复用玄枢钓鱼/客栈愿者上钩同款窗口与
    pochufengyin hold_catch 闭环，失败重走，见
    minigames/mingwang_diaozhe.py）→ 钓鱼成功即任务完成。
+   祸世妖姬（人族，2026-12-31 实机全流程）：看板接取后瑶姬之魂台词
+   「方寸山的菩提祖师预知到了一些事情，去看看有什么能帮忙的吧。」
+   → 追踪点绿字「菩提祖师」自动寻路到方寸大殿 → 菩提祖师两屏三选项
+   对话依次选「过来瞧瞧菩提祖师有什么需要帮忙的？」（DIALOG_OPTION_MAP）
+   与「是瑶姬大人遣我过来帮忙的」→ 无选项台词「那便请少侠去四处巡逻
+   一番，捉拿1只小罗刹鬼姬吧！」点屏推进 → 追踪「到长寿村外(39，13)
+   猎杀1只小罗刹鬼姬。」点坐标链接自动寻路到目标坐标 → 飞行驭器降落
+   → 点地面走位催发暗雷（2×小罗刹鬼姬 + 逃逸的妖魔，battle 线程托管）
+   → 战后角色自白「这下可以向菩提祖师复命了！」→ 追踪面板消失 = 任务
+   完成。状态机见 minigames/mingwang_huoshi.py。
+   受刑星官（仙族，2026-12-31 实机全流程）：看板接取后武尊神台词
+   「昴日星君为保护天牢白虎七宿日夜操劳，你去看看能帮他什么忙吧。」
+   → 追踪点绿字「昴日星君」自动寻路到天宫 → 昴日星君三选项对话选
+   「武尊神遣我过来帮忙一下。」→ 无选项台词「大家都是守护白虎天牢的
+   星君…代为检查六位星官是否有异常之举。」点屏推进 → 追踪「在天牢里
+   找到娄金狗、胃土雉、昴日鸡、毕月乌、觜火猴、参水猿，查看他们是否有
+   异常之举。」（六个星官名都是亮绿下划线链接）→ 逐个点星官链接自动
+   寻路到天牢对应星官：进入战斗 = 找对（失去理智的星官：2×堕魔仙 +
+   失去理智的星官，battle 线程托管）；只弹对话框未进战斗 = 普通星官
+   （无绿字选项纯台词，点屏关闭后换下一个星官链接）→ 战斗结束后任务
+   追踪消失即完成。状态机见 minigames/mingwang_shouxing.py。
 5. 领取后（用户 2026-11-10 规则）：接取后出现对话框——对话框模板
    门控命中则点屏幕中间关闭；任务追踪出现「山河名望」→ 复用
    workflows.follow.follow_task 跟踪到任务完成（每轮点击追踪绿字推进）。
@@ -247,12 +270,14 @@ from ..minigames import (mingwang_diaoyu as diaoyu,
                          mingwang_diaozhe as diaozhe,
                          mingwang_diyu as diyu,
                          mingwang_guishou as guishou,
+                         mingwang_huoshi as huoshi,
                          mingwang_jiamo as jiamo,
                          mingwang_lingligao as lingligao,
                          mingwang_mingdeng as mingdeng,
                          mingwang_renshenguo as renshenguo,
                          mingwang_shadu as shadu,
                          mingwang_shahai as shahai,
+                         mingwang_shouxing as shouxing,
                          mingwang_tiangong as tiangong,
                          mingwang_wuzhuang as wuzhuang,
                          mingwang_zhengxie as zhengxie,
@@ -792,6 +817,24 @@ CLAIM_TASKS = (
     # hold_catch，失败重走；与玄枢钓鱼/客栈愿者上钩同款窗口）→ 成功即
     # 任务完成。小游戏接入见 minigames/mingwang_diaozhe.py。
     {"title": "钓者丹心", "level": "中级"},
+    # 祸世妖姬（人族，2026-12-31 实机全流程标定，一生所爱-子曰·某某人）：
+    # 中级卡片；瑶姬之魂台词推进 → 追踪点绿字「菩提祖师」自动寻路到
+    # 方寸大殿 → 菩提祖师两屏三选项对话选「过来瞧瞧菩提祖师有什么需要
+    # 帮忙的？」/「是瑶姬大人遣我过来帮忙的」→ 无选项台词点屏推进 →
+    # 追踪「到长寿村外(39，13)猎杀1只小罗刹鬼姬。」点坐标链接自动寻路
+    # 到目标坐标 → 飞行驭器降落 → 点地面走位催发暗雷（2×小罗刹鬼姬 +
+    # 逃逸的妖魔，battle 线程托管）→ 战后自白台词 → 追踪消失即任务完成。
+    # 状态机见 minigames/mingwang_huoshi.py。
+    {"title": "祸世妖姬", "level": "中级"},
+    # 受刑星官（仙族，2026-12-31 实机全流程标定，一生所爱-子曰·某某人）：
+    # 中级卡片；武尊神台词推进 → 追踪点绿字「昴日星君」自动寻路到天宫 →
+    # 昴日星君三选项对话选「武尊神遣我过来帮忙一下。」→ 无选项台词点屏
+    # 推进 → 追踪「在天牢里找到娄金狗、胃土雉、昴日鸡、毕月乌、觜火猴、
+    # 参水猿，查看他们是否有异常之举。」逐个点亮绿下划线星官链接：进战斗
+    # = 找对（失去理智的星官，battle 线程托管）；只弹无选项对话框 = 普通
+    # 星官，点屏关闭后换下一个 → 战斗结束追踪消失即完成。状态机见
+    # minigames/mingwang_shouxing.py。
+    {"title": "受刑星官", "level": "中级"},
 )
 
 
@@ -1709,7 +1752,19 @@ DIALOG_OPTION_MAP = {
     # （钓鱼跟大英雄有什么关系？/看我的吧！/还是先做一下心理准备吧！）
     # 选「看我的吧！」→ 弹出钓鱼小游戏窗口（点击后 arm 窗口检测）
     "药园里那些平时没有毒性的药草":"是瑶姬大人遣我过来帮忙的。",
-    "小鱼儿呀小鱼儿":"看我的吧！"
+    "小鱼儿呀小鱼儿":"看我的吧！",
+    # 祸世妖姬（人族，2026-12-31 实机）：方寸大殿菩提祖师开局三选项
+    # （过来瞧瞧菩提祖师有什么需要帮忙的？<山河名望>/剧情任务/久仰久仰）
+    # 选第一项；第二屏三选项（什么是一梦百日/是瑶姬大人遣我过来帮忙的/
+    # 我路过，溜达溜达）选第二项（与钓者丹心翠花同选项文案，游戏原文
+    # 无句号，按子串匹配）
+    "要善于从最简单的事情中":"过来瞧瞧菩提祖师有什么需要帮忙的？",
+    "少侠为我人族立下诸多功劳":"是瑶姬大人遣我过来帮忙的",
+    # 受刑星官（仙族，2026-12-31 实机）：天宫昴日星君开场三选项（星官为何
+    # 受罚？/武尊神遣我过来帮忙一下。/我路过，溜达溜达。）选第二个 →
+    # 无选项台词「大家都是守护白虎天牢的星君…代为检查六位星官是否有
+    # 异常之举。」（DIALOG_SKIP_TEXTS 点屏推进）
+    "这么多年，那几位星官":"武尊神遣我过来帮忙一下。"
 }
 
 # ---- 点击屏幕中间推进的对话（同玄枢轶闻/客栈的跳过对话表机制）----
@@ -1753,6 +1808,13 @@ DIALOG_SKIP_TEXTS = {
     # 兰若寺大师姐的无选项交代台词（实测全白字，屏幕中心 (689,415) 落在
     # 第二行正文上点屏即关；鬼水/回放对话由状态机 mingwang_mingdeng 处理）
     "我兰若寺湖水能缓和业火之力": 1,
+    # 祸世妖姬（人族，2026-12-31 实机）：菩提祖师交代猎杀任务的无选项
+    # 台词（点屏推进后追踪切换为猎杀文案）；战斗胜利后的角色自白台词
+    # 「这下可以向菩提祖师复命了！」（无选项，点屏关闭后任务完成）
+    "那便请少侠去四处巡逻一番": 1,
+    "这下可以向菩提祖师复命了": 1,
+    # 受刑星官（仙族，2026-12-31 实机）：昴日星君交办台词（无选项）
+    "大家都是守护白虎天牢的星君": 1,
 }
 
 
@@ -1845,7 +1907,12 @@ def _handle_dialog_options(win, items, img_np):
     奇遇状态机（追踪「前往老君丹房门口」→ 到达天宫(13,99) → 任务储物格
     用偷丹葫芦 → 「魔取仙丹」顺序解封小游戏）、蛟魔复仇暗雷战斗状态机
     （追踪「请在<地图>仔细搜查（暗雷战斗）」→ 到达目标地图后降落）、
-    沙都修罗搜索状态机（追踪文案触发 → 蟠桃园固定路点/全图巡查找 NPC）与星魂归位
+    祸世妖姬状态机（追踪「到<地图>(X,Y)猎杀1只小罗刹鬼姬」→ 到达目标
+    坐标降落 → 走位催发暗雷战斗，minigames/mingwang_huoshi）、
+    受刑星官状态机（追踪「在天牢里找到…查看他们是否有异常之举」→ 逐个
+    点星官链接：进战斗=找对，只弹对话框=普通星官关闭后换下一个，
+    minigames/mingwang_shouxing）、
+    沙都修罗搜索状态机（追踪文案触发 → 蟠桃园固定路点找 NPC）与星魂归位
     四象禁地闭环（minigames/xinghun.handle：找星魂→星宿石→归位，
     追踪含「星宿石」时触发）在最前面处理；不灭明灯状态机
     （minigames/mingwang_mingdeng._handle_mingdeng：地下鬼岛轮换鬼水
@@ -1888,6 +1955,10 @@ def _handle_dialog_options(win, items, img_np):
     if tiangong._handle_tiangong_qiyu(win, items, img_np):
         return True
     if jiamo._handle_jiamo_anlei(win, items, img_np):
+        return True
+    if huoshi._handle_huoshi(win, items, img_np):
+        return True
+    if shouxing._handle_shouxing(win, items, img_np):
         return True
     if shadu._handle_shadu_xiuluo(win, items, img_np):
         return True
@@ -1936,6 +2007,10 @@ def _stall_veto_handler(win, items, img_np, img=None):
     if diyu._diyu_trigger(sig):
         return True
     if mingdeng._md_stall_veto(sig):
+        return True
+    if huoshi._hs_stall_veto(sig):
+        return True
+    if shouxing._sx_stall_veto(sig):
         return True
     return False
 
@@ -2036,7 +2111,7 @@ def _post_claim_flow(win):
     _xinghun_minigame.reset()  # 星魂归位状态（新任务防上一轮残留）
     tiangong._reset_tgqy_state()
     jiamo._reset_jiamo_state()
-    shadu._reset_shadu_state()  # 新任务领取：全图巡查模式/已扫点复位
+    shadu._reset_shadu_state()  # 新任务领取：已扫路点/冷却复位
     diaoyu._reset_diaoyu_fail_state()  # 新任务领取：钓鱼失败重试计数清零
     guishou._reset_guishou_state()  # 三尸为乱：鬼手寻踪 armed 复位
     zhiyun._reset_zhiyun_state()  # 织云布雾：新任务防上一轮状态残留
@@ -2044,6 +2119,8 @@ def _post_claim_flow(win):
     diyu._reset_diyu_state()  # 地狱永镇：新任务防上一轮状态残留
     mingdeng._reset_mingdeng_state()  # 不灭明灯：新任务防上一轮状态残留
     diaozhe._reset_diaozhe_state()  # 钓者丹心：钓鱼 armed/失败计数复位
+    huoshi._reset_huoshi_state()  # 祸世妖姬：新任务防上一轮状态残留
+    shouxing._reset_shouxing_state()  # 受刑星官：新任务防上一轮状态残留
     dismissed, dinfo = _dismiss_claim_dialog(win)
     log(f"[名望] {dinfo}", "SYS" if dismissed else "INFO")
     ok, info, seen = _resume_tracking(win)
