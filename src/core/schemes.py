@@ -233,7 +233,7 @@ def _settings_spec():
         cw._TIANTING_REPAIR_INTERVAL_KEY: 30,
         cw._TIANTING_TAB_GROUP_KEY: True,
         cw._BATTLE_ONLY_AUTO_REJOIN_KEY: True,
-        cw._BATTLE_ONLY_FUBEN_AGREE_KEY: False,
+        cw._BATTLE_ONLY_FUBEN_AGREE_KEY: True,
         cw._BATTLE_ONLY_HEZI_KEY: False,
         cw._HIGH_PERF_KEY: True,
         cw._AUTO_REFILL_KEY: True,

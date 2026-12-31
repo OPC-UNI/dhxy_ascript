@@ -1872,7 +1872,7 @@ def _fuben_ready_enabled(bgr, pt):
 def _handle_fuben_ready(win, bgr=None, allow_full=True):
     """仅战斗「副本自动同意」：副本准备对话框出现时点击「同意」。
 
-    开关：仅战斗模式 + 「副本自动同意」开关（仅战斗设置，默认关闭）。
+    开关：仅战斗模式 + 「副本自动同意」开关（仅战斗设置，默认开启）。
     判定：竖排「准备」标题牌模板命中（首选条带 ~2.6ms；带区未命中且
     allow_full 时全帧兜底 ~82ms，调用方按 FULL_CHECK_INTERVAL 限频）→
     底部按钮条带双模板取分：「同意」命中即点其中心；「同意」因悬停

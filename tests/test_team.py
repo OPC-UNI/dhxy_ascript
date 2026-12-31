@@ -163,6 +163,11 @@ def test_strip_templates_and_rejoin_from_strip(monkeypatch):
     assert team._strip_hits(zanli, team.ZUDUI_STRIP_GUIDUI_ICON) == []
     member = _paste_tpl(base, team.ZUDUI_STRIP_GUIDUI_ICON, 653, 116)
     assert team.scan_strip_zanli(member) == []
+    # 5 人队最左头像（本角色排第 1 位）：归队图标中心 (579,123) 必须检出
+    # （旧条带左缘 580 会把它裁掉 → 仅战斗自动归队失效，2026-12-31 实机）
+    left = _paste_tpl(base, team.ZUDUI_STRIP_GUIDUI_ICON, 573, 116)
+    assert [(int(x), int(y)) for _s, x, y in team.scan_strip_guidui(left)] \
+        == [(579, 123)]
     clicks = []
     monkeypatch.setattr(team, "human_click",
                         lambda w, x, y: clicks.append((x, y)))
