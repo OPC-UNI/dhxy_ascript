@@ -2465,6 +2465,172 @@
             .win-tabs:not(.is-single) .pager-pos { display: none; }
             .win-tabs:not(.is-single) .pager-prog { display: none; }
         }
+        /* ---- 帮助页（app-craft-clear）：Z1 安静阅读卡 + Z3 表镜分段主题 ----
+           全局页（data-scope="global"），不随窗口 Tab 切换。内容只保留
+           简短用法与常见问题；示意图为内联 SVG，配色走主题变量，角色名
+           全部为占位示例。 */
+        #page-help { gap: var(--sp-3); }
+        .help-hero {
+            display: flex; flex-direction: column; gap: var(--sp-1);
+            padding: var(--sp-5); border-radius: var(--r-card); flex-shrink: 0;
+            background-color: var(--panel);
+            background-image: var(--hero-glow);
+            border: 1px solid var(--border);
+            box-shadow: var(--card-shadow);
+        }
+        .help-eyebrow {
+            display: flex; align-items: center; gap: var(--sp-2);
+            font-size: 11px; letter-spacing: 1.2px; color: var(--accent);
+            font-weight: 600;
+        }
+        .help-ver {
+            padding: 0 8px; border-radius: var(--r-pill);
+            border: 1px solid var(--accent-border); background: var(--accent-soft);
+            color: var(--accent); font: 10px var(--font-mono); letter-spacing: 0;
+        }
+        .help-title {
+            margin: 0; font-family: var(--font-serif); font-size: 22px;
+            line-height: 1.25; letter-spacing: 0.5px; color: var(--text);
+        }
+        .help-lead { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--text-dim); }
+        /* Z3 表镜分段主题切换：静透明 + 选中态 45° 1px 亮棱 */
+        .help-seg {
+            display: flex; align-items: center; gap: 2px; padding: 4px;
+            border-radius: var(--r-pill); flex-shrink: 0;
+            background: var(--glass-control);
+            border: 1px solid var(--border);
+            box-shadow: 0 1px 2px rgba(16, 40, 68, 0.04);
+        }
+        .help-seg-btn {
+            position: relative; flex: 1; height: 32px; padding: 0 10px 1px;
+            border: 0; border-radius: var(--r-pill); background: transparent;
+            color: var(--text-dim); font: 500 12.5px var(--font-sans);
+            display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+            cursor: pointer; white-space: nowrap; user-select: none;
+            transition: color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
+        }
+        .help-seg-btn svg { width: 14px; height: 14px; display: block; flex-shrink: 0; }
+        .help-seg-btn:hover { color: var(--text); }
+        .help-seg-btn:active { transform: scale(0.98); }
+        .help-seg-btn.active {
+            color: var(--text); font-weight: 600;
+            background: var(--glass-control-hover);
+            box-shadow: 0 1px 2px var(--pop-shadow-soft);
+        }
+        .help-seg-btn.active svg { color: var(--accent); }
+        .help-seg-btn.active::before {
+            content: ""; position: absolute; inset: 0; border-radius: inherit;
+            padding: 1px; pointer-events: none;
+            background: linear-gradient(135deg, var(--rim-a) 0%, var(--rim-b) 44%, var(--rim-b) 60%, var(--rim-c) 100%);
+            -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+            -webkit-mask-composite: xor;
+            mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+            mask-composite: exclude;
+        }
+        .help-seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+        /* 面板与阅读卡 */
+        .help-panel { display: none; flex-direction: column; gap: var(--sp-3); }
+        .help-panel.active { display: flex; }
+        .help-card {
+            display: flex; flex-direction: column; gap: var(--sp-4);
+            padding: var(--sp-5); border-radius: var(--r-card); flex-shrink: 0;
+            background: var(--panel); border: 1px solid var(--border);
+            box-shadow: var(--card-shadow);
+        }
+        .help-card-head { display: flex; flex-direction: column; gap: var(--sp-1); }
+        .help-card-title { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--text); }
+        .help-card-sub { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text-dim); }
+        .help-card-sub b { color: var(--text); font-weight: 600; }
+        /* 步骤列表：单轴左对齐 + 细分割线 */
+        .help-steps { display: flex; flex-direction: column; }
+        .help-step-row {
+            display: flex; align-items: flex-start; gap: var(--sp-3);
+            padding: var(--sp-3) 0; border-top: 1px solid var(--border);
+        }
+        .help-step-row:first-child { border-top: 0; padding-top: 0; }
+        .help-step-row:last-child { padding-bottom: 0; }
+        .help-step-n {
+            flex: 0 0 22px; width: 22px; height: 22px; margin-top: 1px;
+            border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+            background: var(--accent-soft); color: var(--accent);
+            font: 600 11px var(--font-mono);
+        }
+        .help-step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+        .help-step-body b { font-size: 13px; font-weight: 600; color: var(--text); }
+        .help-step-body span { font-size: 12px; line-height: 1.65; color: var(--text-dim); }
+        .help-ui {
+            display: inline-block; padding: 0 5px; border-radius: 4px;
+            background: var(--inner-tint); color: var(--text);
+            font-size: 11px; line-height: 1.55; white-space: nowrap;
+        }
+        .help-meta {
+            padding-top: var(--sp-3); border-top: 1px solid var(--border);
+            font-size: 11.5px; line-height: 1.65; color: var(--text-dim);
+        }
+        .help-tip {
+            margin: 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-inner);
+            background: var(--inner-tint); color: var(--text-dim);
+            font-size: 11.5px; line-height: 1.65;
+        }
+        .help-tip b { color: var(--text); font-weight: 600; }
+        /* 示意图 */
+        .help-figure {
+            margin: 0; padding: var(--sp-3); border-radius: var(--r-inner);
+            background: var(--inner-tint);
+        }
+        .help-figure svg { display: block; width: 100%; height: auto; }
+        .help-figure figcaption { margin-top: var(--sp-2); font-size: 11px; line-height: 1.6; color: var(--text-dim); }
+        .help-figure svg text { font-family: var(--font-sans); }
+        .hf-frame { fill: var(--panel-solid); stroke: var(--border2); stroke-width: 1; }
+        .hf-side { fill: var(--panel2); }
+        .hf-line { stroke: var(--border); stroke-width: 1; }
+        .hf-card { fill: var(--panel); stroke: var(--border); stroke-width: 1; }
+        .hf-inner { fill: var(--inner-tint); }
+        .hf-input { fill: var(--panel-solid); stroke: var(--border2); stroke-width: 1; }
+        .hf-accent-soft { fill: var(--accent-soft); stroke: var(--accent-border); stroke-width: 1; }
+        .hf-accent-fill { fill: var(--accent); }
+        .hf-seal { fill: var(--seal); }
+        .hf-arrow { stroke: var(--text-dim); stroke-width: 1.4; fill: none; }
+        .hf-text { fill: var(--text); }
+        .hf-strong { fill: var(--text); font-weight: 600; }
+        .hf-dim { fill: var(--text-dim); }
+        .hf-accent { fill: var(--accent); }
+        .hf-stroke-accent { fill: none; stroke: var(--accent); stroke-width: 1.2; }
+        .hf-acc-strong { fill: var(--accent); font-weight: 600; }
+        .hf-white { fill: var(--on-accent); font-weight: 600; }
+        .hf-dot { fill: var(--text-dim); opacity: 0.5; }
+        /* 常见问题：细分隔线 + CSS 箭头，不套盒子 */
+        .help-faq { display: flex; flex-direction: column; }
+        .help-faq details { border-top: 1px solid var(--border); }
+        .help-faq details:first-child { border-top: 0; }
+        .help-faq summary {
+            list-style: none; display: flex; align-items: center; gap: var(--sp-2);
+            padding: var(--sp-3) 0; cursor: pointer; user-select: none;
+            font-size: 12.5px; font-weight: 500; line-height: 1.5; color: var(--text);
+        }
+        .help-faq summary::-webkit-details-marker { display: none; }
+        .help-faq summary::after {
+            content: ""; margin-left: auto; margin-right: 2px; flex-shrink: 0;
+            width: 6px; height: 6px;
+            border-right: 1.5px solid var(--text-dim);
+            border-bottom: 1.5px solid var(--text-dim);
+            transform: rotate(45deg); transition: transform 0.15s ease;
+        }
+        .help-faq details[open] summary::after { transform: rotate(-135deg); }
+        .help-faq summary:hover { color: var(--accent); }
+        .help-faq summary:hover::after { border-color: var(--accent); }
+        .help-faq details[open] summary { padding-bottom: var(--sp-2); }
+        .help-faq summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+        .help-faq-a { padding: 0 0 var(--sp-3); font-size: 12px; line-height: 1.7; color: var(--text-dim); }
+        .help-faq-a p { margin: 0; }
+        .help-foot {
+            display: flex; align-items: center; justify-content: space-between;
+            gap: var(--sp-2); flex-wrap: wrap; padding: 0 var(--sp-1) var(--sp-2);
+            font-size: 11px; line-height: 1.6; color: var(--text-dim);
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .help-seg-btn, .help-faq summary::after { transition: none; }
+        }
     </style>
 </head>
 <body class="light">
@@ -2563,6 +2729,10 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
                 <span>系 统</span>
                 <i class="nav-dot" id="nav-system-dot" aria-hidden="true"></i>
+            </div>
+            <div class="nav-item" data-page="help">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                <span>帮 助</span>
             </div>
             <div class="nav-item" data-page="diag" id="nav-diag" style="display:none">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
@@ -4323,6 +4493,13 @@
                     <span class="group-label">运行日志</span>
                     <span class="group-sub">工程目录 logs\（按日期双写，排查问题直接读文件）</span>
                 </div>
+                <div class="group-row">
+                    <span class="group-label">使用帮助</span>
+                    <div class="group-ctrl">
+                        <span class="group-sub">组号 · 寻路 · 更新 · 常见问题</span>
+                        <button class="btn-sm" id="btn-open-help" onclick="switchPage('help')">打开帮助</button>
+                    </div>
+                </div>
             </div>
             <!-- 显示与调试：发行版默认隐藏（诊断入口随之不展示），
                  在「关于」连点版本号 6 次解锁显示；开关为全局设置 -->
@@ -4335,6 +4512,329 @@
                 </label>
             </div>
         </div>
+        <!-- ============ 帮助页（全局：简洁用法与常见问题；app-craft-clear） ============ -->
+        <div class="page" id="page-help" data-scope="global">
+            <div class="page-scope"><span class="scope-tag">全局</span>使用帮助 · 不随窗口 Tab 切换</div>
+
+            <header class="help-hero">
+                <div class="help-eyebrow">帮助 <span class="help-ver" id="help-version">-</span></div>
+                <h1 class="help-title">使用帮助</h1>
+                <p class="help-lead">简单用法和常见问题，点下面主题直接看。</p>
+            </header>
+
+            <div class="help-seg" role="tablist" aria-label="帮助主题">
+                <button type="button" class="help-seg-btn active" role="tab" aria-selected="true" data-topic="group" onclick="helpSwitch('group')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                    组号
+                </button>
+                <button type="button" class="help-seg-btn" role="tab" aria-selected="false" data-topic="multi" onclick="helpSwitch('multi')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M7 18h10a2 2 0 0 0 2-2V9"/></svg>
+                    多开
+                </button>
+                <button type="button" class="help-seg-btn" role="tab" aria-selected="false" data-topic="plan" onclick="helpSwitch('plan')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                    方案管理
+                </button>
+                <button type="button" class="help-seg-btn" role="tab" aria-selected="false" data-topic="faq" onclick="helpSwitch('faq')">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                    常见问题
+                </button>
+            </div>
+
+            <!-- 主题：组号 -->
+            <section class="help-panel active" role="tabpanel" data-topic="group" aria-label="组号">
+                <div class="help-card">
+                    <div class="help-card-head">
+                        <h2 class="help-card-title">组号怎么用</h2>
+                        <p class="help-card-sub">同一个游戏窗口里登录多个角色 Tab，队长带队、队员自动跟随——<b>不需要拆分窗口</b>。</p>
+                    </div>
+                    <div class="help-steps">
+                        <div class="help-step-row">
+                            <span class="help-step-n">1</span>
+                            <div class="help-step-body">
+                                <b>在队长 Tab 启动</b>
+                                <span>任务设置里确认「组号专用」和「检查队伍」已开启。首次启动会识别队伍，左侧出现「组号」入口。</span>
+                            </div>
+                        </div>
+                        <div class="help-step-row">
+                            <span class="help-step-n">2</span>
+                            <div class="help-step-body">
+                                <b>配置队员动作</b>
+                                <span>停止任务 → 点左侧「组号」→ 给每位在队队员选人物 / 召唤兽动作 → 点「保存全部设置」。</span>
+                            </div>
+                        </div>
+                        <div class="help-step-row">
+                            <span class="help-step-n">3</span>
+                            <div class="help-step-body">
+                                <b>再次启动</b>
+                                <span>队长带队自动打。以后同一个队长直接启动，不用重设；切换队长需要重新设置一次。</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="help-meta">带组号开关的任务：修罗 · 抓鬼 · 鬼王 · 阿三历练 · 天庭降妖 · 五倍 · 种族比武（单人任务没有组号）</div>
+                    <figure class="help-figure">
+                        <svg viewBox="0 0 460 226" role="img" aria-label="组号设置页示意图">
+                            <defs><clipPath id="hf-clip-group"><rect x="0.5" y="0.5" width="459" height="219" rx="12"/></clipPath></defs>
+                            <g clip-path="url(#hf-clip-group)">
+                                <rect x="0.5" y="0.5" width="459" height="219" rx="12" class="hf-frame"/>
+                                <rect x="0" y="0" width="78" height="220" class="hf-side"/>
+                                <line x1="78.5" y1="0" x2="78.5" y2="220" class="hf-line"/>
+                                <rect x="10" y="10" width="20" height="20" rx="5" class="hf-seal"/>
+                                <text x="20" y="24" text-anchor="middle" class="hf-white" font-size="10.5">啄</text>
+                                <text x="35" y="23" class="hf-strong" font-size="9.5">啄木鸟</text>
+                                <line x1="0" y1="40" x2="78" y2="40" class="hf-line"/>
+                                <text x="26" y="62" class="hf-dim" font-size="9.5">运行</text><circle cx="15" cy="59" r="2" class="hf-dot"/>
+                                <text x="26" y="84" class="hf-dim" font-size="9.5">任务</text><circle cx="15" cy="81" r="2" class="hf-dot"/>
+                                <rect x="5" y="91" width="68" height="22" rx="6" class="hf-accent-soft"/>
+                                <rect x="5" y="95" width="2.5" height="14" rx="1.2" class="hf-accent-fill"/>
+                                <text x="26" y="106" class="hf-acc-strong" font-size="9.5">组号</text><circle cx="15" cy="103" r="2" class="hf-dot"/>
+                                <text x="26" y="128" class="hf-dim" font-size="9.5">设置</text><circle cx="15" cy="125" r="2" class="hf-dot"/>
+                                <text x="26" y="150" class="hf-dim" font-size="9.5">系统</text><circle cx="15" cy="147" r="2" class="hf-dot"/>
+                                <text x="26" y="172" class="hf-dim" font-size="9.5">帮助</text><circle cx="15" cy="169" r="2" class="hf-dot"/>
+
+                                <rect x="88" y="10" width="362" height="200" rx="10" class="hf-card"/>
+                                <text x="100" y="32" class="hf-strong" font-size="12.5">组号设置</text>
+                                <text x="100" y="64" class="hf-text" font-size="10">队伍检查</text>
+                                <rect x="150" y="49" width="82" height="22" rx="6" class="hf-accent-soft"/>
+                                <text x="191" y="64" text-anchor="middle" class="hf-acc-strong" font-size="9.5">检查当前队伍</text>
+                                <text x="240" y="64" class="hf-accent" font-size="9">✔ 已确认 3 人</text>
+                                <circle cx="428" cy="60" r="8" class="hf-accent-fill"/>
+                                <text x="428" y="63.5" text-anchor="middle" class="hf-white" font-size="9">1</text>
+                                <line x1="94" y1="78" x2="444" y2="78" class="hf-line"/>
+
+                                <rect x="94" y="84" width="350" height="22" rx="5" class="hf-inner"/>
+                                <text x="101" y="99" class="hf-strong" font-size="10">示例队长（ID 10001）· 队长</text>
+                                <text x="436" y="99" text-anchor="end" class="hf-dim" font-size="8.5">本账号动作：通用战斗设置</text>
+
+                                <rect x="94" y="112" width="350" height="26" rx="5" class="hf-inner"/>
+                                <text x="101" y="129" class="hf-text" font-size="10">队员A（ID 10002）</text>
+                                <rect x="290" y="116" width="68" height="18" rx="5" class="hf-input"/>
+                                <text x="296" y="129" class="hf-text" font-size="8.5">技能3-5 ▾</text>
+                                <rect x="364" y="116" width="50" height="18" rx="5" class="hf-input"/>
+                                <text x="370" y="129" class="hf-text" font-size="8.5">攻击 ▾</text>
+                                <circle cx="428" cy="125" r="8" class="hf-accent-fill"/>
+                                <text x="428" y="128.5" text-anchor="middle" class="hf-white" font-size="9">2</text>
+
+                                <rect x="94" y="142" width="350" height="26" rx="5" class="hf-inner"/>
+                                <text x="101" y="159" class="hf-text" font-size="10">队员B（ID 10003）</text>
+                                <rect x="290" y="146" width="68" height="18" rx="5" class="hf-input"/>
+                                <text x="296" y="159" class="hf-text" font-size="8.5">防御 ▾</text>
+                                <rect x="364" y="146" width="50" height="18" rx="5" class="hf-input"/>
+                                <text x="370" y="159" class="hf-text" font-size="8.5">防御 ▾</text>
+
+                                <rect x="94" y="178" width="90" height="22" rx="6" class="hf-accent-soft"/>
+                                <text x="139" y="193" text-anchor="middle" class="hf-acc-strong" font-size="10">保存全部设置</text>
+                                <text x="192" y="193" class="hf-dim" font-size="8.5">保存后重新启动</text>
+                                <circle cx="428" cy="189" r="8" class="hf-accent-fill"/>
+                                <text x="428" y="192.5" text-anchor="middle" class="hf-white" font-size="9">3</text>
+                            </g>
+                        </svg>
+                        <figcaption>「组号」设置页（角色名为占位示例）：① 检查当前队伍 ② 配队员动作 ③ 保存后重新启动。</figcaption>
+                    </figure>
+                </div>
+            </section>
+
+            <!-- 主题：多开 -->
+            <section class="help-panel" role="tabpanel" data-topic="multi" aria-label="多开">
+                <div class="help-card">
+                    <div class="help-card-head">
+                        <h2 class="help-card-title">多开怎么控制</h2>
+                        <p class="help-card-sub">打开多个游戏窗口、各自登录角色后会自动识别；每个窗口跑自己角色的方案与任务，互不影响。</p>
+                    </div>
+                    <div class="help-steps">
+                        <div class="help-step-row">
+                            <span class="help-step-n">1</span>
+                            <div class="help-step-body">
+                                <b>加入多开</b>
+                                <span>新打开的游戏窗口默认自动加入。点顶栏 ⊞「多开管理」可以勾选 / 取消某个窗口；关闭的窗口会从列表移除，重开自动回来（勾选记忆保留）。</span>
+                            </div>
+                        </div>
+                        <div class="help-step-row">
+                            <span class="help-step-n">2</span>
+                            <div class="help-step-body">
+                                <b>切换当前窗口</b>
+                                <span>点顶栏窗口题签或展开「窗口名录」，也可以用 Ctrl+Tab / Ctrl+Shift+Tab、Alt+1~9 切换。每个窗口在「任务」「设置」「方案」里各配各的。</span>
+                            </div>
+                        </div>
+                        <div class="help-step-row">
+                            <span class="help-step-n">3</span>
+                            <div class="help-step-body">
+                                <b>启动与停止</b>
+                                <span>顶栏「启动 / 停止」作用于全部已加入 / 运行中的窗口；只想控制一个窗口，切到它后到「运行」页点「启动本窗口 / 停止本窗口」。关闭某个窗口只停该窗口，其余继续。</span>
+                            </div>
+                        </div>
+                    </div>
+                    <figure class="help-figure">
+                        <svg viewBox="0 0 460 132" role="img" aria-label="多开控制示意图：顶栏切换窗口与多开管理">
+                            <rect x="0.5" y="0.5" width="218" height="124" rx="12" class="hf-card"/>
+                            <rect x="12" y="14" width="152" height="30" rx="15" class="hf-inner"/>
+                            <path d="M27 23 L22 29 L27 35" fill="none" class="hf-arrow"/>
+                            <circle cx="39" cy="29" r="3" class="hf-accent-fill"/>
+                            <text x="47" y="32.5" class="hf-strong" font-size="9.5">示例角色A</text>
+                            <path d="M143 27 L147 32 L151 27" fill="none" class="hf-arrow"/>
+                            <text x="176" y="32" class="hf-dim" font-size="8.5">1/3</text>
+                            <rect x="188" y="18" width="22" height="22" rx="6" class="hf-accent-soft"/>
+                            <rect x="194" y="24" width="4" height="4" rx="1" class="hf-accent-fill"/>
+                            <rect x="200" y="24" width="4" height="4" rx="1" class="hf-accent-fill"/>
+                            <rect x="194" y="30" width="4" height="4" rx="1" class="hf-accent-fill"/>
+                            <rect x="200" y="30" width="4" height="4" rx="1" class="hf-accent-fill"/>
+                            <text x="14" y="66" class="hf-dim" font-size="8.5">切换窗口：‹ ›、点题签、Ctrl+Tab、Alt+1~9</text>
+                            <text x="14" y="82" class="hf-dim" font-size="8.5">每个窗口各配各的任务与方案</text>
+                            <text x="14" y="98" class="hf-dim" font-size="8.5">顶栏「启动 / 停止」作用于全部已加入窗口</text>
+
+                            <rect x="232" y="0.5" width="227" height="124" rx="12" class="hf-card"/>
+                            <text x="244" y="22" class="hf-strong" font-size="10.5">多开管理</text>
+                            <text x="446" y="22" text-anchor="end" class="hf-dim" font-size="10">×</text>
+
+                            <rect x="244" y="35" width="12" height="12" rx="3" class="hf-accent-fill"/>
+                            <text x="250" y="44" text-anchor="middle" class="hf-white" font-size="8">✓</text>
+                            <text x="264" y="44" class="hf-text" font-size="9.5">示例角色A</text>
+                            <text x="446" y="44" text-anchor="end" class="hf-accent" font-size="8.5">运行中</text>
+
+                            <rect x="244" y="59" width="12" height="12" rx="3" class="hf-accent-fill"/>
+                            <text x="250" y="68" text-anchor="middle" class="hf-white" font-size="8">✓</text>
+                            <text x="264" y="68" class="hf-text" font-size="9.5">示例角色B</text>
+                            <text x="446" y="68" text-anchor="end" class="hf-dim" font-size="8.5">未启动</text>
+
+                            <rect x="244" y="83" width="12" height="12" rx="3" class="hf-input"/>
+                            <text x="264" y="92" class="hf-text" font-size="9.5">示例角色C</text>
+                            <text x="446" y="92" text-anchor="end" class="hf-dim" font-size="8.5">未加入多开</text>
+                            <text x="244" y="118" class="hf-dim" font-size="8">点击行勾选 / 取消参与多开</text>
+                        </svg>
+                        <figcaption>多开控制示意（角色名为占位示例）：顶栏题签切换窗口 / ⊞ 打开「多开管理」，在多开管理里勾选参与多开的窗口。</figcaption>
+                    </figure>
+                    <div class="help-meta">多开 ≠ 组号：多开是多个游戏窗口各跑各的；组号是同一个窗口里的多个角色 Tab，由队长带队（见「组号」）。</div>
+                    <p class="help-tip"><b>注意</b>：多窗口并行需开启「静默操作」（默认开）；同一角色只能有一个运行窗口；同一安装目录只允许开一个程序实例。窗口可以叠着放或互相遮挡，但不能最小化、不要移到屏幕外（最小化会停掉该窗口任务）。</p>
+                </div>
+            </section>
+
+            <!-- 主题：方案管理 -->
+            <section class="help-panel" role="tabpanel" data-topic="plan" aria-label="方案管理">
+                <div class="help-card">
+                    <div class="help-card-head">
+                        <h2 class="help-card-title">方案管理</h2>
+                        <p class="help-card-sub">一套方案 = 一套完整的设置（任务组合、执行顺序与次数、战斗动作、各项任务设置）。按使用场景各存一套，切一下就能换整套配置。</p>
+                    </div>
+                    <div class="help-steps">
+                        <div class="help-step-row">
+                            <span class="help-step-n">1</span>
+                            <div class="help-step-body">
+                                <b>不同任务组合 / 顺序</b>
+                                <span>白天做五环、客栈，晚上挂修罗、五倍：各存一套方案，任务选择和先后顺序一起切换，不用每次重新勾任务、调顺序。</span>
+                            </div>
+                        </div>
+                        <div class="help-step-row">
+                            <span class="help-step-n">2</span>
+                            <div class="help-step-body">
+                                <b>不同战斗操作</b>
+                                <span>不同任务或队伍需要不同的人物 / 召唤兽动作（例如一套用技能、另一套用攻击 / 防御、是否开法门）：方案里包含战斗设置，切换时动作一起带过去，不用手动改。</span>
+                            </div>
+                        </div>
+                        <div class="help-step-row">
+                            <span class="help-step-n">3</span>
+                            <div class="help-step-body">
+                                <b>不同账号 / 不同用法</b>
+                                <span>大号一套、小号一套，或者「日常 / 周末 / 活动」各一套；每个窗口 / 角色各有一套方案，互不影响。</span>
+                            </div>
+                        </div>
+                        <div class="help-step-row">
+                            <span class="help-step-n">4</span>
+                            <div class="help-step-body">
+                                <b>调配置不怕改坏</b>
+                                <span>先「另存为」一份再改，随时切回原方案；也可以「导出」备份，换电脑后导入即可。</span>
+                            </div>
+                        </div>
+                    </div>
+                    <figure class="help-figure">
+                        <svg viewBox="0 0 460 164" role="img" aria-label="顶栏方案胶囊与方案菜单示意图">
+                            <rect x="0.5" y="0.5" width="459" height="52" rx="12" class="hf-card"/>
+                            <rect x="14" y="11" width="168" height="30" rx="15" class="hf-inner"/>
+                            <path d="M27 20 L22 26 L27 32" fill="none" class="hf-arrow"/>
+                            <circle cx="39" cy="26" r="3" class="hf-accent-fill"/>
+                            <text x="47" y="29.5" class="hf-strong" font-size="9.5">示例角色A</text>
+                            <text x="136" y="29.5" text-anchor="end" class="hf-dim" font-size="8.5">45/90</text>
+                            <path d="M158 24 L162 29 L166 24" fill="none" class="hf-arrow"/>
+                            <rect x="192" y="11" width="132" height="30" rx="15" class="hf-accent-soft"/>
+                            <rect x="207" y="18" width="8" height="8" rx="2" class="hf-stroke-accent"/>
+                            <rect x="203" y="21" width="8" height="8" rx="2" class="hf-stroke-accent"/>
+                            <text x="222" y="29.5" class="hf-acc-strong" font-size="9.5">日常方案</text>
+                            <path d="M302 24 L306 29 L310 24" fill="none" class="hf-arrow"/>
+                            <text x="446" y="29.5" text-anchor="end" class="hf-dim" font-size="8.5">点开切换 / 管理</text>
+
+                            <rect x="192" y="47" width="218" height="104" rx="10" class="hf-card"/>
+                            <rect x="198" y="57" width="2.5" height="20" rx="1.2" class="hf-accent-fill"/>
+                            <text x="210" y="66" class="hf-strong" font-size="9.5">日常方案</text>
+                            <text x="398" y="66" text-anchor="end" class="hf-acc-strong" font-size="8.5">✓ 当前</text>
+                            <text x="210" y="79" class="hf-dim" font-size="8">五环 ×2 → 修罗 ×90</text>
+                            <text x="210" y="99" class="hf-text" font-size="9.5">周末方案</text>
+                            <text x="210" y="112" class="hf-dim" font-size="8">客栈 ×20 → 五倍 ×100</text>
+                            <line x1="204" y1="122" x2="398" y2="122" class="hf-line"/>
+                            <text x="210" y="138" class="hf-acc-strong" font-size="9">管理方案…</text>
+                            <text x="398" y="138" text-anchor="end" class="hf-dim" font-size="8">另存 / 改名 / 导入导出</text>
+                        </svg>
+                        <figcaption>顶栏方案胶囊示意（方案名、角色名为占位示例）：点开即可切换方案，底部进入「管理方案…」。</figcaption>
+                    </figure>
+                    <div class="help-meta">怎么切换：点顶栏窗口题签右侧的「方案胶囊」；菜单底部「管理方案…」可保存 / 改名 / 另存为 / 删除 / 导入导出（「默认」不可删改，运行中不可切换）。切换方案只换设置，当天任务进度与成就不变。</div>
+                </div>
+            </section>
+
+            <!-- 主题：常见问题 -->
+            <section class="help-panel" role="tabpanel" data-topic="faq" aria-label="常见问题">
+                <div class="help-card">
+                    <div class="help-card-head">
+                        <h2 class="help-card-title">常见问题</h2>
+                        <p class="help-card-sub">先看这几条，多半能直接解决。</p>
+                    </div>
+                    <div class="help-faq">
+                        <details>
+                            <summary>左侧没有「组号」入口？</summary>
+                            <div class="help-faq-a"><p>确认任务开了「组号专用」和「检查队伍」、窗口已登录 ≥2 个角色 Tab，并在队长 Tab 启动过一次（识别到在队队员后入口才会出现）。</p></div>
+                        </details>
+                        <details>
+                            <summary>提示「请到『组号』设置面板为 xxx 设置战斗动作」？</summary>
+                            <div class="help-faq-a"><p>停止任务，到左侧「组号」给队员选好人物 / 召唤兽动作并保存，再在队长 Tab 重新启动。</p></div>
+                        </details>
+                        <details>
+                            <summary>提示「请在队长 Tab 下启动任务」？</summary>
+                            <div class="help-faq-a"><p>当前显示的不是队长角色，切到队长 Tab 再启动。</p></div>
+                        </details>
+                        <details>
+                            <summary>多开窗口怎么加入、切换？</summary>
+                            <div class="help-faq-a"><p>打开游戏窗口后自动识别并默认加入；点顶栏 ⊞「多开管理」可勾选 / 取消某个窗口，点题签或按 Ctrl+Tab、Alt+1~9 切换。窗口关闭会从列表移除，重开自动回来。</p></div>
+                        </details>
+                        <details>
+                            <summary>多个窗口可以同时跑吗？</summary>
+                            <div class="help-faq-a"><p>可以，「静默操作」保持开启（默认开）即可。顶栏「启动 / 停止」控制全部已加入窗口，只想控一个窗口用「运行」页的「启动本窗口 / 停止本窗口」。同一角色只能有一个运行窗口；窗口可以叠着，但不能最小化或移到屏幕外。</p></div>
+                        </details>
+                        <details>
+                            <summary>任务不动或点偏了？</summary>
+                            <div class="help-faq-a"><p>确认游戏为窗口模式、1378×831、水墨主题，程序和游戏权限一致；到「系统 → 使用环境」点盾牌图标跑一次环境自检。</p></div>
+                        </details>
+                        <details>
+                            <summary>软件怎么更新？</summary>
+                            <div class="help-faq-a"><p>左侧「系统」→「关于」→「软件更新」→「检查更新」（程序启动后也会每天自动检查一次）。发现新版本弹窗点「立即更新」，任务运行中会再确认一次；暂时不想升可点「跳过当前版本」。</p></div>
+                        </details>
+                        <details>
+                            <summary>停止、关闭窗口或升级会丢进度吗？</summary>
+                            <div class="help-faq-a"><p>不会，进度按角色保存。右上角 X 是关闭到托盘（任务继续跑），F11 只停止、不启动。升级只替换程序文件，配置与角色数据都会保留。</p></div>
+                        </details>
+                        <details>
+                            <summary>更新失败或提示检测到其它实例？</summary>
+                            <div class="help-faq-a"><p>关闭同一安装目录下的其它啄木鸟窗口再试；更新失败会自动回滚旧版本。</p></div>
+                        </details>
+                        <details>
+                            <summary>有封号风险吗？</summary>
+                            <div class="help-faq-a"><p>任何第三方辅助都有风险。程序不读内存、不改包、不注入进程，只做窗口消息与前台键鼠模拟；建议先用小号观察，并自行确认所在服务器的规则。</p></div>
+                        </details>
+                    </div>
+                </div>
+            </section>
+
+            <div class="help-foot">
+                <span>本页说明随版本更新；示意图中的角色名与账号 ID 均为占位示例。</span>
+            </div>
+        </div>
+
         <!-- ============ 诊断页（调试信息开启时导航可见；分类分组 + 搜索筛选 + 可折叠说明） ============ -->
         <div class="page" id="page-diag">
             <div class="diag-hero">
@@ -5667,6 +6167,7 @@
     const sidebarToggle = document.getElementById('sidebar-toggle');
     const windowPinBtn = document.getElementById('window-pin');
     const aboutVersionEl = document.getElementById('about-version');
+    const helpVersionEl = document.getElementById('help-version');
     // 软件更新（系统页「关于」：状态 + 检查更新；更新日志/操作按钮在弹窗内）
     const updateStatusEl = document.getElementById('update-status');
     const updateMsgEl = document.getElementById('update-msg');
@@ -5835,6 +6336,20 @@
         // 诊断页地图下拉：首次加载失败（桥接异常/返回 null）后，
         // 每次进诊断页重试，不必等切方案/重载整页
         if (name === 'diag' && !mapNavOptionsLoaded) loadMapNavOptions();
+    }
+
+    /* ================= 帮助页（全局页）：主题切换 ================= */
+    function helpSwitch(topic) {
+        const page = document.getElementById('page-help');
+        if (!page) return;
+        page.querySelectorAll('.help-seg-btn').forEach(btn => {
+            const on = btn.dataset.topic === topic;
+            btn.classList.toggle('active', on);
+            btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        page.querySelectorAll('.help-panel').forEach(panel => {
+            panel.classList.toggle('active', panel.dataset.topic === topic);
+        });
     }
 
     /* ================= 运行看板渲染 ================= */
@@ -10371,6 +10886,7 @@
             // 侧栏底部与「授权：…」同格式（当前版本 2.13.0）；关于页保留 v 前缀
             appVersionEl.innerText = '当前版本 ' + info.version;
             aboutVersionEl.innerText = 'v' + info.version;
+            if (helpVersionEl) helpVersionEl.innerText = 'v' + info.version;
         }
         if (info.update) {
             updateAutoCheck.checked = info.update.auto_check !== false;
