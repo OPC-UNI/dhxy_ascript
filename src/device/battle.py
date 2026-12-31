@@ -64,7 +64,7 @@ from . import task_tracker  # 对话框区域与绿色选项定位（巫医对�
 from ..core import debug_overlay  # 调试信息悬浮层（战斗场次更新）
 from . import team  # 队伍身份（抢盒子的队长规则）
 from ..core.settings import (BATTLE_ONLY_MODE, load_xiuluo_hezi, load_wubei_hezi,
-                             load_battle_only_hezi,
+                             load_battle_only_hezi, load_battle_only_fuben_agree,
                              load_auto_famen, load_auto_refill)
 from . import tab_group  # 组号模式（一窗口多 Tab）：pass 抑制标志与队员自动 pass
 from . import dialog_common  # 对话框模板门控（高性能下未命中跳过对话区 OCR）
@@ -368,6 +368,39 @@ XIULUO_HEZI_WOXUYAO_ICON = "xiuluohezi_woxuyao.png"  # 「我需要」按钮（�
 XIULUO_HEZI_WOXUYAO_THRESHOLD = 0.92  # 按钮匹配阈值（用户要求 ≥0.92，小按钮防误点）
 XIULUO_HEZI_CHECK_INTERVAL = 5.0   # 非战斗时检查节奏（与巫医检查同档）
 XIULUO_HEZI_RETRY_COOLDOWN = 15.0  # 点击后的冷却期（盒子未消失防重复点击）
+
+# ---- 副本准备对话框（仅战斗「副本自动同意」开关：准备窗出现点「同意」） ----
+# 2026-12-31 用户提供 1378x831 实机截图标定：对话框居中，左侧竖排
+# 「准备」标题牌（锚点）+ 底部「同意」「拒绝」按钮（倒计时约 20 秒）。
+# 标题牌模板只裁牌面内部（27x101，x292-318 y270-370），不含面板外场景
+# 像素（换任意背景仍 1.0）；参考帧 1.0 / 同图其余区域最高 0.40；按钮
+# 模板取可点击态（绿框，孤竹城截图）真帧 1.0 / 非目标帧最高 0.25，与
+# 已确认置灰态（灰框，雁塔截图）灰度互匹配仍 0.999；同意/拒绝互匹配
+# 0.784（双模板防误判）。点击前再校验按钮绿框色（可点击态）——已确认后
+# 弹窗停留时按钮置灰，不重复点击（G-R>10 绿像占比：可点 0.29 / 置灰 0）。
+FUBEN_READY_TITLE_ICON = "fuben_ready_title.png"    # 竖排「准备」标题牌内部
+FUBEN_READY_AGREE_ICON = "fuben_ready_agree.png"    # 「同意」按钮（可点绿框态）
+FUBEN_READY_REFUSE_ICON = "fuben_ready_refuse.png"  # 「拒绝」按钮（可点绿框态）
+FUBEN_READY_TITLE_BAND = (230, 150, 395, 500)  # 标题牌条带（两张实机
+                                               # 截图牌面中心 y320 / y302——
+                                               # 对话框高度随说明文字行数变化、
+                                               # 垂直居中，上下留 ≥100px 余量）
+FUBEN_READY_TITLE_THRESHOLD = 0.8       # 真帧 1.0 / 非目标区域最高 0.40
+FUBEN_READY_BUTTON_BAND = (430, 420, 950, 760)  # 底部按钮行条带（实测双
+                                                # 按钮 x549-819；中心 y596 /
+                                                # y614 随对话框高度上下浮动）
+FUBEN_READY_BUTTON_THRESHOLD = 0.85    # 真按钮 1.0 / 互匹配 0.784
+FUBEN_READY_BUTTON_GAP = 187           # 同意中心 → 拒绝中心水平间距（实测
+                                       # 同意 (590,596)、拒绝 (777,596)）
+FUBEN_READY_BUTTON_HALF = (43, 16)     # 按钮绿框校验区半宽高（83x28 模板外包 2px）
+FUBEN_READY_ENABLED_GREEN_RATIO = 0.08  # 可点击态绿框占比下限（实测可点
+                                        # 0.286~0.338 / 置灰 0.0；悬停变黄时
+                                        # 另一按钮仍绿，双按钮取或）
+FUBEN_READY_CHECK_INTERVAL = 1.0       # 非战斗检查节奏（倒计时内 1~1.5s 响应）
+FUBEN_READY_CLICK_COOLDOWN = 3.0       # 点击后冷却（等按钮置灰刷新；新弹窗
+                                       # 在冷却内出现也仅顺延至冷却结束）
+_fuben_ready_warned = False            # 「标题命中但按钮未识别」告警去重
+_fuben_ready_disabled_logged = False   # 「按钮置灰跳过」日志去重
 
 _SKILL_RE = re.compile(r"^技能(\d)-(\d)$")
 
@@ -1815,6 +1848,102 @@ def _handle_hezi(win, bgr=None):
     return True
 
 
+def _fuben_ready_enabled(bgr, pt):
+    """按钮是否处于可点击态（绿框）：ROI 内 G-R>10 像素占比达阈值。
+
+    实机两态：等待确认中按钮为绿框（可点击，绿像占比 0.286~0.338）；
+    全部已确认后按钮置灰（不可点击，占比 0.0）。人悬停可能使单按钮
+    变色，调用方对同意/拒绝两处取或。
+    """
+    h, w = bgr.shape[:2]
+    x, y = int(pt[0]), int(pt[1])
+    hw, hh = FUBEN_READY_BUTTON_HALF
+    l, r = max(0, x - hw), min(w, x + hw)
+    t, b = max(0, y - hh), min(h, y + hh)
+    if r - l < 8 or b - t < 8:
+        return False
+    roi = bgr[t:b, l:r]
+    g = roi[:, :, 1].astype(np.int16)
+    rr = roi[:, :, 2].astype(np.int16)
+    green = ((g - rr) > 10) & (g > 80)
+    return float(green.mean()) >= FUBEN_READY_ENABLED_GREEN_RATIO
+
+
+def _handle_fuben_ready(win, bgr=None, allow_full=True):
+    """仅战斗「副本自动同意」：副本准备对话框出现时点击「同意」。
+
+    开关：仅战斗模式 + 「副本自动同意」开关（仅战斗设置，默认关闭）。
+    判定：竖排「准备」标题牌模板命中（首选条带 ~2.6ms；带区未命中且
+    allow_full 时全帧兜底 ~82ms，调用方按 FULL_CHECK_INTERVAL 限频）→
+    底部按钮条带双模板取分：「同意」命中即点其中心；「同意」因悬停
+    高亮变色失配而「拒绝」仍命中时，按实测同排固定间距（同意在拒绝
+    左侧 187px）推算同意位置；两者都未命中只告警不点击（防误点）。
+    点击前校验按钮绿框可点击态：点击后还需等所有队友同意，面板可能
+    继续停留几十秒，但本角色确认后按钮即置灰（实测可点绿框/已确认
+    灰框，绿像占比 0.29 vs 0.0），置灰即跳过、不依赖观察面板消失复位；
+    面板关闭后新弹窗若很快（甚至 1s 内）出现，按钮恢复绿框，下一轮
+    检查直接点击（不受上次点击残留状态影响）。同意/拒绝两处取或，防
+    悬停导致单按钮变色误判。
+    bgr 传入时复用 watch_loop 轮询帧（不二次截窗），返回是否已点击。
+    """
+    global _fuben_ready_warned, _fuben_ready_disabled_logged
+    if current_task_mode() != BATTLE_ONLY_MODE \
+            or not load_battle_only_fuben_agree():
+        return False
+    if bgr is None:
+        bgr = win.capture(force_activate=False,
+                          format=WindowCaptureFormat.OPENCV)
+    if bgr is None:
+        return False
+    title_pt = game_map.match_frame_np(
+        bgr, FUBEN_READY_TITLE_ICON, threshold=FUBEN_READY_TITLE_THRESHOLD,
+        region=FUBEN_READY_TITLE_BAND, fallback=False)
+    if title_pt is None and allow_full:
+        title_pt = game_map.match_frame_np(
+            bgr, FUBEN_READY_TITLE_ICON,
+            threshold=FUBEN_READY_TITLE_THRESHOLD, region=None, fallback=False)
+    if title_pt is None:
+        _fuben_ready_warned = False
+        _fuben_ready_disabled_logged = False
+        return False
+    res = game_map.best_match_multi_np(
+        bgr, [FUBEN_READY_AGREE_ICON, FUBEN_READY_REFUSE_ICON],
+        region=FUBEN_READY_BUTTON_BAND)
+    agree_score, agree_pt = res[FUBEN_READY_AGREE_ICON]
+    refuse_score, refuse_pt = res[FUBEN_READY_REFUSE_ICON]
+    pt = None
+    if agree_score >= FUBEN_READY_BUTTON_THRESHOLD:
+        # 双模板同场确认：拒绝按钮也须在场且「同意」须位于其左侧（相似
+        # 按钮互匹配 0.784，双模板 + 左右关系防把拒绝误当同意点击）
+        if refuse_score < FUBEN_READY_BUTTON_THRESHOLD \
+                or agree_pt[0] < refuse_pt[0]:
+            pt = agree_pt
+    elif refuse_score >= FUBEN_READY_BUTTON_THRESHOLD:
+        # 「同意」悬停高亮变色（模拟黄字 0.64）致模板失配：「拒绝」仍可
+        # 定位，按同排固定间距左移推算同意中心
+        pt = (refuse_pt[0] - FUBEN_READY_BUTTON_GAP, refuse_pt[1])
+    if pt is None:
+        if not _fuben_ready_warned:
+            log("[战斗] 副本准备对话框出现，但未识别到「同意」按钮"
+                f"（同意 {agree_score:.2f} / 拒绝 {refuse_score:.2f}），"
+                "本次不点击", "WARN")
+            _fuben_ready_warned = True
+        return False
+    if not (_fuben_ready_enabled(bgr, pt)
+            or _fuben_ready_enabled(
+                bgr, (pt[0] + FUBEN_READY_BUTTON_GAP, pt[1]))):
+        if not _fuben_ready_disabled_logged:
+            log("[战斗] 副本准备对话框：同意按钮置灰（已确认/暂不可点），"
+                "跳过", "INFO")
+            _fuben_ready_disabled_logged = True
+        return False
+    human_click(win, pt[0], pt[1])
+    log(f"[战斗] 副本准备对话框：已点击「同意」 @ ({pt[0]},{pt[1]})", "SYS")
+    _fuben_ready_warned = False
+    _fuben_ready_disabled_logged = False
+    return True
+
+
 def _member_auto_pass_hook(win, wait_auto, act_configured=False):
     """组号模式：队长点完自动后遍历队员 Tab（仅激活时执行）。
 
@@ -1978,7 +2107,8 @@ def watch_loop(win):
     - 其余场次：进场探测自动面板，未在自动战斗时按战斗设置重做操作
       并点自动（见 _subsequent_battle_entry）
     每场战斗结束后检查血蓝条回满，并立即检查巫医对话框；
-    非战斗时周期性检查巫医对话框（召唤兽受伤弹出的医治对话框）。
+    非战斗时周期性检查巫医对话框（召唤兽受伤弹出的医治对话框）、
+    修理对话框、抢盒子与仅战斗「副本自动同意」（副本准备对话框点「同意」）。
     组号模式：队长点完自动后遍历队员 Tab 点自动（_member_auto_pass_hook）；
     任务线程发起 pass 期间（tab_group.pass_active）跳过本轮全部处理——
     屏幕上可能是队员 Tab，误处理会点错账号。
@@ -1997,6 +2127,9 @@ def watch_loop(win):
     hezi_click_at = 0.0    # 上次点击「我需要」时间（冷却）
     last_repair_check = 0.0  # 上次修理对话框检查时间（仅预期窗口内）
     repair_click_at = 0.0    # 上次点击修理选项时间（冷却）
+    last_fuben_check = 0.0   # 上次副本准备对话框检查时间
+    fuben_click_at = 0.0     # 上次点击「同意」时间（冷却）
+    last_fuben_full_check = 0.0  # 上次标题牌全帧兜底时间（限频）
     battle_enter_at = 0.0  # 本场战斗进场时刻（坐标快速结束信号的启用门）
     battle_absent_since = 0.0  # 连续无战斗 UI 帧起点（坐标否决硬上限计时）
     pos_hold = False       # 坐标路径结束确认后置位：先见一帧非战斗画面才允许
@@ -2018,7 +2151,11 @@ def watch_loop(win):
                 # 用户手动切到队员 Tab（2026-11-13 用户实机）：队员屏的
                 # 战斗/对话框判定都不是本任务的（可能误判战斗结束、把
                 # 队员的巫医/修理对话框当队长的处理），跳过本轮，切回
-                # 队长 Tab 后自动继续。
+                # 队长 Tab 后自动继续。pass 切回队长失败残留（2026-12-31
+                # 修罗实机）是程序自己切走的，主动尝试切回（含静默点击
+                # 兜底通道）；用户手动切走仍只等待，不抢操作。
+                if tab_group.stray_off_leader():
+                    tab_group.ensure_leader_tab(win)
                 tab_group.note_off_leader("[战斗] ")
                 time.sleep(WATCH_POLL_INTERVAL)
                 continue
@@ -2163,6 +2300,18 @@ def watch_loop(win):
                     if now - hezi_click_at >= XIULUO_HEZI_RETRY_COOLDOWN \
                             and _handle_hezi(win, bgr=bgr):
                         hezi_click_at = now
+                # 副本准备对话框（仅战斗「副本自动同意」）：1s 节奏条带匹配，
+                # 带区未命中按 FULL_CHECK_INTERVAL 限频全帧兜底（规则 3）
+                if now - last_fuben_check >= FUBEN_READY_CHECK_INTERVAL:
+                    last_fuben_check = now
+                    if now - fuben_click_at >= FUBEN_READY_CLICK_COOLDOWN:
+                        allow_full = (
+                            now - last_fuben_full_check >= FULL_CHECK_INTERVAL)
+                        if allow_full:
+                            last_fuben_full_check = now
+                        if _handle_fuben_ready(win, bgr=bgr,
+                                               allow_full=allow_full):
+                            fuben_click_at = now
                 # 修理对话框：任务侧点击修理 NPC 后的预期窗口内检查（洛阳
                 # 城分支已按 2s 节奏覆盖时跳过，避免同帧重复 OCR；位置缓存
                 # 过期/非洛阳场景仍走本兜底窗口）

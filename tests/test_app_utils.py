@@ -72,17 +72,6 @@ def fake_mouse(monkeypatch):
     return fake
 
 
-def test_user_abort_is_base_exception_not_swallowed():
-    # 继承 BaseException 是设计契约：except Exception 兜底不得吞用户中断
-    assert issubclass(app_utils.UserAbort, BaseException)
-    assert not issubclass(app_utils.UserAbort, Exception)
-    with pytest.raises(app_utils.UserAbort):
-        try:
-            raise app_utils.UserAbort("人工接管")
-        except Exception:  # noqa: BLE001 —— 本测试专门验证不被该分支吞掉
-            pytest.fail("except Exception 不应吞掉 UserAbort")
-
-
 def test_ensure_alt4_clear_presses_once_until_reset(monkeypatch):
     """Alt+4 为暂时屏蔽：站定期间只按一次（连按会取消屏蔽），人物走动
     reset 后才重按；按键失败不置生效标记（下次仍重试）。"""

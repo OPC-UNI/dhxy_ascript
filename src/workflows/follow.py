@@ -1699,6 +1699,10 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             # 队长 Tab 后继续（暂停期逐轮顺延 deadline，不计入跟踪超时）。
             if not tab_group.on_leader_screen(win):
                 deadline += poll_interval
+                if tab_group.stray_off_leader():
+                    # pass 切回队长失败残留（2026-12-31 修罗实机）：程序
+                    # 自己切走的——尝试切回队长 Tab；用户手动切走仍只等待
+                    tab_group.ensure_leader_tab(win)
                 tab_group.note_off_leader(f"[{prefix}] ")
                 if stall_watch is not None:
                     stall_watch.reset()

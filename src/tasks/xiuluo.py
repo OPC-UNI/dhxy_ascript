@@ -3113,6 +3113,11 @@ def _manual_recover(win, check_team):
         _cancel_confirmed_at, _rejoin_deferred
     if is_in_battle(win):
         return False, "战斗中，手动寻路失败恢复顺延到战斗结束后重试"
+    if tab_group.active() and not tab_group.ensure_leader_tab(win):
+        # 组号：画面在队员 Tab（pass 切回失败残留/用户切走）——恢复流程
+        # 不能在队员屏上做队伍检查/走位/取消任务（2026-12-31 修罗实机：
+        # 队员屏队伍检查判「非队长」转永久保持模式），顺延到下一轮重试
+        return False, "画面不在队长 Tab（组号），手动寻路失败恢复顺延"
     if check_team:
         # 只读身份/人数：队长回灵兽村前不替暂离队员归队（同战斗失败恢复）
         status, info = _check_team_with_retry(win, away_handling=False)
@@ -3221,6 +3226,11 @@ def _recover_battle_failure(win, check_team):
     """
     global _team_checked, _task_gone_last_round, _returned_last_round, \
         _battle_recovery_pending, _cancel_confirmed_at, _rejoin_deferred
+    if tab_group.active() and not tab_group.ensure_leader_tab(win):
+        # 组号：画面在队员 Tab（pass 切回失败残留/用户切走）——恢复流程
+        # 不能在队员屏上做队伍检查/走位/取消任务，置 pending 下一轮重试
+        _battle_recovery_pending = True
+        return "failed", "画面不在队长 Tab（组号），战斗失败恢复顺延"
     # 1. 身份：非队长走归队保持模式（队员不能取消/领取队伍任务）。
     #    只读身份/人数，不为暂离队员归队（队长尚未回灵兽村，见文档）
     if check_team:

@@ -71,6 +71,11 @@ def wait_battle_end(win, timeout=60):
         if tab_group.pass_active:
             time.sleep(0.3)
             continue
+        if tab_group.active() and not tab_group.ensure_leader_tab(win):
+            # 组号：画面在队员 Tab（pass 切回失败残留/用户切走）——先切回
+            # 队长 Tab，不得在队员屏上判战斗结束继续流程（2026-12-31）
+            time.sleep(BATTLE_END_POLL)
+            continue
         now = time.time()
         if watch_in_battle() and not app_utils.session_abort_reason():
             # 战斗线程已确认战斗中：本函数不再重复截图/判定/OCR，只保留

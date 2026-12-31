@@ -740,6 +740,23 @@ def save_battle_only_hezi(on):
     return {"status": "success"}
 
 
+# ---- 仅战斗副本自动同意（UI 开关，角色设置持久化，默认关闭；仅战斗
+#      模式检测到副本「准备」对话框时自动点击「同意」——实现见
+#      battle._handle_fuben_ready） ----
+_BATTLE_ONLY_FUBEN_AGREE_KEY = "battle_only_fuben_agree"
+
+
+def load_battle_only_fuben_agree():
+    """读取仅战斗副本自动同意开关（首次默认关闭）。"""
+    return bool(role_settings.get(_BATTLE_ONLY_FUBEN_AGREE_KEY, False))
+
+
+def save_battle_only_fuben_agree(on):
+    """保存仅战斗副本自动同意开关，返回操作结果。"""
+    role_settings.set_value(_BATTLE_ONLY_FUBEN_AGREE_KEY, bool(on))
+    return {"status": "success"}
+
+
 # ---- 五倍自动归队（UI 开关，角色设置持久化；默认开启。仅非队长
 #      生效：非战斗轮询条状区「归队」按钮模板，命中直接点击归队
 #      （2026-12-23 条带识别），实现见 team.maybe_rejoin） ----

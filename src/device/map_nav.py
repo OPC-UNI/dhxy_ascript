@@ -40,6 +40,7 @@ from ..core import app_utils
 from ..core.app_utils import human_click, log
 from . import map as game_map
 from . import zuoqi  # 门派入口到达后先降落（飞行中看不到门派牌匾模板）
+from . import tab_group  # 组号画面归属护栏（寻路前确保画面在队长 Tab）
 from .game import role_name_from_title
 from .battle import is_in_battle_frame, watch_in_battle  # 途中遇战斗冻结到达/进层计时
 
@@ -70,6 +71,31 @@ def _check_cancel():
     """中断检查点：各轮询循环每轮调用，命中即抛 NavigationCancelled。"""
     if _CANCEL.is_set():
         raise NavigationCancelled()
+
+
+def _ensure_leader_tab_for_nav(win, emit=None):
+    """寻路操作前确保画面在组号队长 Tab（未激活/单号恒 True）。
+
+    2026-12-31 修罗实机：血蓝 pass 切回队长 Tab 失败后，任务线程在队员
+    Tab 上继续手动寻路（开图/标定/点图点全落在队员账号）约 1 分钟，最终
+    队伍检查判「非队长」转永久保持模式。寻路入口（开图点击前）等队长
+    Tab 恢复：每轮尝试切回（含静默点击兜底通道）；一直切不回就暂停等待
+    （与 follow 循环等用户切回同语义，连续失败告警会提示 Tab 被拖出），
+    期间响应诊断中断与会话中止。返回 True 才允许继续寻路。
+    """
+    if not tab_group.active():
+        return True
+    logged = False
+    while True:
+        _check_cancel()
+        app_utils.raise_if_aborted()
+        if tab_group.ensure_leader_tab(win):
+            return True
+        if not logged:
+            logged = True
+            if emit is not None:
+                emit("画面不在队长 Tab（组号），等待切回队长 Tab 后继续寻路")
+        time.sleep(1.0)
 
 
 # ---- 内置标定表（res/map_nav_affines.json）----
@@ -2096,6 +2122,19 @@ def _wait_arrival(win, target, layer, x, y, emit, verbose=False,
     last_change = time.time()
     while time.time() < deadline:
         _check_cancel()
+        if tab_group.active():
+            t_guard = time.time()
+            if not tab_group.ensure_leader_tab(win):
+                # 组号：画面在队员 Tab（pass 切回失败残留/用户切走）——
+                # 暂停到达判定并尝试切回（2026-12-31：血蓝 pass 切回失败
+                # 后任务线程在队员屏读位置/判到达继续了整段手动寻路）。
+                # 暂停时长顺延停滞计时与总超时，不因等切回判寻路失败。
+                elapsed = time.time() - t_guard
+                last_change += elapsed
+                deadline += elapsed + ARRIVE_POLL_INTERVAL
+                time.sleep(ARRIVE_POLL_INTERVAL)
+                continue
+            deadline += time.time() - t_guard  # 切回耗时不计寻路总超时
         if watch_in_battle() and not app_utils.session_abort_reason():
             # 途中遇战斗：坐标不可读、人物不动——冻结停滞计时并把战斗
             # 时间从总超时里扣掉（战斗线程自动打完，之后继续等寻路）
@@ -4892,6 +4931,7 @@ def navigate_to_map_coordinate(win, target, x, y, log_fn=None, verbose=False,
     app_utils.mark_track_walk()
     _CANCEL.clear()
     try:
+        _ensure_leader_tab_for_nav(win, emit)
         entry = special_map_entry(target)
         if entry is not None:
             # 特殊地图（世界地图无标签、洞内无小地图）：只能经父地图入口
@@ -4964,6 +5004,7 @@ def navigate_within_map(win, map_name, x, y, log_fn=None):
         _close_xunlu_panel_if_open(win)
 
     try:
+        _ensure_leader_tab_for_nav(win, emit)
         pos = _read_pos(win)
         if pos is None or not names_match(pos[0], map_name):
             return False, (f"当前不在{map_name}（位置 {pos}），"
@@ -5080,6 +5121,7 @@ def start_navigation(win, target, x, y, log_fn=None, on_map_open=None,
     app_utils.mark_track_walk()
     _CANCEL.clear()
     try:
+        _ensure_leader_tab_for_nav(win, emit)
         ok, info, ctx = _start_impl(win, target, x, y, emit,
                                     on_map_open=on_map_open, trusted=trusted,
                                     keep_putong=keep_putong)

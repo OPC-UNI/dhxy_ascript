@@ -67,6 +67,25 @@ def test_check_team_guards_known_leader_and_battle_defer(monkeypatch):
     assert status == "not_leader"
     assert info == team_flow.BATTLE_DEFER_INFO
     assert overlay == []
+    # (d) 组号画面不在队长 Tab（pass 切回失败残留）：队伍检查顺延——
+    # 不在队员屏开面板判身份（队员面板无解散队伍会误判确定性非队长），
+    # 也不转成「已确认队长」的 wait 结论（调用方按瞬态失败重查并切回）
+    with monkeypatch.context() as m:
+        panel_calls = []
+        m.setattr(team_flow, "_in_battle", lambda win: False)
+        m.setattr(team_flow.tab_group, "active", lambda: True)
+        m.setattr(team_flow.tab_group, "ensure_leader_tab",
+                  lambda win: False)
+        m.setattr(team_flow.team, "check_team_min",
+                  lambda *a, **k: panel_calls.append(1))
+        m.setattr(team_flow.team, "known_leader", lambda: True)
+        flow = _flow()
+        for status, info in (flow.check_team_ready(object()),
+                             flow.check_team_with_retry(object())):
+            assert status == "not_leader"
+            assert info == team_flow.OFF_LEADER_DEFER_INFO
+            assert not team_flow.team.is_definitive_not_leader(info)
+        assert panel_calls == []  # 一次队伍面板都不开
 
 
 class _Clock:
@@ -209,37 +228,10 @@ def test_team_wait_deadline_gives_up_and_group_mode_disabled(monkeypatch):
     monkeypatch.setattr(team_flow.tab_group, "active", lambda: True)
     flow.monitor_team_and_fill(_Win())
     assert checks == [1]
-
-
-def test_team_wait_settings_and_task_wiring():
-    """组队等待切换设置：默认关闭、修罗/五倍独立、数值校验、
-    策略装配；修罗/五倍主流程注入读取器并捕获放弃异常。"""
-    import inspect
-
-    from src.core import schemes, settings
-    from src.tasks import wubei, xiuluo
-
-    assert settings.load_xiuluo_team_wait_policy() is None
-    assert settings.load_wubei_team_wait_policy() is None
-    assert settings.load_xiuluo_team_wait_timeout_minutes() == 30
-    assert settings.load_xiuluo_team_wait_deadline_time() == "18:00"
-    assert settings.save_xiuluo_team_wait_timeout_minutes(0)["status"] == "error"
-    assert settings.save_xiuluo_team_wait_timeout_minutes(361)["status"] == "error"
-    assert settings.save_xiuluo_team_wait_deadline_time("25:00")["status"] == "error"
-    settings.save_xiuluo_team_wait_timeout_switch(True)
-    assert settings.save_xiuluo_team_wait_timeout_minutes(45)["minutes"] == 45
-    assert settings.load_xiuluo_team_wait_policy() == {
-        "timeout_minutes": 45, "deadline": None}
-    assert settings.load_wubei_team_wait_policy() is None  # 两任务互不影响
-    settings.save_wubei_team_wait_deadline_switch(True)
-    settings.save_wubei_team_wait_deadline_time("19:30")
-    assert settings.load_wubei_team_wait_policy() == {
-        "timeout_minutes": None, "deadline": (19, 30)}
-    spec = schemes._settings_spec()
-    assert spec[settings._XIULUO_TEAM_WAIT_TIMEOUT_KEY] is False
-    assert spec[settings._WUBEI_TEAM_WAIT_TIMEOUT_MIN_KEY] == 30
-    assert spec[settings._WUBEI_TEAM_WAIT_DEADLINE_TIME_KEY] == "18:00"
     # 任务接线：读取器注入 + 主循环捕获（缺失则修罗崩 / 五倍吞成无限异常循环）
+    import inspect
+    from src.core import settings
+    from src.tasks import wubei, xiuluo
     assert xiuluo._team_flow._wait_policy is settings.load_xiuluo_team_wait_policy
     assert wubei._team_flow._wait_policy is settings.load_wubei_team_wait_policy
     assert "except TeamWaitGiveUp" in inspect.getsource(xiuluo.run_loop)

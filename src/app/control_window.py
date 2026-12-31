@@ -62,7 +62,8 @@ from ..device.progress import task_progress_summary
 from ..core.settings import (
     ENV_ADAPT_RES, ENV_THEME, _GROUP_DETECTED_KEY, _as_bool,
     build_group_last_scan_payload, load_auto_famen, load_auto_refill, load_battle_actions,
-    load_battle_only_auto_rejoin, load_battle_only_hezi, load_clear_screen, load_debug_overlay,
+    load_battle_only_auto_rejoin, load_battle_only_fuben_agree, load_battle_only_hezi,
+    load_clear_screen, load_debug_overlay,
     load_debug_ui_unlocked, load_high_perf, load_kicked_detect, load_selected_modes, load_silent_mode,
     load_task_counts, load_thresholds, load_ui_always_on_top, load_ui_sidebar_collapsed, load_ui_theme, load_update_auto_check, load_update_feed_url,
     load_lan_service_enabled,
@@ -368,6 +369,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
         self.expose(self.save_wubei_auto_kick_away)
         self.expose(self.save_wubei_kick_away_minutes)
         self.expose(self.save_battle_only_auto_rejoin)
+        self.expose(self.save_battle_only_fuben_agree)
         self.expose(self.save_battle_only_hezi)
         self.expose(self.save_wubei_shout_switch)
         self.expose(self.save_wubei_shout_text)
@@ -1060,6 +1062,7 @@ class ControlWindow(SelfCheckMixin, DiagnosticsMixin, SettingsApiMixin,
                 "xiuluo_shout": load_xiuluo_shout_switch(),
                 "xiuluo_shout_text": load_xiuluo_shout_text(),
                 "battle_only_auto_rejoin": load_battle_only_auto_rejoin(),
+                "battle_only_fuben_agree": load_battle_only_fuben_agree(),
                 "battle_only_hezi": load_battle_only_hezi(),
                 "auto_famen": load_auto_famen(),
                 "debug_overlay": load_debug_overlay(),

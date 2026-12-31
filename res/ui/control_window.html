@@ -3970,7 +3970,7 @@
                     <span class="badge">持续运行</span>
                     <button class="task-expand" data-mode="仅战斗" title="仅战斗专属设置">▾</button>
                 </div>
-                <!-- 仅战斗设置手风琴：自动归队 / 自动抢盒子 -->
+                <!-- 仅战斗设置手风琴：自动归队 / 自动抢盒子 / 副本自动同意 -->
                 <div class="task-accordion">
                     <div class="group-title">仅战斗设置</div>
                     <label class="switch-row">
@@ -3982,6 +3982,11 @@
                         <input type="checkbox" id="battle-only-hezi">
                         <span class="switch-track"></span>
                         <span>自动抢盒子（福源广泽盒出现时点「我需要」）</span>
+                    </label>
+                    <label class="switch-row">
+                        <input type="checkbox" id="battle-only-fuben-agree">
+                        <span class="switch-track"></span>
+                        <span>副本自动同意（出现「准备」对话框时自动点「同意」）</span>
                     </label>
                 </div>
             </div>
@@ -5601,6 +5606,7 @@
     const groupRejoinVerifyResultEl = document.getElementById('group-rejoin-verify-result');
     const battleOnlyAutoRejoin = document.getElementById('battle-only-auto-rejoin');
     const battleOnlyHezi = document.getElementById('battle-only-hezi');
+    const battleOnlyFubenAgree = document.getElementById('battle-only-fuben-agree');
     const btnVerifyCaptureDiag = document.getElementById('btn-verify-capture-diag');
     const captureDiagVerifyResultEl = document.getElementById('capture-diag-verify-result');
     const btnVerifySilentClick = document.getElementById('btn-verify-silent-click');
@@ -9256,6 +9262,9 @@
     battleOnlyHezi.addEventListener('change', () => {
         callPython('save_battle_only_hezi', battleOnlyHezi.checked);
     });
+    battleOnlyFubenAgree.addEventListener('change', () => {
+        callPython('save_battle_only_fuben_agree', battleOnlyFubenAgree.checked);
+    });
     wubeiShout.addEventListener('change', () => {
         callPython('save_wubei_shout_switch', wubeiShout.checked);
     });
@@ -10407,6 +10416,7 @@
         }
         battleOnlyAutoRejoin.checked = !!info.battle_only_auto_rejoin;
         battleOnlyHezi.checked = !!info.battle_only_hezi;
+        battleOnlyFubenAgree.checked = !!info.battle_only_fuben_agree;
         wubeiShout.checked = !!(info.wubei && info.wubei.shout);
         if (info.wubei && info.wubei.shout_text !== undefined) {
             wubeiShoutText.value = info.wubei.shout_text;

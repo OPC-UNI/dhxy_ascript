@@ -128,6 +128,11 @@ _switch_fail_alerted = False  # 本失败链是否已升级告警（同一链只
 _switch_defer_reason = ""  # 本轮切 Tab 主动跳过原因（物理鼠标占用等）：
                            # 非 None 结果但不算失败链——用户按着鼠标时
                            # 跳过是安全降级，不能触发「Tab 被拖出」告警
+_stray_off_leader = False  # pass 切回队长失败残留：画面停在队员 Tab 是
+                           # 程序自己切走的（区别于用户手动切走）——等待点
+                           # 据此主动自愈切回；回到队长 Tab 即清除
+_leader_lock = threading.RLock()  # 切回队长/自愈护栏串行化（双线程同时
+                           # 自愈时防对切：A 切回后 B 的过期判断又切走）
 
 
 def _try_enter_pass():
@@ -168,7 +173,7 @@ def init_task(win, mode, switch_on):
     """
     global _active, _mode, _leader_id, _tab_count, _logged_count, _members, \
         _team_member_ids, _acted_ids, _no_members_logged, \
-        _switch_fail_streak, _switch_fail_alerted
+        _switch_fail_streak, _switch_fail_alerted, _stray_off_leader
     _active = False
     _mode = ""
     _leader_id = None
@@ -178,6 +183,7 @@ def init_task(win, mode, switch_on):
     _team_member_ids = set()
     _acted_ids = set()
     _no_members_logged = False
+    _stray_off_leader = False
     _switch_fail_streak = 0      # 新任务重新计失败链（上任务残留不继承）
     _switch_fail_alerted = False
     if mode not in GROUP_TASK_MODES or not switch_on:
@@ -298,7 +304,7 @@ def on_leader_screen(win):
     跟随当前画面执行、不管理 Tab，`_leader_id` 可能是上一个组号模式
     留下的旧值，套用会误暂停。
     """
-    global _tab_mismatch_log_at
+    global _tab_mismatch_log_at, _stray_off_leader
     if not active():
         return True
     if pass_active:
@@ -314,7 +320,21 @@ def on_leader_screen(win):
         log(f"[组号] Tab 状态不一致：标题 ID {tid} / 可见 Tab ID {cid}，"
             f"按可见 Tab 判定队长屏", "INFO")
     rid = cid if cid is not None else tid
-    return bool(rid) and rid == _leader_id
+    on_leader = bool(rid) and rid == _leader_id
+    if on_leader:
+        _stray_off_leader = False  # 已回到队长 Tab：残留标记清除
+    return on_leader
+
+
+def stray_off_leader():
+    """画面是否因 pass 切回队长失败而残留在队员 Tab（区别于用户手动切走）。
+
+    2026-12-31 修罗实机：血蓝 pass 切回队长失败后画面停在队员 Tab，
+    各等待点按「用户手动切走」只等待不切回，任务线程又在队员屏上继续
+    手动寻路 → 队伍检查判非队长 → 永久保持模式。pass 残留是程序自己
+    切走的，等待点应主动尝试切回（用户手动切走仍只等待，不抢操作）。
+    """
+    return _stray_off_leader and not pass_active
 
 
 def note_off_leader(prefix=""):
@@ -416,11 +436,12 @@ def deactivate_group(reason=""):
     确定性非队长 → _keep_alive 保持模式）。队长 ID 保留：队长动作
     解析仍可用（该账号有组号设置时继续用它的设置）。
     """
-    global _active, _mode, _team_member_ids, _acted_ids
+    global _active, _mode, _team_member_ids, _acted_ids, _stray_off_leader
     _active = False
     _mode = ""
     _team_member_ids = set()
     _acted_ids = set()
+    _stray_off_leader = False
     log(f"[组号] 组号模式降级关闭{('：' + reason) if reason else ''}", "WARN")
     app_utils.role_state_set("group_detected", False)
 
@@ -710,7 +731,14 @@ def _switch_next(win):
 
 
 def _switch_next_raw(win):
-    """切 Tab 实际通道（_switch_next 的记账外壳内的原始实现）。"""
+    """切 Tab 实际通道（_switch_next 的记账外壳内的原始实现）。
+
+    键盘通道（游戏前台走 Ctrl+Tab）未生效时改走 Tab 条消息点击通道
+    兜底（静默通道、无需前台）——2026-12-31 修罗实机：游戏在前台时
+    Ctrl+Tab 两次均未切换且无任何日志，血蓝 pass 切回队长失败后整场
+    停在队员 Tab。兜底前再看一眼可见子窗口：前一次 Ctrl+Tab 延迟生效时
+    按已切换返回，防点击通道再过站切一次。
+    """
     if not app_utils.keyboard_ok(win):
         return _switch_next_by_click(win)
     before_hwnd, _before_id = _current(win)
@@ -719,14 +747,20 @@ def _switch_next_raw(win):
     after_hwnd, after_id = _current(win)
     if after_hwnd is not None and after_hwnd != before_hwnd:
         return after_id if after_id is not None else ""
-    if not _ensure_foreground(win):
-        return None
-    Keyboard.key_hot("ctrl", "tab")
-    time.sleep(TAB_SWITCH_SETTLE)
+    fg_ok = _ensure_foreground(win)
+    if fg_ok and app_utils.keyboard_ok(win):
+        Keyboard.key_hot("ctrl", "tab")
+        time.sleep(TAB_SWITCH_SETTLE)
+        after_hwnd, after_id = _current(win)
+        if after_hwnd is not None and after_hwnd != before_hwnd:
+            return after_id if after_id is not None else ""
     after_hwnd, after_id = _current(win)
-    if after_hwnd is None or after_hwnd == before_hwnd:
-        return None
-    return after_id if after_id is not None else ""
+    if after_hwnd is not None and after_hwnd != before_hwnd:
+        return after_id if after_id is not None else ""
+    log("[组号] Ctrl+Tab 未生效（"
+        + ("前台已丢失" if not fg_ok else "可见 Tab 未变化")
+        + "），改用 Tab 条消息点击通道切 Tab", "INFO")
+    return _switch_next_by_click(win)
 
 
 def _next_logged_index(win, tab, cur, count):
@@ -874,38 +908,53 @@ def return_to_leader(win):
 
     只认 _leader_id（不查 active()——验证模式 force 走 pass 时
     _active 为 False，仍须切回队长）。
+    切不回时置 _stray_off_leader：画面停在队员 Tab 是程序自己切走的，
+    战斗/任务等待点据此主动自愈切回（用户手动切走仍只等待）；回到
+    队长 Tab 即清除。
     """
+    global _stray_off_leader
     if _leader_id is None:
         return
-    for _ in range(TAB_CYCLE_GUARD):
-        if _current_id(win) == _leader_id:
-            return
-        if _switch_next(win) is None:
-            from . import silent_click  # 函数内导入：与点击通道同源
-            if silent_click.physical_buttons_down():
-                # 用户按着鼠标：本轮不注入 Tab 点击（防拖动），下一轮
-                # 调用方会重试——不按失败告警刷屏
-                log("[组号] 物理鼠标按键按下中，切回队长 Tab 本轮延后", "INFO")
-            else:
-                log("[组号] 切回队长 Tab 失败（身份未确认）", _fail_log_level())
-            return
-    log("[组号] 切回队长 Tab 超时（未在循环内命中队长）", "WARN")
+    with _leader_lock:
+        for _ in range(TAB_CYCLE_GUARD):
+            if _current_id(win) == _leader_id:
+                _stray_off_leader = False
+                return
+            if _switch_next(win) is None:
+                from . import silent_click  # 函数内导入：与点击通道同源
+                if silent_click.physical_buttons_down():
+                    # 用户按着鼠标：本轮不注入 Tab 点击（防拖动），下一轮
+                    # 调用方会重试——不按失败告警刷屏
+                    log("[组号] 物理鼠标按键按下中，切回队长 Tab 本轮延后", "INFO")
+                else:
+                    log("[组号] 切回队长 Tab 失败（身份未确认）", _fail_log_level())
+                _stray_off_leader = True
+                return
+        log("[组号] 切回队长 Tab 超时（未在循环内命中队长）", "WARN")
+        _stray_off_leader = True
 
 
 def ensure_leader_tab(win):
-    """确保当前在队长 Tab（pass 切回失败残留时的自愈护栏）。
+    """确保当前在队长 Tab（pass 切回失败残留/用户切走时的自愈护栏）。
 
-    调用方（follow 循环/主循环每轮）在点击任何东西前先过此门：
-    不在队长 Tab 就尝试切回，切不回返回 False、调用方本轮跳过——
-    队长流程的点寻路/领任务/回程永远不会落在队员 Tab 上。
+    调用方（follow 循环/主循环每轮/寻路入口/队伍检查）在点击任何东西前
+    先过此门：不在队长 Tab 就尝试切回，切不回返回 False、调用方本轮跳过
+    ——队长流程的点寻路/领任务/回程永远不会落在队员 Tab 上。
+    pass 进行中（pass_active）直接返回 False：屏幕本来就是队员 Tab，
+    此时切回会把正在执行的 pass 切乱。
     未激活或无队长 ID 时返回 True（不干预单号流程）。
     """
+    global _stray_off_leader
     if not _active or _leader_id is None:
         return True
-    if _current_id(win) == _leader_id:
-        return True
-    return_to_leader(win)
-    return _current_id(win) == _leader_id
+    if pass_active:
+        return False
+    with _leader_lock:
+        if _current_id(win) == _leader_id:
+            _stray_off_leader = False
+            return True
+        return_to_leader(win)
+        return _current_id(win) == _leader_id
 
 
 def ensure_bound_tab(win):
@@ -990,7 +1039,17 @@ def _for_each_member(win, handler, label, force=False, total_deadline=None,
     force=True 供验证模式绕过 active() 检查（主进程无任务模式，无
     队伍检查结果，维持全部遍历的旧语义）。
     pass_active 由调用方置位/复位。
+    切 Tab 全程持 _leader_lock：与任务线程的 ensure_leader_tab 自愈护栏
+    互斥（防 pass 切换中任务线程把 Tab 切回队长、打乱遍历）。
     """
+    with _leader_lock:
+        _for_each_member_locked(win, handler, label, force, total_deadline,
+                                only_members)
+
+
+def _for_each_member_locked(win, handler, label, force, total_deadline,
+                            only_members):
+    """_for_each_member 的实现（调用方已持 _leader_lock）。"""
     if not _active and not force:
         return
     if total_deadline is None:

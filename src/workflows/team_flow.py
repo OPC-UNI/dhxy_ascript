@@ -32,6 +32,13 @@ from ..device.battle import is_in_battle, is_in_battle_frame
 # team.is_definitive_not_leader（调用方按瞬态失败在战后重查）。
 BATTLE_DEFER_INFO = "战斗中，队伍检查顺延到战斗结束后重查"
 
+# 组号模式当前画面不在队长 Tab（pass 切回失败残留/用户切走）时的队伍
+# 检查顺延信息：先尝试切回队长 Tab，切不回按瞬态失败顺延——不得在
+# 队员屏上开队伍面板判身份（队员账号的面板必然没有「解散队伍」，会被
+# 误判确定性非队长 → 队长任务转永久保持模式；2026-12-31 修罗实机）。
+# 描述刻意不含「未组队」「非队长」字样，防触发 is_definitive_not_leader。
+OFF_LEADER_DEFER_INFO = "当前画面不是队长 Tab，队伍检查顺延到切回队长 Tab 后"
+
 # 申请态独立快轮询间隔（秒）：队伍信息检查与申请检查分开处理（用户
 # 2026-12-17 规则）——zudui_item2（申请待处理态）单帧条带模板匹配
 # 很轻量，等待补人期间按此节奏独立快查，有申请立即打开申请面板补人，
@@ -249,6 +256,10 @@ class TeamFlow:
         """
         if _in_battle(win):
             return "not_leader", BATTLE_DEFER_INFO
+        if tab_group.active() and not tab_group.ensure_leader_tab(win):
+            # 组号：画面在队员 Tab——队员屏开面板必然「无解散队伍」，
+            # 不得当作身份结论；先切回，切不回按瞬态顺延
+            return "not_leader", OFF_LEADER_DEFER_INFO
         status, info, members = team.check_team_min(
             win, min_members=self._team_min(), allow_kick=True,
             create_if_missing=create_if_missing, prefix=self.create_prefix,
@@ -274,6 +285,11 @@ class TeamFlow:
         （duiwuxinxi）或面板打开后无「解散队伍」（jiesanduiwu）——才判
         非队长；瞬态两三次失败不能把队长降级）。"""
         last = ("not_leader", "队伍检查未执行")
+        if tab_group.active() and not tab_group.ensure_leader_tab(win):
+            # 组号：画面在队员 Tab（pass 切回失败残留/用户切走）——先切回
+            # 队长 Tab，切不回直接顺延（不重试 3 轮、不转「已确认队长」
+            # 的 wait 结论，交调用方按瞬态失败在下一轮重查）
+            return "not_leader", OFF_LEADER_DEFER_INFO
         for i in range(tries):
             if _in_battle(win):
                 # 战斗中不判身份：不打开组队菜单、不消耗重试，直接交
@@ -296,9 +312,11 @@ class TeamFlow:
                     f"（{i + 1}/{tries - 1}）", "WARN")
                 time.sleep(2.0)
         status, info = last
-        if status == "not_leader" and team.known_leader() is True:
+        if status == "not_leader" and team.known_leader() is True \
+                and info != OFF_LEADER_DEFER_INFO:
             # 身份未决但已确认过队长：保持队长状态（wait），调用方继续
-            # 重试/等待，不转保持模式
+            # 重试/等待，不转保持模式；画面不在队长 Tab 不在此列（保持
+            # not_leader 顺延，调用方按瞬态失败重查并重试切回）
             return "wait", f"{info}（已确认队长，保持队长状态重试）"
         return last
 
@@ -368,6 +386,11 @@ class TeamFlow:
         next_rejoin_at = 0.0
         while True:
             time.sleep(1)
+            if tab_group.active() and not tab_group.pass_active \
+                    and not tab_group.ensure_leader_tab(win):
+                # 组号：画面因 pass 切回失败残留在队员 Tab——先切回队长
+                # Tab（归队轮询读的是当前画面条状区，队员屏会读错账号）
+                continue
             if not auto_rejoin or tab_group.pass_active:
                 continue
             now = time.time()

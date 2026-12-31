@@ -43,6 +43,10 @@ class SettingsApiMixin(ControlHost):
         """仅战斗设置变更：保存自动抢盒子开关状态。"""
         return settings_module.save_battle_only_hezi(on)
 
+    def save_battle_only_fuben_agree(self, on):
+        """仅战斗设置变更：保存副本自动同意开关状态。"""
+        return settings_module.save_battle_only_fuben_agree(on)
+
     def save_clear_screen(self, on):
         """通用设置变更：保存启动清屏开关状态。"""
         return settings_module.save_clear_screen(on)

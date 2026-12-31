@@ -96,6 +96,87 @@ def test_end_poll_advance_pos_signal_and_coords_veto():
     assert ended is True
 
 
+# ---- 副本准备对话框（仅战斗「副本自动同意」，2026-12-31） ----
+
+def _gray_tpl(icon):
+    """绿框按钮模板染灰（模拟本角色已确认后的不可点击态）。"""
+    tpl = _tpl(icon).copy()
+    m = (tpl[:, :, 1].astype(int) - tpl[:, :, 2].astype(int)) > 10
+    tpl[m] = 120  # BGR 均 120
+    return tpl
+
+
+def _ready_frame(with_agree=True, with_refuse=True, seed=123, gray=False):
+    frame = make_bgr_frame(seed=seed)
+    frame = paste_template(frame, _tpl(battle.FUBEN_READY_TITLE_ICON), 292, 270)
+    if with_agree:
+        frame = paste_template(
+            frame, _gray_tpl(battle.FUBEN_READY_AGREE_ICON)
+            if gray else _tpl(battle.FUBEN_READY_AGREE_ICON), 549, 582)
+    if with_refuse:
+        frame = paste_template(
+            frame, _gray_tpl(battle.FUBEN_READY_REFUSE_ICON)
+            if gray else _tpl(battle.FUBEN_READY_REFUSE_ICON), 736, 582)
+    return frame
+
+
+def test_fuben_ready_agree_gates_and_hover_fallback(monkeypatch):
+    """仅战斗「副本自动同意」：仅战斗模式+开关开启才处理；标题牌 + 同意/
+    拒绝双模板校验命中点「同意」；同意悬停高亮变色失配（模拟帧无同意
+    模板）时按拒绝按钮左侧固定间距定位；标题牌在场但按钮均未识别只告警
+    不点击（防误点）；点击后面板停留等待所有队友同意（可几十秒）时
+    按钮置灰不重复点击；新面板哪怕 1s 内替换旧面板（未观察到无面板帧）
+    按钮恢复绿框即再次点击。"""
+    battle._fuben_ready_warned = False
+    battle._fuben_ready_disabled_logged = False
+    clicks, logs = [], []
+    monkeypatch.setattr(battle, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(battle, "log",
+                        lambda msg, level="INFO": logs.append((msg, level)))
+    monkeypatch.setattr(battle, "current_task_mode",
+                        lambda: battle.BATTLE_ONLY_MODE)
+    monkeypatch.setattr(battle, "load_battle_only_fuben_agree", lambda: True)
+    # 正常准备窗（绿框可点）：标题牌 + 同意/拒绝双模板命中 → 点同意中心
+    normal = _ready_frame()
+    assert battle._handle_fuben_ready(object(), bgr=normal) is True
+    assert clicks[-1] == (590, 596)
+    # 点击后面板停留等待队友：本角色已确认按钮置灰 → 不重复点击
+    assert battle._handle_fuben_ready(
+        object(), bgr=_ready_frame(gray=True)) is False
+    assert len(clicks) == 1
+    # 旧面板关闭后 1s 内新面板出现（从未观察到无面板帧）：绿框 → 直接再点
+    assert battle._handle_fuben_ready(object(), bgr=normal) is True
+    assert len(clicks) == 2
+    clicks.clear()
+    # 孤竹城实机变体：说明文字更多致对话框更高（标题牌上移、按钮下移
+    # 18px）：条带须覆盖竖直浮动，仍点同意中心
+    tall = make_bgr_frame(seed=124)
+    tall = paste_template(tall, _tpl(battle.FUBEN_READY_TITLE_ICON), 292, 252)
+    tall = paste_template(tall, _tpl(battle.FUBEN_READY_AGREE_ICON), 549, 600)
+    tall = paste_template(tall, _tpl(battle.FUBEN_READY_REFUSE_ICON), 736, 600)
+    assert battle._handle_fuben_ready(object(), bgr=tall) is True
+    assert clicks[-1] == (590, 614)
+    # 同意模板失配、拒绝命中 → 拒绝中心左移 187px 推算同意位置
+    assert battle._handle_fuben_ready(
+        object(), bgr=_ready_frame(with_agree=False)) is True
+    assert clicks[-1] == (590, 596)
+    # 按钮均未识别：只告警不点击
+    clicks.clear()
+    assert battle._handle_fuben_ready(
+        object(), bgr=_ready_frame(with_agree=False, with_refuse=False)) is False
+    assert clicks == [] and any("未识别到「同意」" in m for m, _lv in logs)
+    # 非仅战斗模式 / 开关关闭：不处理
+    frame = _ready_frame()
+    monkeypatch.setattr(battle, "current_task_mode", lambda: "修罗")
+    assert battle._handle_fuben_ready(object(), bgr=frame) is False
+    monkeypatch.setattr(battle, "current_task_mode",
+                        lambda: battle.BATTLE_ONLY_MODE)
+    monkeypatch.setattr(battle, "load_battle_only_fuben_agree", lambda: False)
+    assert battle._handle_fuben_ready(object(), bgr=frame) is False
+    assert clicks == []
+
+
 # ---- 巫医选项定位 ----
 
 

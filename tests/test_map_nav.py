@@ -323,6 +323,44 @@ def test_wait_arrival_restart_hint_when_stalled(monkeypatch):
     assert not ok and info == map_nav.ARRIVE_RESTART_TEXT
 
 
+def test_wait_arrival_pauses_while_off_leader_tab(monkeypatch):
+    """组号画面不在队长 Tab：到达等待暂停并尝试切回，不读队员屏位置
+    判到达（2026-12-31 修罗实机：血蓝 pass 切回失败后任务线程在队员屏
+    继续了整段手动寻路）；切回后照常判定到达。"""
+    map_nav._CANCEL.clear()
+    events = []
+    monkeypatch.setattr(map_nav, "is_in_battle_frame", lambda img: False)
+    monkeypatch.setattr(map_nav, "watch_in_battle", lambda: False)
+    monkeypatch.setattr(map_nav, "ARRIVE_POLL_INTERVAL", 0.0)
+    monkeypatch.setattr(map_nav.tab_group, "active", lambda: True)
+    guard = iter([False, True])
+    monkeypatch.setattr(map_nav.tab_group, "ensure_leader_tab",
+                        lambda win: events.append("guard") or next(guard, True))
+    monkeypatch.setattr(map_nav.game_map, "read_map_position",
+                        lambda win, img=None: events.append("pos")
+                        or ("灵兽村", 10, 10))
+
+    class _AW:
+        def capture(self, force_activate=False):
+            events.append("capture")
+            return object()
+
+    ok, _info = map_nav._wait_arrival(
+        _AW(), "灵兽村", None, 10, 10, lambda m: None)
+    assert ok
+    assert events == ["guard", "guard", "capture", "pos"]  # 切回前不截帧不读位置
+    # 一直切不回：持续暂停重试（不截帧/不读位置判到达，不会在队员屏上
+    # 判到达后继续打怪/寻路流程）
+    events.clear()
+    left = iter([False, False, False, True])
+    monkeypatch.setattr(map_nav.tab_group, "ensure_leader_tab",
+                        lambda win: events.append("guard") or next(left, True))
+    ok2, _info2 = map_nav._wait_arrival(
+        _AW(), "灵兽村", None, 10, 10, lambda m: None)
+    assert ok2
+    assert events == ["guard"] * 4 + ["capture", "pos"]
+
+
 # ---------------- 特殊地图（莲花洞等，世界地图无标签） ----------------
 
 

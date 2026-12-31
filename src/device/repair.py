@@ -489,6 +489,10 @@ def auto_repair(win, mode, prefix="修理"):
     满间隔）。组号模式：队长点完选项后逐个切队员 Tab 点其弹窗选项，
     切回队长后再等 3s（调用方紧接着进入 follow_task 即重新点寻路）。
     """
+    if tab_group.active() and not tab_group.ensure_leader_tab(win):
+        # 组号：画面在队员 Tab（pass 切回失败残留/用户切走）——不在队员
+        # 屏上读位置/找 NPC 模板，顺延到下一轮（2026-12-31）
+        return False, "画面不在队长 Tab（组号），自动修理顺延"
     count = battles_today(win, mode)
     mark_attempted(win, mode)
     log(f"[{prefix}][修理] 今日累计 {count} 场战斗达到间隔，前往洛阳城修理", "SYS")

@@ -61,7 +61,8 @@ _GROUP_STATE_ATTRS = ("_active", "_mode", "_leader_id", "_tab_count",
                       "_acted_ids", "_no_members_logged", "pass_active",
                       "_last_bars_pass_at", "_last_rejoin_pass_at",
                       "_off_leader_log_at", "_switch_fail_streak",
-                      "_switch_fail_alerted", "_switch_defer_reason")
+                      "_switch_fail_alerted", "_switch_defer_reason",
+                      "_stray_off_leader")
 
 
 @pytest.fixture(autouse=True)
@@ -330,14 +331,8 @@ def test_startup_member_check_gating(monkeypatch):
     missing, info = tab_group.startup_member_check(_ScanWin())
     assert missing is None and "全部设置" in info
     assert tab_group._team_member_ids == {"idM1", "idM2"}
-
-
-# ---- 启动一次开面板 + 组号识别状态 + 动作只执行一次（2026-11-07） ----
-
-
-def test_member_one_unconfirmed_member_just_auto(monkeypatch):
-    """启动检查未确认在队伍的 Tab：即使有已存动作也只点自动
-    （其账号可能不在队伍，取消自动执行动作会干扰它自己的场景）。"""
+    # 启动检查未确认在队伍的 Tab：即使有已存动作也只点自动
+    # （其账号可能不在队伍，取消自动执行动作会干扰它自己的场景）
     monkeypatch.setattr(tab_group, "_team_member_ids", set())
     monkeypatch.setattr(tab_group, "_acted_ids", set())
     calls = []
@@ -389,5 +384,63 @@ def test_on_leader_screen_uses_visible_tab_over_title(monkeypatch):
     monkeypatch.setattr(tab_group, "_tab_switch_at", 0.0)
     assert tab_group.on_leader_screen(
         _TitleWin("服务器 - 队长（ID：286958560）")) is False
+
+
+def test_switch_fallback_and_stray_recovery(monkeypatch):
+    """键盘 Ctrl+Tab 静默失效 → 改走 Tab 条点击通道兜底；切回队长失败
+    置残留标记，pass 外的等待点据此自愈切回（2026-12-31 修罗实机：
+    血蓝 pass 切回失败后无任何重试，整场停在队员 Tab，任务线程又在
+    队员屏继续手动寻路 → 队伍检查判非队长 → 永久保持模式）。"""
+    logs = []
+    monkeypatch.setattr(tab_group, "log",
+                        lambda msg, level="INFO": logs.append((level, msg)))
+    state = {"cur": "idB", "key_hot": 0, "click": 0, "click_ok": False}
+    monkeypatch.setattr(app_utils, "keyboard_ok", lambda _w: True)
+    monkeypatch.setattr(tab_group, "_ensure_foreground", lambda _w: True)
+
+    class _KB:
+        @staticmethod
+        def key_hot(*a, **k):
+            state["key_hot"] += 1
+
+    monkeypatch.setattr(tab_group, "Keyboard", _KB)
+    monkeypatch.setattr(
+        tab_group, "_current",
+        lambda _w: (0xA if state["cur"] == "idA" else 0xB, state["cur"]))
+    monkeypatch.setattr(tab_group, "_current_id", lambda _w: state["cur"])
+
+    def _click(_w):
+        state["click"] += 1
+        if state["click_ok"]:
+            state["cur"] = "idA"
+            return "idA"
+        return None
+
+    monkeypatch.setattr(tab_group, "_switch_next_by_click", _click)
+    monkeypatch.setattr(tab_group, "_leader_id", "idA")
+    monkeypatch.setattr(tab_group, "_active", True)
+    monkeypatch.setattr(tab_group, "pass_active", False)
+    from src.device import silent_click
+    monkeypatch.setattr(silent_click, "physical_buttons_down", lambda: False)
+
+    # 键盘通道两次未生效 → 改走点击通道（首次点击也失败）
+    tab_group.return_to_leader(_FakeWin())
+    assert state["key_hot"] == 2 and state["click"] == 1
+    assert any("Ctrl+Tab 未生效" in m for _lv, m in logs)
+    assert any("切回队长 Tab 失败" in m for _lv, m in logs)
+    assert tab_group.stray_off_leader() is True
+
+    # pass 进行中：护栏不切 Tab（屏幕本来就是队员 Tab），不算残留
+    monkeypatch.setattr(tab_group, "pass_active", True)
+    assert tab_group.ensure_leader_tab(_FakeWin()) is False
+    assert state["key_hot"] == 2 and state["click"] == 1
+    assert tab_group.stray_off_leader() is False
+    monkeypatch.setattr(tab_group, "pass_active", False)
+
+    # pass 结束后的等待点自愈：点击通道生效切回队长，残留清除
+    state["click_ok"] = True
+    assert tab_group.ensure_leader_tab(_FakeWin()) is True
+    assert state["cur"] == "idA"
+    assert tab_group.stray_off_leader() is False
 
 
