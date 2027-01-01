@@ -25,10 +25,12 @@ from src.minigames import (mingwang_diaozhe as _mw_diaozhe,
                            mingwang_jiamo as _mw_jiamo,
                            mingwang_lanruo as _mw_lr,
                            mingwang_mingdeng as _mw_mingdeng,
+                           mingwang_qingteng as _mw_qt,
                            mingwang_renshenguo as _mw_rsg,
                            mingwang_shadu as _mw_shadu,
                            mingwang_wenluan as _mw_wl,
                            mingwang_wuzhuang as _mw_wuzhuang,
+                           mingwang_yaoyuan as _mw_yy,
                            mingwang_zhiyun as _mw_zhiyun)
 from src.tasks import mingwang
 
@@ -1302,9 +1304,11 @@ def test_wenluan_picker_parse_and_formations(monkeypatch):
     assert matched3 == 10 and all(v == 1 for v in hp3.values())
 
 
-def test_wenluan_battle_plan_and_reset(monkeypatch):
-    """净化战斗计划：开场读 HP → 十字最少回合序列 → 化兽珠 → 防御循环；
-    出手被吞不扣血（下回合重打同一目标）；复位只撤本模块战斗计划。"""
+def test_wenluan_battle_arrival_and_target(monkeypatch):
+    """① 净化战斗计划：开场读 HP → 十字最少回合序列 → 化兽珠 → 防御循环；
+    出手被吞不扣血（下回合重打同一目标）；复位只撤本模块战斗计划。
+    ② 到达状态机：位移门（对话吞点击不误判）→ 到达狮驼岭[100,38] →
+    phase 1 找标签点击；看不到（被人物挡住）先右击地面走开一步。"""
     from src.device import battle as battle_lib
     hp0 = {(0, 0): 0, (0, 1): 2, (0, 2): 1, (0, 3): 2, (0, 4): 0,
            (1, 0): 1, (1, 1): 1, (1, 2): 3, (1, 3): 1, (1, 4): 1}
@@ -1347,10 +1351,7 @@ def test_wenluan_battle_plan_and_reset(monkeypatch):
     assert (battle_lib.battle_plan() or {}).get("kind") == "other"
     battle_lib.clear_battle_plan()
 
-
-def test_wenluan_arrival_and_find_target(monkeypatch):
-    """到达状态机：位移门（对话吞点击不误判）→ 到达狮驼岭[100,38] →
-    phase 1 找标签点击；看不到（被人物挡住）先右击地面走开一步。"""
+    # ② 到达状态机 → phase 1 找目标标签
     _mw_wl._reset_wenluan_state()
     monkeypatch.setattr(_mw_wl, "log", lambda *a, **k: None)
     monkeypatch.setattr(_mw_wl, "_seal_dialog_blocking",
@@ -1460,3 +1461,167 @@ def test_lanruo_register_dialog_and_arm(monkeypatch):
     ok, _info, seen = mingwang._post_claim_flow(object())
     assert ok and seen
     assert _mw_lr._lr_armed_at == 0.0
+
+
+# ---- 清藤苏生（初级，2027-01-01 实机标定）：蓬莱掌门 → 空玉瓶接灵泉 → 枯藤 ----
+
+QT_SIG_ITEMS = [
+    ("·[日常]清藤苏生[山河名望]", [14, 232, 204, 254], 0.97),
+    ("前往灵泉之下，使用背包中的", [21, 251, 221, 271], 0.99),
+    ("空玉瓶接取灵泉吧。", [23, 269, 154, 287], 0.99),
+]
+
+
+def test_qingteng_register_picker_and_item_flow(monkeypatch):
+    """① 登记（初级·清藤苏生）/对话表/skip 台词；沧浪君台词与追踪同文
+    不得进 skip 表（行走中会点屏取消寻路）。
+
+    ② green_picker：只点「灵泉之下」导航绿字（下划线吸附；「空玉瓶」物品
+    链接严禁点击），无下划线拒绝行级兜底，非触发阶段回退引擎默认。
+
+    ③ 位移门：原地不动先重点链接不误用瓶；位移后稳定 3 轮 → 到达瀛洲
+    用空玉瓶一次 → phase 1（追踪未切换宽限后限次重试）；追踪切到浇灌
+    阶段（触发词消失 5 轮）→ 状态复位。
+    """
+    # ① 登记与对话表
+    assert any(t["title"] == "清藤苏生" and t["level"] == "初级"
+               for t in mingwang.CLAIM_TASKS)
+    assert mingwang.DIALOG_OPTION_MAP.get("甘霖滋养万物") == "<山河名望>"
+    assert mingwang.DIALOG_OPTION_MAP.get(
+        "龙首木的藤蔓竟然开始有枯萎之状") == "发生何事？"
+    assert mingwang.DIALOG_OPTION_MAP.get("一根枯黄的藤蔓") == "将灵泉倾倒其上"
+    for text in ("少侠，大事不好", "如果藤蔓全部枯萎了会怎么样",
+                 "昔年龙首木将蓬莱岛抬起", "这么严重", "万幸藤蔓枯萎的速度"):
+        assert mingwang.DIALOG_SKIP_TEXTS.get(text) == 1, text
+    assert "蓬莱掌门似乎遇上了麻烦" not in mingwang.DIALOG_SKIP_TEXTS
+
+    # ② green_picker（实测下划线 y=270 x54..83）
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    frame[270, 54:84] = (0, 255, 0)
+    pt = _mw_qt._qt_green_picker(QT_SIG_ITEMS, frame)
+    assert pt is not None and abs(pt[0] - 69) <= 8 and abs(pt[1] - 266) <= 8
+    # 触发词在但「灵泉之下」链接行未读出（只剩空玉瓶物品链接行）→ 拒绝
+    # 行级兜底等待重试（防误点空玉瓶物品说明）
+    only_bottle = [
+        ("·[日常]清藤苏生[山河名望]", [14, 232, 204, 254], 0.97),
+        ("空玉瓶接取灵泉吧。", [23, 269, 154, 287], 0.99),
+    ]
+    no_underline = np.zeros((831, 1378, 3), dtype=np.uint8)
+    assert _mw_qt._qt_green_picker(only_bottle, no_underline) \
+        == _mw_qt.task_tracker.PICK_FAIL
+    other = [("蓬莱掌门似乎遇上了麻烦，快去", [19, 249, 222, 272], 0.99)]
+    assert _mw_qt._qt_green_picker(other, frame) is None
+
+    # ③ 到达 → 用空玉瓶 → 追踪切换复位
+    state = {"pos": None, "used": [], "clicks": []}
+    monkeypatch.setattr(_mw_qt, "log", lambda *a, **k: None)
+    monkeypatch.setattr(_mw_qt, "_seal_dialog_blocking",
+                        lambda w, items, img: (False, False))
+    monkeypatch.setattr(_mw_qt, "_seal_pos",
+                        lambda win, items: state["pos"])
+    monkeypatch.setattr(_mw_qt, "human_click",
+                        lambda w, x, y: state["clicks"].append((x, y)))
+
+    def _use(win, icon, label, threshold, timeout):
+        state["used"].append((icon, label, threshold))
+        return True, f"已使用{label}"
+
+    monkeypatch.setattr(_mw_qt, "_use_task_item", _use)
+    _mw_qt._reset_qingteng_state()
+    img = np.zeros((831, 1378, 3), np.uint8)
+    # 原地不动 5 轮（蓬莱掌门对话点）：第 4 轮重点「灵泉之下」链接，不误用瓶
+    state["pos"] = ("瀛洲", 85, 64)
+    for _ in range(5):
+        _mw_qt._handle_qingteng(object(), QT_SIG_ITEMS, img)
+    assert state["used"] == []
+    assert len(state["clicks"]) == 1
+    # 见位移后稳定 3 轮 → 到达瀛洲灵泉之下并用瓶一次
+    state["pos"] = ("瀛洲", 145, 48)
+    for _ in range(4):
+        _mw_qt._handle_qingteng(object(), QT_SIG_ITEMS, img)
+    assert len(state["used"]) == 1
+    assert state["used"][0][1] == "空玉瓶"
+    assert state["used"][0][2] == _mw_qt.QT_ITEM_THRESHOLD
+    assert _mw_qt._qt_phase == 1
+    # 用瓶后追踪未切换：宽限内不重试；宽限+间隔过后重试一次（限次）
+    _mw_qt._qt_use_at = time.time() - 1.0
+    assert _mw_qt._handle_qingteng(object(), QT_SIG_ITEMS, img) is False
+    _mw_qt._qt_use_at = time.time() - 10.0
+    assert _mw_qt._handle_qingteng(object(), QT_SIG_ITEMS, img) is True
+    assert len(state["used"]) == 2 and _mw_qt._qt_use_attempts == 2
+    # 追踪切到浇灌阶段（触发词消失）连续 QT_ABSENT_RESET 轮 → 状态复位
+    phase_c = [("既已接取灵泉，即刻便去浇灌", [20, 249, 222, 272], 0.99),
+               ("龙首木枯藤吧。", [20, 266, 127, 291], 0.99)]
+    for _ in range(_mw_qt.QT_ABSENT_RESET):
+        _mw_qt._handle_qingteng(object(), phase_c, img)
+    assert _mw_qt._qt_phase == 0 and _mw_qt._qt_use_at == 0.0
+
+
+# ---- 药园虫患（初级，2027-01-01 实机标定）：菖小蒲 → 拍毒虫（复用客栈引擎） ----
+
+YY_SIG_ITEMS = [
+    ("·[日常]药园虫患[山河名望]", [14, 232, 204, 254], 0.97),
+    ("帮菖小蒲消灭毒虫", [19, 249, 148, 272], 0.99),
+]
+
+
+def test_yaoyuan_register_and_panel_entry(monkeypatch):
+    """① 登记（初级·药园虫患）/对话表/skip 台词。
+
+    ② 面板入口：追踪含「菖小蒲/消灭毒虫」且拍毒虫面板按钮模板命中才
+    阻塞执行 duchong.play(win, "山河名望", prefix="名望")；触发词不在 /
+    按钮未命中 / 退避期不进入；执行失败调用 backoff 退避防连点。
+    """
+    assert any(t["title"] == "药园虫患" and t["level"] == "初级"
+               for t in mingwang.CLAIM_TASKS)
+    assert mingwang.DIALOG_OPTION_MAP.get("药园的毒草真是越长越多了") \
+        == "是瑶姬大人遣我过来帮忙的。"
+    assert mingwang.DIALOG_OPTION_MAP.get("请少侠帮忙消灭毒虫吧") == "开始吧！"
+    for text in ("女儿村的菖小蒲似乎遇到了些麻烦",
+                 "药园里的毒虫马上要出来进食",
+                 "这下药园的药草都能健康成长"):
+        assert mingwang.DIALOG_SKIP_TEXTS.get(text) == 1, text
+
+    calls = []
+    state = {"ok": True, "backoff": [], "can_enter": True, "button": None}
+    monkeypatch.setattr(_mw_yy, "log", lambda *a, **k: None)
+    monkeypatch.setattr(_mw_yy, "_seal_frame",
+                        lambda win, items: (None, object()))
+    monkeypatch.setattr(_mw_yy._duchong_minigame, "can_enter",
+                        lambda: state["can_enter"])
+    monkeypatch.setattr(_mw_yy._duchong_minigame, "_bug_button_pt",
+                        lambda bgr: state["button"])
+
+    def _play(win, task_title, prefix=""):
+        calls.append((task_title, prefix))
+        return state["ok"], "拍毒虫完成"
+
+    monkeypatch.setattr(_mw_yy._duchong_minigame, "play", _play)
+    monkeypatch.setattr(_mw_yy._duchong_minigame, "backoff",
+                        lambda *a, **k: state["backoff"].append(1))
+    _mw_yy._reset_yaoyuan_state()
+    frame = np.zeros((831, 1378, 3), np.uint8)
+    # 触发词不在（其他任务）：不检测不进入
+    other = [("·[日常]兰若灯火[山河名望]", [14, 232, 204, 254], 0.97)]
+    assert _mw_yy._handle_yaoyuan(object(), other, frame) is False
+    # 触发词在但面板按钮未命中：不进入
+    assert _mw_yy._handle_yaoyuan(object(), YY_SIG_ITEMS, frame) is False
+    assert calls == []
+    # 面板按钮命中 → 阻塞执行 duchong.play（任务标题 山河名望 / prefix 名望）
+    state["button"] = (679, 550)
+    _mw_yy._yy_last_check = 0.0
+    assert _mw_yy._handle_yaoyuan(object(), YY_SIG_ITEMS, frame) is True
+    assert calls == [("山河名望", "名望")]
+    assert state["backoff"] == []
+    # 退避期不进入
+    state["can_enter"] = False
+    _mw_yy._yy_last_check = 0.0
+    assert _mw_yy._handle_yaoyuan(object(), YY_SIG_ITEMS, frame) is False
+    assert len(calls) == 1
+    # 执行失败 → backoff 退避防连点
+    state["can_enter"] = True
+    state["ok"] = False
+    _mw_yy._yy_last_check = 0.0
+    assert _mw_yy._handle_yaoyuan(object(), YY_SIG_ITEMS, frame) is True
+    assert state["backoff"] == [1]
+    _mw_yy._reset_yaoyuan_state()

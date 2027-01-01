@@ -404,6 +404,9 @@ def test_check_team_min_excludes_away_member_from_count(monkeypatch):
     5 人」；人数判定须扣除暂离成员返回 wait（此前计为 5/5 误判 ready，
     监控循环空转「队伍已补齐」并反复重试领取被拒）。暂离列表由
     _auto_kick_overdue 同次扫描带回（走真实函数，覆盖末次扫描契约）。
+
+    另：暂离身份匹配易混字符归一化（2026-11-09）——特殊字符名 OCR 抖动
+    （〃→”、ㄨ→×、ˉ→一）不拆成两个身份。
     """
     away = [(4, "★斗战胜佛★", "男仙")]
     members = [("男魔", "飞升179"), ("男鬼", "飞升174"), ("女魔", "飞升150"),
@@ -432,17 +435,11 @@ def test_check_team_min_excludes_away_member_from_count(monkeypatch):
     status2, _info2, _m2 = team.check_team_min(
         win, min_members=5, allow_kick=True)
     assert status2 == "ready"
-
-
-# ---- 组队按钮搜索条带（2026-11-07 用户标定 900,737-1378,831） ----
-
-
-# ---- 暂离身份匹配易混字符归一化（2026-11-09） ----
-
-
-def test_away_identity_match_confusable_names():
-    """特殊字符名 OCR 抖动（〃→”、ㄨ→×、ˉ→一）不拆成两个身份。"""
+    # 暂离身份匹配易混字符归一化（〃→”、ㄨ→×、ˉ→一）不拆成两个身份
     assert team._away_identity_match("”忆×嚣魂一", "男鬼",
                                      "〃忆ㄨ嚣魂ˉ", "男鬼")
     assert not team._away_identity_match("”忆×嚣魂一", "男鬼",
                                          "〃忆ㄨ嚣魂ˉ", "女人")
+
+
+# ---- 组队按钮搜索条带（2026-11-07 用户标定 900,737-1378,831） ----

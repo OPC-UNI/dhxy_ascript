@@ -222,6 +222,28 @@
    3 秒 → 15 秒内逐点点两下「浮现→净化」→ 下一批，清完 3 批即成功
    「这批库存的灯笼都清理成功了，多谢少侠了。」任务完成；任一批超时
    失败弹「呃，好像清理的不是很干净。」点屏关闭后点追踪绿字重开一局）。
+   清藤苏生（初级，2027-01-01 实机全流程）：看板接取后沧浪君台词
+   「蓬莱掌门似乎遇上了麻烦，快去看看吧。」点屏推进（与追踪文案同文，
+   不得进 skip 表）→ 追踪点绿字「蓬莱掌门」自动寻路（驿站传送到 蓬莱·
+   瀛洲(85,64)，扣 400 两路费）→ 蓬莱掌门两屏三选项对话依次选「<山河
+   名望>」与「发生何事？」→ 五屏无选项台词点屏推进 → 追踪「前往灵泉
+   之下，使用背包中的空玉瓶接取灵泉吧。」（「灵泉之下」亮绿下划线链接，
+   「空玉瓶」纯绿字物品链接严禁点击，green_picker 只点「灵泉之下」）→
+   点「灵泉之下」自动寻路到 瀛洲(145,48) → 任务储物格右键空玉瓶接取
+   灵泉（用后关背包）→ 追踪「既已接取灵泉，即刻便去浇灌龙首木枯藤吧。」
+   点绿字「枯藤」自动寻路到 (29,19) 枯藤处 → 两选项对话「一根枯黄的
+   藤蔓，看上去毫无生机。」选「将灵泉倾倒其上」→ 提示「恭喜少侠成功令
+   龙首清藤恢复生机。」+ 奖励飘字，追踪消失任务完成。状态机见
+   minigames/mingwang_qingteng.py。
+   药园虫患（初级，2027-01-01 实机全流程）：看板接取后瑶姬之魂台词
+   「女儿村的菖小蒲似乎遇到了些麻烦，去看看有什么可以帮忙的吧。」点屏
+   推进 → 追踪点绿字「菖小蒲」自动寻路到 女儿村(238,51) → 三选项对话
+   选「是瑶姬大人遣我过来帮忙的。」→ 无选项交代玩法台词点屏推进 →
+   追踪「帮菖小蒲消灭毒虫」点绿字「菖小蒲」→ 两选项对话「请少侠帮忙
+   消灭毒虫吧！」选「开始吧！」→ 「拍毒虫」小游戏（与客栈药圃除害同款，
+   直接复用 minigames/duchong.play：只拍幼年/成年/彩翼毒虫，银翼蜻蜓和
+   七星虫不拍；一局达标直接弹完成对话「多谢少侠帮忙，这下药园的药草
+   都能健康成长了！」）→ 任务完成。入口见 minigames/mingwang_yaoyuan.py。
 5. 领取后（用户 2026-11-10 规则）：接取后出现对话框——对话框模板
    门控命中则点屏幕中间关闭；任务追踪出现「山河名望」→ 复用
    workflows.follow.follow_task 跟踪到任务完成（每轮点击追踪绿字推进）。
@@ -300,6 +322,7 @@ from ..minigames import (mingwang_diaoyu as diaoyu,
                          mingwang_jiamo as jiamo,
                          mingwang_lanruo as lanruo,
                          mingwang_lingligao as lingligao,
+                         mingwang_qingteng as qingteng,
                          mingwang_mingdeng as mingdeng,
                          mingwang_renshenguo as renshenguo,
                          mingwang_shadu as shadu,
@@ -308,6 +331,7 @@ from ..minigames import (mingwang_diaoyu as diaoyu,
                          mingwang_tiangong as tiangong,
                          mingwang_wenluan as wenluan,
                          mingwang_wuzhuang as wuzhuang,
+                         mingwang_yaoyuan as yaoyuan,
                          mingwang_zhengxie as zhengxie,
                          mingwang_zhiyun as zhiyun)
 from ..minigames.mingwang_common import (TASK_MODE, TASK_TITLE, _seal_frame,
@@ -885,6 +909,25 @@ CLAIM_TASKS = (
     # 完成；任一批 15s 超时失败弹「呃，好像清理的不是很干净。」）→ 小
     # 游戏成功任务完成。状态与霉污检测见 minigames/mingwang_lanruo.py。
     {"title": "兰若灯火", "level": "初级"},
+    # 清藤苏生（2027-01-01 实机全流程标定，山水云烟-飘过小虎鱼）：初级
+    # 卡片；沧浪君台词推进 → 追踪点绿字「蓬莱掌门」自动寻路（驿站 → 蓬莱·
+    # 瀛洲）→ 蓬莱掌门两屏三选项对话选「<山河名望>」/「发生何事？」→ 五屏
+    # 无选项台词 → 追踪「前往灵泉之下，使用背包中的空玉瓶接取灵泉吧。」
+    # 点绿字「灵泉之下」（空玉瓶是物品链接严禁点击）自动寻路到 (145,48)
+    # → 任务储物格右键空玉瓶（item_kongyuping.png）接取灵泉 → 追踪「既已
+    # 接取灵泉，即刻便去浇灌龙首木枯藤吧。」点绿字「枯藤」自动寻路 →
+    # 两选项对话「一根枯黄的藤蔓…」选「将灵泉倾倒其上」→ 龙首清藤恢复
+    # 生机，任务完成。状态机见 minigames/mingwang_qingteng.py。
+    {"title": "清藤苏生", "level": "初级"},
+    # 药园虫患（2027-01-01 实机全流程标定，山水云烟-飘过小虎鱼）：初级
+    # 卡片；瑶姬之魂台词推进 → 追踪点绿字「菖小蒲」自动寻路到 女儿村
+    # (238,51) → 三选项对话选「是瑶姬大人遣我过来帮忙的。」→ 无选项交代
+    # 台词点屏推进 → 追踪「帮菖小蒲消灭毒虫」点绿字「菖小蒲」→ 两选项对话
+    # 「请少侠帮忙消灭毒虫吧！」选「开始吧！」→ 「拍毒虫」小游戏（与客栈
+    # 药圃除害同款，直接复用 minigames/duchong.play：30 秒只拍毒虫不拍
+    # 银翼蜻蜓/七星虫；一局达标直接弹完成对话「多谢少侠帮忙，这下药园的
+    # 药草都能健康成长了！」）→ 任务完成。入口见 minigames/mingwang_yaoyuan.py。
+    {"title": "药园虫患", "level": "初级"},
 )
 
 
@@ -1830,7 +1873,21 @@ DIALOG_OPTION_MAP = {
     # 可以开始清理灯笼了吗。」选「我已经准备好了」（点击后 arm 清理灯笼
     # 小游戏面板检测，见 minigames/mingwang_lanruo.py）
     "库存的灯笼都发霉了": "谛听大人派我过来帮忙。",
-    "少侠可以开始清理灯笼了吗": lanruo.LR_ARM_OPTION
+    "少侠可以开始清理灯笼了吗": lanruo.LR_ARM_OPTION,
+    # 清藤苏生（初级，2027-01-01 实机）：蓬莱·瀛洲(85,64) 蓬莱掌门两屏三
+    # 选项对话依次选「<山河名望>」（另两项 师门事务/取消）与「发生何事？」
+    # （另两项 给我讲讲龙首木的故事吧。/我只是路过。）；到达枯藤 (>18, 20)
+    # 处两选项对话「一根枯黄的藤蔓，看上去毫无生机。」选「将灵泉倾倒其上」
+    # （另 取消）→ 任务完成
+    "甘霖滋养万物": "<山河名望>",
+    "龙首木的藤蔓竟然开始有枯萎之状": "发生何事？",
+    "一根枯黄的藤蔓": "将灵泉倾倒其上",
+    # 药园虫患（初级，2027-01-01 实机）：女儿村(238,51) 菖小蒲开场三选项
+    # （女儿村的草药都有剧毒吗/是瑶姬大人遣我过来帮忙的。/我路过，溜达
+    # 溜达。）选第二个；随后点追踪绿字「菖小蒲」→ 两选项「请少侠帮忙消灭
+    # 毒虫吧！」选「开始吧！」（点击后弹出拍毒虫面板，见 mingwang_yaoyuan）
+    "药园的毒草真是越长越多了": "是瑶姬大人遣我过来帮忙的。",
+    "请少侠帮忙消灭毒虫吧": "开始吧！",
 }
 
 # ---- 点击屏幕中间推进的对话（同玄枢轶闻/客栈的跳过对话表机制）----
@@ -1896,6 +1953,22 @@ DIALOG_SKIP_TEXTS = {
     "好像清理的不是很干净": 1,
     # 兰若灯火清理成功收尾台词（无选项，点屏关闭；追踪面板随后消失）
     "这批库存的灯笼都清理成功了": 1,
+    # 清藤苏生（2027-01-01 实机）：蓬莱掌门两屏三选项对话后的五屏无选项
+    # 台词（均点屏 1 次推进）。注意领取后沧浪君台词「蓬莱掌门似乎遇上了
+    # 麻烦，快去看看吧。」与追踪文案同文——**不得收录**：skip 表按 OCR
+    # 全文匹配，行走中追踪行同样命中会点屏取消自动寻路（由剧情兜底推进）
+    "少侠，大事不好": 1,
+    "如果藤蔓全部枯萎了会怎么样": 1,
+    "昔年龙首木将蓬莱岛抬起": 1,
+    "这么严重": 1,
+    "万幸藤蔓枯萎的速度": 1,
+    # 药园虫患（2027-01-01 实机）：领取后瑶姬之魂台词、菖小蒲交代玩法台词
+    # （无选项，点屏 1 次推进）；拍毒虫完成对话「多谢少侠帮忙，这下药园的
+    # 药草都能健康成长了！」（无选项，点屏关闭后追踪面板消失）
+    "女儿村的菖小蒲似乎遇到了些麻烦": 1,
+    "药园里的毒虫马上要出来进食": 1,
+    "这下药园的药草都能健康成长": 1,
+    "多谢少侠帮忙，这下药园的药草都能健康成长了！":1,
 }
 
 
@@ -1957,6 +2030,8 @@ def _mingwang_green_picker(items, img_np):
     导航绿字（「莲星草」物品说明链接严禁点击）。
     紊乱兽元（minigames/mingwang_wenluan._wl_green_picker）：只点坐标链接
     下划线（「化兽珠」物品说明链接严禁点击）。
+    清藤苏生（minigames/mingwang_qingteng._qt_green_picker）：只点「灵泉
+    之下」导航绿字（「空玉瓶」物品说明链接严禁点击）。
     """
     for picker in (wuzhuang._seal_green_picker,
                    lingligao._pick_green_picker,
@@ -1966,7 +2041,8 @@ def _mingwang_green_picker(items, img_np):
                    diyu._diyu_green_picker,
                    mingdeng._mingdeng_green_picker,
                    diaozhe._dz_green_picker,
-                   wenluan._wl_green_picker):
+                   wenluan._wl_green_picker,
+                   qingteng._qt_green_picker):
         pt = picker(items, img_np)
         if pt is not None:
             return pt
@@ -2048,6 +2124,10 @@ def _handle_dialog_options(win, items, img_np):
         return True
     if wenluan._handle_wenluan(win, items, img_np):
         return True
+    if qingteng._handle_qingteng(win, items, img_np):
+        return True
+    if yaoyuan._handle_yaoyuan(win, items, img_np):
+        return True
     if shadu._handle_shadu_xiuluo(win, items, img_np):
         return True
     if zhiyun._handle_zhiyun(win, items, img_np):
@@ -2103,6 +2183,8 @@ def _stall_veto_handler(win, items, img_np, img=None):
     if shouxing._sx_stall_veto(sig):
         return True
     if wenluan._wl_stall_veto(sig):
+        return True
+    if qingteng._qt_trigger(sig):
         return True
     return False
 
@@ -2218,6 +2300,8 @@ def _post_claim_flow(win):
     shouxing._reset_shouxing_state()  # 受刑星官：新任务防上一轮状态残留
     wenluan._reset_wenluan_state()  # 紊乱兽元：新任务防残留（含撤战斗计划）
     lanruo._reset_lanruo_state()  # 兰若灯火：新任务防残留（armed 复位）
+    qingteng._reset_qingteng_state()  # 清藤苏生：新任务防残留
+    yaoyuan._reset_yaoyuan_state()  # 药园虫患：新任务防残留
     dismissed, dinfo = _dismiss_claim_dialog(win)
     log(f"[名望] {dinfo}", "SYS" if dismissed else "INFO")
     ok, info, seen = _resume_tracking(win)

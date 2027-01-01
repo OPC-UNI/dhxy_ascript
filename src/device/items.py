@@ -440,6 +440,14 @@ ITEMS = {
         "huashouzhu", "化兽珠", "item_huashouzhu.png", BAG,
         "名望紊乱兽元净化战斗（右键后左键点怪；2027-01-01 实机）",
         threshold=0.9),
+    # 名望·清藤苏生（初级，2027-01-01 实机）：任务储物格右键使用接取灵泉
+    # （用户 2027-01-01 提供模板 47x46 RGB，存 item_kongyuping.png）。
+    # 实测正常 1.000、开包瞬间高亮白框 0.762、同包最相似其它物品 0.648
+    # → 阈值 0.72 分离（物品用掉后空储物格最高 ~0.65 不会误命中）。
+    "kongyuping": ItemDef(
+        "kongyuping", "空玉瓶", "item_kongyuping.png", TASK_BOX,
+        "名望清藤苏生（灵泉之下右键接取灵泉；2027-01-01 实机）",
+        threshold=0.72),
 }
 
 
