@@ -88,6 +88,18 @@ class MemoryDotsProfile:
     click_keywords: tuple = ("浮现", "擦拭", "请找到")
     top_keywords: tuple = ("次", "剩余")
     end_keywords: tuple = ("通关", "失败", "结算")
+    # 可选自定义点位检测/残留判定（默认 None=深色黑点，300环擦拭古籍）：
+    # dot_finder(bgr, region) -> [(x, y, area), ...] 窗口相对坐标；
+    # dot_probe(bgr, x, y) -> bool 目标点邻域是否仍有残留斑块。
+    # 名望·兰若灯火（霉污浅色花团，非深色）用参考帧差分检测器接入。
+    dot_finder: object = None
+    dot_probe: object = None
+    # 顶部剩余秒数读到 0 连续 N 轮 → 倒计时耗尽结束（默认 ZERO_POLLS=2）。
+    # 名望·兰若灯火倒计时归零后面板自行关闭并弹失败对话，调大禁用该
+    # 提前退出（改由面板锚点连续未命中收尾），避免「倒计时耗尽」分支
+    # 的 Esc 兜底在面板刚关闭时落到世界打开系统菜单（2027-01-01 实机：
+    # 倒计时 0 → 约 1s 后面板关闭，抢跑窗口 ~0.2s）。
+    zero_polls: int = 2
 
 
 # 300环「妙趣横生·擦拭古籍」灰尘小游戏（2026-11-28 实机标定）
@@ -146,7 +158,8 @@ OCR_SCORE = 0.55              # 区域 OCR 置信度下限（项目统一）
 
 _CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
               "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-_ROUND_RE = re.compile(r"第\s*([0-9]{1,2}|[一二三四五六七八九十两]{1,3})\s*次")
+_ROUND_RE = re.compile(
+    r"第\s*([0-9]{1,2}|[一二三四五六七八九十两]{1,3})\s*[次处]")
 _REMAIN_RE = re.compile(r"剩\s*余?\s*([0-9]{1,3})\s*秒")
 _WS_RE = re.compile(r"\s+")
 _OPEN_KERNEL = np.ones((3, 3), np.uint8)
@@ -358,11 +371,25 @@ def _round_advanced(img, profile, round_no):
     return None
 
 
+def _profile_dots(bgr, profile):
+    """按 profile 检测当前帧点位（默认深色黑点；可注入自定义检测器）。"""
+    if profile.dot_finder is not None:
+        return profile.dot_finder(bgr, profile.region)
+    return find_dots(bgr, profile.region)
+
+
+def _profile_dot_present(bgr, x, y, profile):
+    """按 profile 判定目标点邻域残留（默认深色斑块；可注入自定义判定）。"""
+    if profile.dot_probe is not None:
+        return profile.dot_probe(bgr, x, y)
+    return _dot_present(bgr, x, y)
+
+
 def _seed_from_frame(bgr, profile, adv):
     """换批首帧 → 下一批记忆种子（轮次/剩余/黑点检出/首见时间）。"""
     rnd, sec = adv
     return {"round": rnd, "remain": sec,
-            "dets": find_dots(bgr, profile.region),
+            "dets": _profile_dots(bgr, profile),
             "seen_at": time.time()}
 
 
@@ -488,7 +515,7 @@ def _retry_dot(win, rec, profile, prefix, round_no=None):
         if adv is not None:
             rec["cleared"] = True
             return rec, _seed_from_frame(bgr, profile, adv)
-        if not _dot_present(bgr, x, y):
+        if not _profile_dot_present(bgr, x, y, profile):
             rec["cleared"] = True
             return rec, None
         time.sleep(RETRY_WAIT)
@@ -509,7 +536,7 @@ def _retry_dot(win, rec, profile, prefix, round_no=None):
         if adv is not None:
             rec["cleared"] = True
             return rec, _seed_from_frame(bgr, profile, adv)
-        rec["cleared"] = not _dot_present(bgr, x, y)
+        rec["cleared"] = not _profile_dot_present(bgr, x, y, profile)
         if rec["cleared"]:
             return rec, None
     return rec, None
@@ -550,7 +577,7 @@ def _purify_dots(win, dots, profile, prefix, round_no=None):
             break
         still = []
         for rec in unverified:      # 上一对残留回查（同帧复用）
-            if _dot_present(bgr, rec["x"], rec["y"]):
+            if _profile_dot_present(bgr, rec["x"], rec["y"], profile):
                 still.append(rec)
             else:
                 rec["cleared"] = True
@@ -579,8 +606,8 @@ def _purify_dots(win, dots, profile, prefix, round_no=None):
                 next_seed = _seed_from_frame(bgr, profile, adv)
             else:
                 for rec in unverified:
-                    rec["cleared"] = not _dot_present(bgr, rec["x"],
-                                                      rec["y"])
+                    rec["cleared"] = not _profile_dot_present(
+                        bgr, rec["x"], rec["y"], profile)
                 for rec in unverified:
                     if rec["cleared"] is not False:
                         continue
@@ -693,7 +720,7 @@ def play(win, first_img=None, prefix="300环", profile=CHENAI):
                            for k in profile.end_keywords):
                 reason = f"结算文字「{top}」"
                 break
-            if zero_polls >= ZERO_POLLS and phase == "wait":
+            if zero_polls >= profile.zero_polls and phase == "wait":
                 reason = f"倒计时耗尽（第 {round_no} 次）"
                 break
         if top_miss >= PANEL_MISS_POLLS:
@@ -713,7 +740,7 @@ def play(win, first_img=None, prefix="300环", profile=CHENAI):
                 stage_at = now
 
         # ---- 黑点检测（每轮询一帧，同帧复用）----
-        dets = find_dots(bgr, profile.region)
+        dets = _profile_dots(bgr, profile)
 
         if phase == "wait":
             # 上轮擦净后的浮现态可能仍暗于阈值：完成后至少静默 1s；

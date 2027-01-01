@@ -115,22 +115,20 @@ def _play_with_scans(monkeypatch, scans, results, step_ok=True):
 
 # ---- 任务文案颜色提示 + 剑身色块定位（2026-11-24 实机标定）----
 
-def test_hint_color_from_task_description():
-    """描述首句颜色提示：玄黄→黄、赤锋→红；无提示返回 None。"""
-    assert jiguan._hint_color(
-        "玄闻辨真玄枢轶闻玄黄贯气破封断障依据神秘人所言") == "黄"
-    assert jiguan._hint_color(
-        "玄闻辨真玄枢轶闻赤锋凝华封禁皆破依据神秘人所言") == "红"
-    assert jiguan._hint_color("依据神秘人所言，前往封印所在地破解玄石封印") is None
-    assert jiguan._hint_color("") is None
-
-
 BLOB_LABELS = [("黄", (760, 400)), ("蓝", (620, 470)), ("红", (800, 560))]
 BLOB_POS = {"黄": (760, 390), "蓝": (620, 450), "红": (800, 540)}
 
 
 def test_play_hint_color_clicked_first(monkeypatch):
-    """「赤锋凝华」→ 首击红机关（剑身色块），不再黄→蓝→红盲试。"""
+    """描述首句颜色提示（玄黄→黄/赤锋→红/无提示 None）+「赤锋凝华」→
+    首击红机关（剑身色块），不盲试。"""
+    assert jiguan._hint_color(
+        "玄闻辨真玄枢轶闻玄黄贯气破封断障依据神秘人所言") == "黄"
+    assert jiguan._hint_color(
+        "玄闻辨真玄枢轶闻赤锋凝华封禁皆破依据神秘人所言") == "红"
+    assert jiguan._hint_color(
+        "依据神秘人所言，前往封印所在地破解玄石封印") is None
+    assert jiguan._hint_color("") is None
     clicks, _d, _l, _t = _install(monkeypatch, BLOB_LABELS, [])
     monkeypatch.setattr(jiguan, "_wait_scene",
                         lambda win: (BLOB_LABELS, dict(BLOB_POS), _IMG))

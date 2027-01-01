@@ -65,8 +65,9 @@ def test_xianxing_task_two_coords():
     assert rec["item_location"] == "task_box"
 
 
-def test_kill_task_kuixing_guiwei_kuimulang():
-    """奎星归位：目标名紧邻括号地图坐标、无击杀动词，杀一次（2026-11-25）。"""
+def test_kill_task_single_round_and_layer_map():
+    """击杀任务单杀识别：奎星归位（目标名紧邻括号地图坐标、无击杀动词，
+    2026-11-25）+ 修罗任务（层级图地名整名保留，不归一成「凤巢」）。"""
     rec = dt.recognize("奎星归位", KUIXING_GUIWEI)
     assert rec["kind"] == dt.KIND_KILL
     assert rec["reclaim"] is False
@@ -76,10 +77,6 @@ def test_kill_task_kuixing_guiwei_kuimulang():
     assert rec["target"] == "奎木狼"
     assert rec["max_rounds"] == 1  # 用户确认：同样是杀一次
     assert "击杀任务" in dt.describe(rec)
-
-
-def test_xiuluo_task_kill_once_layer_map():
-    """修罗任务：单杀（轮次 1），层级图地名整名保留（不归一成「凤巢」）。"""
     rec = dt.recognize("修罗任务", XIULUO_FENGCHAO)
     assert rec["kind"] == dt.KIND_KILL
     assert rec["reclaim"] is False
@@ -93,14 +90,12 @@ def test_xiuluo_task_kill_once_layer_map():
 
 
 def test_sancang_not_misjudged_as_huangpao():
-    """三藏逢魔文案含「黄袍怪老巢」是叙述，不得误判为黄袍怪多轮任务。"""
+    """三藏逢魔文案含「黄袍怪老巢」是叙述，不得误判为黄袍怪多轮任务；
+    殿前献艺暗雷型回收任务识别。"""
     for text in (KILL_SISHENG, KILL_WANSHOU):
         rec = dt.recognize("三藏逢魔", text)
         assert rec["kind"] == dt.KIND_KILL
         assert rec["target"] in ("神通魔尊", "天眼魔尊")
-
-
-def test_reclaim_anlei():
     rec = dt.recognize("殿前献艺", ANLEI)
     assert rec["kind"] == dt.KIND_RECLAIM
     assert rec["reclaim"] is True

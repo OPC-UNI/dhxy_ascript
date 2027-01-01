@@ -238,6 +238,11 @@ def test_give_ring_signature_detects_target_change():
     c = sb._track_sig_key(_give_sig_items("(3点雅誉)，并将其交给"), None)
     assert c == b
     assert _signatures_similar(c, b)
+    # 给与环追踪链接定位：点「交给」后的目标名（灵儿），不点物品名链接
+    # （修复前行级选择点物品行中点 (210,265) 不触发寻路；修复后落点在
+    # 目标名「灵」上 (211,285)）
+    assert sb._give_link_picker(_give_picker_items(), _give_picker_frame()) \
+        == (211, 285)
 
 
 # ---- 庭院打造类给与（灵宝物品，用户 2026-11-27） ----
@@ -270,16 +275,6 @@ def _give_picker_items():
         ("快去找到一个属性13的炼妖", [22, 251, 219, 271], 1.0),
         ("石(5点雅誉)，并将其交给灵", [36, 266, 222, 290], 0.98),
     ]
-
-
-def test_give_link_picker_clicks_target_not_item_link():
-    """给与环点「交给」后的目标名（灵儿），不点物品名链接。
-
-    修复前行级选择点物品行中点 (210,265)（亮绿占比 9.97% > 给与行
-    8.67%），点击不触发寻路；修复后落点在目标名「灵」上 (211,285)。
-    """
-    assert sb._give_link_picker(_give_picker_items(), _give_picker_frame()) \
-        == (211, 285)
 
 
 # ---- 画符/开锁关窗重走：对话或寻路中途不得点追踪链接 ----

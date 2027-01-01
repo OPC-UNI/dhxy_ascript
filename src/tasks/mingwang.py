@@ -196,6 +196,32 @@
    失去理智的星官，battle 线程托管）；只弹对话框未进战斗 = 普通星官
    （无绿字选项纯台词，点屏关闭后换下一个星官链接）→ 战斗结束后任务
    追踪消失即完成。状态机见 minigames/mingwang_shouxing.py。
+   紊乱兽元（魔族，2026-12-31/2027-01-01 实机）：看板接取后逆天魔台词
+   「少侠可前往盘丝洞，看看盘丝娘娘有啥需要帮忙的。」→ 追踪点绿字
+   「盘丝娘娘」自动寻路到盘丝洞 → 盘丝娘娘两屏三选项对话选「<山河
+   名望>」与「是逆天魔遣我过来帮忙的。」→ 无选项台词「少侠的本事，
+   我自然是信的过的…」点屏推进 → 追踪「请少侠前往狮驼岭(100,38)处，
+   进入战斗后使用化兽珠驱除紊乱兽元。」（坐标是亮绿下划线链接，
+   「化兽珠」是纯绿字物品说明禁止点击）→ 点坐标链接自动寻路到
+   狮驼岭[100,38] → 到达时紊乱兽元被人物挡住看不到：状态机 OCR 世界
+   区找黄字「紊乱兽元」标签点击（看不到则右击地面走开一步再找）→
+   对话「和我一起，获取无穷的力量吧」选「接受净化吧！」→ 净化战斗
+   （battle 线程按注入计划 run_wenluan_battle 接管：道具→右键化兽珠→
+   点紊乱兽元十字净化→召唤兽防御；一/二/三紊乱兽元需 1/2/3 次命中，
+   倒地不消失不用再管，第 10 回合必败，最少回合计 3 回合清完）→
+   胜后任务完成；战败点屏后回到找紊乱兽元再战。状态机与战斗计划见
+   minigames/mingwang_wenluan.py。
+   兰若灯火（初级，2027-01-01 实机全流程）：看板接取后谛听台词「请少侠
+   前去协助兰若寺大师姐。」点屏推进 → 追踪点绿字「兰若寺大师姐」自动
+   寻路到兰若寺(84,54) → 三选项对话「库存的灯笼都发霉了…」选「谛听大人
+   派我过来帮忙。」→ 两屏无选项台词点屏推进 → 追踪「协助兰若寺大师姐
+   清理灯笼，至少需要清理3个灯笼哦。」点绿字 → 两选项对话「少侠可以
+   开始清理灯笼了吗。」选「我已经准备好了」（点击后 arm 小游戏面板检测）
+   → 「清理灯笼」记忆霉污小游戏（minigames/mingwang_lanruo.py 以
+   memory_dots 记忆点引擎 + 干净灯笼参考帧差分检测霉污：3 处霉污记忆
+   3 秒 → 15 秒内逐点点两下「浮现→净化」→ 下一批，清完 3 批即成功
+   「这批库存的灯笼都清理成功了，多谢少侠了。」任务完成；任一批超时
+   失败弹「呃，好像清理的不是很干净。」点屏关闭后点追踪绿字重开一局）。
 5. 领取后（用户 2026-11-10 规则）：接取后出现对话框——对话框模板
    门控命中则点屏幕中间关闭；任务追踪出现「山河名望」→ 复用
    workflows.follow.follow_task 跟踪到任务完成（每轮点击追踪绿字推进）。
@@ -272,6 +298,7 @@ from ..minigames import (mingwang_diaoyu as diaoyu,
                          mingwang_guishou as guishou,
                          mingwang_huoshi as huoshi,
                          mingwang_jiamo as jiamo,
+                         mingwang_lanruo as lanruo,
                          mingwang_lingligao as lingligao,
                          mingwang_mingdeng as mingdeng,
                          mingwang_renshenguo as renshenguo,
@@ -279,6 +306,7 @@ from ..minigames import (mingwang_diaoyu as diaoyu,
                          mingwang_shahai as shahai,
                          mingwang_shouxing as shouxing,
                          mingwang_tiangong as tiangong,
+                         mingwang_wenluan as wenluan,
                          mingwang_wuzhuang as wuzhuang,
                          mingwang_zhengxie as zhengxie,
                          mingwang_zhiyun as zhiyun)
@@ -835,6 +863,28 @@ CLAIM_TASKS = (
     # 星官，点屏关闭后换下一个 → 战斗结束追踪消失即完成。状态机见
     # minigames/mingwang_shouxing.py。
     {"title": "受刑星官", "level": "中级"},
+    # 紊乱兽元（魔族，2026-12-31/2027-01-01 实机标定，山水云烟-飘过小虎鱼）：
+    # 中级卡片；逆天魔台词推进 → 追踪点绿字「盘丝娘娘」自动寻路到盘丝洞
+    # → 盘丝娘娘两屏三选项对话选「<山河名望>」/「是逆天魔遣我过来帮忙
+    # 的。」→ 无选项台词点屏推进 → 追踪「请少侠前往狮驼岭(100,38)处，
+    # 进入战斗后使用化兽珠驱除紊乱兽元。」点坐标链接自动寻路到狮驼岭
+    # [100,38] → 到达时紊乱兽元被人物挡住：OCR 找黄字「紊乱兽元」标签
+    # 点击（看不到则右击地面走开一步再找）→ 对话选「接受净化吧！」→
+    # 净化战斗（battle 线程按注入计划 run_wenluan_battle：道具→右键化兽
+    # 珠→点紊乱兽元十字净化→召唤兽防御；一/二/三紊乱兽元需 1/2/3 次
+    # 命中，倒地不消失不再点，第 10 回合必败）。状态机与战斗计划见
+    # minigames/mingwang_wenluan.py。
+    {"title": "紊乱兽元", "level": "中级"},
+    # 兰若灯火（2027-01-01 实机全流程标定，山水云烟-飘过小虎鱼）：初级
+    # 卡片；谛听台词推进 → 追踪点绿字「兰若寺大师姐」自动寻路到兰若寺
+    # → 三选项对话选「谛听大人派我过来帮忙。」→ 两屏无选项台词点屏推进
+    # → 追踪「协助兰若寺大师姐清理灯笼，至少需要清理3个灯笼哦。」点绿字
+    # → 两选项对话「少侠可以开始清理灯笼了吗。」选「我已经准备好了」
+    # → 「清理灯笼」记忆霉污小游戏（memory_dots 引擎 LANRUO profile：
+    # 记忆 3 处霉污位置 → 逐点两下「浮现→净化」→ 下一批，清完 3 个即
+    # 完成；任一批 15s 超时失败弹「呃，好像清理的不是很干净。」）→ 小
+    # 游戏成功任务完成。状态与霉污检测见 minigames/mingwang_lanruo.py。
+    {"title": "兰若灯火", "level": "初级"},
 )
 
 
@@ -1764,7 +1814,23 @@ DIALOG_OPTION_MAP = {
     # 受罚？/武尊神遣我过来帮忙一下。/我路过，溜达溜达。）选第二个 →
     # 无选项台词「大家都是守护白虎天牢的星君…代为检查六位星官是否有
     # 异常之举。」（DIALOG_SKIP_TEXTS 点屏推进）
-    "这么多年，那几位星官":"武尊神遣我过来帮忙一下。"
+    "这么多年，那几位星官":"武尊神遣我过来帮忙一下。",
+    # 紊乱兽元（魔族，2027-01-01 实机）：盘丝娘娘第一屏三选项（<山河名望>/
+    # 请教技能/久仰久仰）选第一项；第二屏三选项（原来修炼兽元不可操之过
+    # 急？/是逆天魔遣我过来帮忙的。/我路过，溜达溜达。）选第二项 →
+    # 无选项台词点屏推进；到达狮驼岭点击紊乱兽元后的对话（和我一起，
+    # 获取无穷的力量吧；两选项 接受净化吧！/取消）选「接受净化吧！」
+    # 触发净化战斗。
+    "先天迷人的身段只是一方面":"<山河名望>",
+    "真是气煞我也，让他们修炼兽元的时候收着点":"是逆天魔遣我过来帮忙的。",
+    "和我一起，获取无穷的力量吧":"接受净化吧！",
+    # 兰若灯火（初级，2027-01-01 实机）：兰若寺(84,54) 兰若寺大师姐开场三
+    # 选项（为什么兰若寺的弟子都用灯笼呢？/谛听大人派我过来帮忙。/我只是
+    # 路过，不关我事。）选第二个；清理阶段点追踪绿字后两选项对话「少侠
+    # 可以开始清理灯笼了吗。」选「我已经准备好了」（点击后 arm 清理灯笼
+    # 小游戏面板检测，见 minigames/mingwang_lanruo.py）
+    "库存的灯笼都发霉了": "谛听大人派我过来帮忙。",
+    "少侠可以开始清理灯笼了吗": lanruo.LR_ARM_OPTION
 }
 
 # ---- 点击屏幕中间推进的对话（同玄枢轶闻/客栈的跳过对话表机制）----
@@ -1815,6 +1881,21 @@ DIALOG_SKIP_TEXTS = {
     "这下可以向菩提祖师复命了": 1,
     # 受刑星官（仙族，2026-12-31 实机）：昴日星君交办台词（无选项）
     "大家都是守护白虎天牢的星君": 1,
+    # 紊乱兽元（魔族，2027-01-01 实机）：领取后逆天魔台词、盘丝娘娘第三屏
+    # 无选项台词（选「是逆天魔遣我过来帮忙的。」后）与战败台词「快滚，
+    # 看老子给这具身体，带来他想都不敢想的力量！？」（均无选项点屏推进）
+    "少侠可前往盘丝洞": 1,
+    "少侠的本事，我自然是信的过的": 1,
+    "快滚，看老子给这具身体": 1,
+    # 兰若灯火（2027-01-01 实机）：领取后谛听台词、兰若寺大师姐两屏无选项
+    # 交代台词、清理失败台词（均无选项，点屏 1 次推进；清理阶段流程由
+    # 对话表 + 小游戏闭环接续）
+    "请少侠前去协助兰若寺大师姐": 1,
+    "一批库存的灯笼无人看管": 1,
+    "当少侠准备好时": 1,
+    "好像清理的不是很干净": 1,
+    # 兰若灯火清理成功收尾台词（无选项，点屏关闭；追踪面板随后消失）
+    "这批库存的灯笼都清理成功了": 1,
 }
 
 
@@ -1850,6 +1931,8 @@ def _click_known_dialog_option(win, items, img_np):
                 _arm_mingwang_diaoyu_check(opt)
                 _arm_renshenguo_check(opt)
                 _arm_diaozhe_check(opt)
+                if dtxt == lanruo.LR_ARM_DIALOG:
+                    lanruo._arm_lanruo_check()
                 return True
     return False
 
@@ -1872,6 +1955,8 @@ def _mingwang_green_picker(items, img_np):
     「地下鬼岛」绿字链接（「东方鬼水」「南方鬼水」绿字说明严禁点击）。
     钓者丹心（minigames/mingwang_diaozhe._dz_green_picker）：只点「姜小丫」
     导航绿字（「莲星草」物品说明链接严禁点击）。
+    紊乱兽元（minigames/mingwang_wenluan._wl_green_picker）：只点坐标链接
+    下划线（「化兽珠」物品说明链接严禁点击）。
     """
     for picker in (wuzhuang._seal_green_picker,
                    lingligao._pick_green_picker,
@@ -1880,7 +1965,8 @@ def _mingwang_green_picker(items, img_np):
                    zhiyun._zhiyun_green_picker,
                    diyu._diyu_green_picker,
                    mingdeng._mingdeng_green_picker,
-                   diaozhe._dz_green_picker):
+                   diaozhe._dz_green_picker,
+                   wenluan._wl_green_picker):
         pt = picker(items, img_np)
         if pt is not None:
             return pt
@@ -1960,6 +2046,8 @@ def _handle_dialog_options(win, items, img_np):
         return True
     if shouxing._handle_shouxing(win, items, img_np):
         return True
+    if wenluan._handle_wenluan(win, items, img_np):
+        return True
     if shadu._handle_shadu_xiuluo(win, items, img_np):
         return True
     if zhiyun._handle_zhiyun(win, items, img_np):
@@ -1977,6 +2065,8 @@ def _handle_dialog_options(win, items, img_np):
     if renshenguo._renshenguo_window_check(win):
         return True
     if diaozhe._diaozhe_window_check(win):
+        return True
+    if lanruo._lanruo_window_check(win):
         return True
     return _click_known_dialog_option(win, items, img_np)
 
@@ -2011,6 +2101,8 @@ def _stall_veto_handler(win, items, img_np, img=None):
     if huoshi._hs_stall_veto(sig):
         return True
     if shouxing._sx_stall_veto(sig):
+        return True
+    if wenluan._wl_stall_veto(sig):
         return True
     return False
 
@@ -2072,6 +2164,9 @@ def cleanup_leftovers(win):
     「接取」，故 clear_dialog 一律关闭）。标准对话框由通用自清理处理。
     返回是否检测到并处理了残留面板。
     """
+    # 任务结束：复位紊乱兽元状态并撤掉其注入的战斗计划（防残留到下一个
+    # 任务模式劫持普通战斗）；未注入时零副作用、不打日志。
+    wenluan._reset_wenluan_state()
     img = win.capture(force_activate=False)
     if img is None:
         return False
@@ -2121,6 +2216,8 @@ def _post_claim_flow(win):
     diaozhe._reset_diaozhe_state()  # 钓者丹心：钓鱼 armed/失败计数复位
     huoshi._reset_huoshi_state()  # 祸世妖姬：新任务防上一轮状态残留
     shouxing._reset_shouxing_state()  # 受刑星官：新任务防上一轮状态残留
+    wenluan._reset_wenluan_state()  # 紊乱兽元：新任务防残留（含撤战斗计划）
+    lanruo._reset_lanruo_state()  # 兰若灯火：新任务防残留（armed 复位）
     dismissed, dinfo = _dismiss_claim_dialog(win)
     log(f"[名望] {dinfo}", "SYS" if dismissed else "INFO")
     ok, info, seen = _resume_tracking(win)

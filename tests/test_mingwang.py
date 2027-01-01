@@ -23,9 +23,11 @@ from src.minigames import (mingwang_diaozhe as _mw_diaozhe,
                            mingwang_diyu as _mw_diyu,
                            mingwang_guishou as _mw_guishou,
                            mingwang_jiamo as _mw_jiamo,
+                           mingwang_lanruo as _mw_lr,
                            mingwang_mingdeng as _mw_mingdeng,
                            mingwang_renshenguo as _mw_rsg,
                            mingwang_shadu as _mw_shadu,
+                           mingwang_wenluan as _mw_wl,
                            mingwang_wuzhuang as _mw_wuzhuang,
                            mingwang_zhiyun as _mw_zhiyun)
 from src.tasks import mingwang
@@ -1235,3 +1237,226 @@ def test_diaozhe_picker_arm_window_and_fail_retry(monkeypatch):
     _mw_diaozhe._schedule_dz_retry()
     assert _mw_diaozhe._dz_retry_at == 0.0
     _mw_diaozhe._reset_diaozhe_state()
+
+
+# ---- 紊乱兽元（魔族中级，2026-12-31/2027-01-01 实机标定）：坐标链接 →
+# ---- 狮驼岭(100,38) 点紊乱兽元 → 化兽珠净化战斗（十字 + 最少回合） ----
+
+WL_SIG_ITEMS = [
+    ("·[日常]紊乱兽元[山河名望]", [14, 232, 204, 252], 0.97),
+    ("请少侠前往狮驼岭(100，38)", [21, 250, 219, 273], 0.96),
+    ("处，进入战斗后使用化兽珠", [21, 267, 222, 290], 0.98),
+    ("驱除紊乱兽元。", [21, 284, 125, 307], 0.99),
+]
+
+
+def test_wenluan_picker_parse_and_formations(monkeypatch):
+    """① green_picker：只点坐标链接下划线（「化兽珠」纯绿字严禁点击），
+    无下划线返回 PICK_FAIL 拒绝行级兜底；非触发阶段回退引擎默认。
+    ② 目标解析：原文「前往狮驼岭(100,38)」→ (地名, 坐标)，坐标读不出时
+    只认已知地图名兜底。
+    ③ 名字标签 一/二/三 → HP 1/2/3（抗形近误读），站形补齐。
+    """
+    # ① green_picker
+    other = [("看看盘丝洞的盘丝娘娘有啥需要帮忙的", [20, 248, 223, 274], 1.0)]
+    assert _mw_wl._wl_green_picker(other, np.zeros((831, 1378, 3),
+                                                 np.uint8)) is None
+    monkeypatch.setattr(_mw_wl, "_wl_pending_runs",
+                        lambda img: [(270, 102, 216)])
+    assert _mw_wl._wl_green_picker(WL_SIG_ITEMS, None) == (159, 262)
+    monkeypatch.setattr(_mw_wl, "_wl_pending_runs", lambda img: [])
+    assert _mw_wl._wl_green_picker(WL_SIG_ITEMS, None) == (
+        _mw_wl.task_tracker.PICK_FAIL)
+    # ② 目标解析
+    assert _mw_wl._wl_parse_target(WL_SIG_ITEMS) == ("狮驼岭", (100, 38))
+    garbled = [("请少侠前往狮驼岭处，进入战斗后使用化兽珠",
+                [21, 250, 222, 290], 0.95)]
+    assert _mw_wl._wl_parse_target(garbled) == ("狮驼岭", None)
+    assert _mw_wl._wl_parse_target(other) is None
+    # ③ 标签解析与站形补齐
+    lf = _mw_wl._wl_label_from_items
+    assert lf([("一紊乱兽元", [0, 0, 80, 20], 0.9)]) == 1
+    assert lf([("二紊乱兽元", [0, 0, 80, 20], 0.9)]) == 2
+    assert lf([("三紊乱兽元", [0, 0, 80, 20], 0.9)]) == 3
+    assert lf([("一素乱兽元", [0, 0, 80, 20], 0.9)]) == 1
+    assert lf([("紊乱兽元", [0, 0, 80, 20], 0.9)]) is None
+    assert lf([("一夫当关", [0, 0, 80, 20], 0.9)]) is None
+    # 8 怪站形 0 2 1 2 0 / 1 1 3 1 1：仅 L1/L3 读「二」、R2 读「三」即可唯一锁定
+    grid = {(r, c): None for r in range(2) for c in range(5)}
+    grid[(0, 1)] = 2
+    grid[(0, 3)] = 2
+    grid[(1, 2)] = 3
+    hp, matched = _mw_wl._wl_snap_to_formations(grid)
+    assert matched == 3
+    assert hp == {(0, 0): 0, (0, 1): 2, (0, 2): 1, (0, 3): 2, (0, 4): 0,
+                  (1, 0): 1, (1, 1): 1, (1, 2): 3, (1, 3): 1, (1, 4): 1}
+    # 8 怪站形 1 2 1 2 1 / 1 0 1 0 1（L0 一 L1 二 仍能锁定）
+    grid2 = {(r, c): None for r in range(2) for c in range(5)}
+    grid2[(0, 0)] = 1
+    grid2[(0, 1)] = 2
+    hp2, _m = _mw_wl._wl_snap_to_formations(grid2)
+    assert hp2[(0, 4)] == 1 and hp2[(1, 1)] == 0 and hp2[(1, 2)] == 1
+    # 10 怪全 1 站形
+    grid3 = {(r, c): 1 for r in range(2) for c in range(5)}
+    hp3, matched3 = _mw_wl._wl_snap_to_formations(grid3)
+    assert matched3 == 10 and all(v == 1 for v in hp3.values())
+
+
+def test_wenluan_battle_plan_and_reset(monkeypatch):
+    """净化战斗计划：开场读 HP → 十字最少回合序列 → 化兽珠 → 防御循环；
+    出手被吞不扣血（下回合重打同一目标）；复位只撤本模块战斗计划。"""
+    from src.device import battle as battle_lib
+    hp0 = {(0, 0): 0, (0, 1): 2, (0, 2): 1, (0, 3): 2, (0, 4): 0,
+           (1, 0): 1, (1, 1): 1, (1, 2): 3, (1, 3): 1, (1, 4): 1}
+    _mw_wl._reset_wenluan_state()
+    monkeypatch.setattr(_mw_wl, "log", lambda *a, **k: None)
+    monkeypatch.setattr(_mw_wl.battle_lib, "cancel_auto", lambda win: False)
+    monkeypatch.setattr(_mw_wl, "_wl_read_hp", lambda win: dict(hp0))
+    pearl_calls = []
+    results = iter([False, True, True, True])  # 第 1 次出手被吞
+
+    def _use(win, cell):
+        pearl_calls.append(cell)
+        return next(results)
+
+    monkeypatch.setattr(_mw_wl, "_wl_use_pearl", _use)
+    defended = []
+    monkeypatch.setattr(_mw_wl, "_wl_defend",
+                        lambda win: defended.append(1) or True)
+    char_n = {"n": 0}
+
+    def _wait(win, want, timeout, allow_end=True, cancel_state=None):
+        if want == "char":
+            char_n["n"] += 1
+            return "char" if char_n["n"] <= 4 else "ended"
+        return "beast"
+
+    monkeypatch.setattr(_mw_wl, "_wl_wait_phase", _wait)
+    monkeypatch.setattr(_mw_wl.time, "sleep", lambda s: None)
+    assert _mw_wl.run_wenluan_battle(object()) is True
+    # 0 2 1 2 0 / 1 1 3 1 1 的十字最少回合序列 = L2 → R1 → R3；第 1 次被吞重打
+    assert pearl_calls == [(0, 2), (0, 2), (1, 1), (1, 3)]
+    assert len(defended) == 4
+    # 复位：只撤本模块计划，不动别的计划
+    battle_lib.set_battle_plan({"kind": _mw_wl.WL_PLAN_KIND,
+                                "handler": lambda w: None})
+    _mw_wl._reset_wenluan_state()
+    assert battle_lib.battle_plan() is None
+    battle_lib.set_battle_plan({"kind": "other", "handler": lambda w: None})
+    _mw_wl._reset_wenluan_state()
+    assert (battle_lib.battle_plan() or {}).get("kind") == "other"
+    battle_lib.clear_battle_plan()
+
+
+def test_wenluan_arrival_and_find_target(monkeypatch):
+    """到达状态机：位移门（对话吞点击不误判）→ 到达狮驼岭[100,38] →
+    phase 1 找标签点击；看不到（被人物挡住）先右击地面走开一步。"""
+    _mw_wl._reset_wenluan_state()
+    monkeypatch.setattr(_mw_wl, "log", lambda *a, **k: None)
+    monkeypatch.setattr(_mw_wl, "_seal_dialog_blocking",
+                        lambda win, items, img: (False, False))
+    poses = iter([("盘丝洞", 25, 39), ("盘丝洞", 25, 39), ("盘丝洞", 30, 12),
+                  ("狮驼岭", 100, 38), ("狮驼岭", 100, 38),
+                  ("狮驼岭", 100, 38)])
+    monkeypatch.setattr(_mw_wl, "_seal_pos",
+                        lambda win, items: next(poses))
+    frame = np.zeros((831, 1378, 3), np.uint8)
+    # 前两轮原地不动（对话期间）→ 不判到达；见位移后到狮驼岭稳定 3 轮 → 到达
+    assert _mw_wl._wl_step_arrival(object(), WL_SIG_ITEMS, frame, 0.0) is False
+    assert _mw_wl._wl_step_arrival(object(), WL_SIG_ITEMS, frame, 1.0) is False
+    assert _mw_wl._wl_step_arrival(object(), WL_SIG_ITEMS, frame, 2.0) is False
+    assert _mw_wl._wl_step_arrival(object(), WL_SIG_ITEMS, frame, 3.0) is False
+    assert _mw_wl._wl_step_arrival(object(), WL_SIG_ITEMS, frame, 4.0) is False
+    assert _mw_wl._wl_step_arrival(object(), WL_SIG_ITEMS, frame, 5.0) is True
+    assert _mw_wl._wl_phase == 1
+    assert _mw_wl._wl_map == "狮驼岭" and _mw_wl._wl_coord == (100, 38)
+    # phase 1：找不到标签 → 右击地面走开一步；找到 → 点标签上方
+    clicks = []
+    monkeypatch.setattr(_mw_wl, "human_click",
+                        lambda w, x, y, button="primary":
+                        clicks.append((x, y, button)))
+    monkeypatch.setattr(_mw_wl, "_seal_frame",
+                        lambda win, items: (frame, frame))
+    monkeypatch.setattr(_mw_wl, "_wl_locate_target", lambda img: None)
+    assert _mw_wl._wl_step_find_target(object(), WL_SIG_ITEMS, frame,
+                                       11.0) is True
+    assert clicks == [(760, 470, "secondary")]
+    monkeypatch.setattr(_mw_wl, "_wl_locate_target",
+                        lambda img: (884, 473))
+    assert _mw_wl._wl_step_find_target(object(), WL_SIG_ITEMS, frame,
+                                       20.0) is True
+    assert clicks[-1] == (884, 473, "primary")
+    _mw_wl._reset_wenluan_state()
+
+
+# ---- 兰若灯火（初级，2027-01-01 实机标定）：兰若寺大师姐 → 清理灯笼小游戏 ----
+
+def test_lanruo_register_dialog_and_arm(monkeypatch):
+    """① 登记（初级·兰若灯火）与对话表/skip 台词。
+
+    ② 点「少侠可以开始清理灯笼了吗。」→「我已经准备好了」才 arm 小游戏
+    面板检测（沙海迷踪同选项不误 arm）；「库存的灯笼都发霉了」选
+    「谛听大人派我过来帮忙。」。
+
+    ③ 新任务领取复位 armed（防上一轮状态残留）。
+    """
+    assert any(t["title"] == "兰若灯火" and t["level"] == "初级"
+               for t in mingwang.CLAIM_TASKS)
+    assert mingwang.DIALOG_OPTION_MAP.get("库存的灯笼都发霉了") \
+        == "谛听大人派我过来帮忙。"
+    assert mingwang.DIALOG_OPTION_MAP.get("少侠可以开始清理灯笼了吗") \
+        == _mw_lr.LR_ARM_OPTION
+    for text in ("请少侠前去协助兰若寺大师姐", "一批库存的灯笼无人看管",
+                 "当少侠准备好时", "好像清理的不是很干净",
+                 "这批库存的灯笼都清理成功了"):
+        assert mingwang.DIALOG_SKIP_TEXTS.get(text) == 1, text
+
+    clicked = []
+    monkeypatch.setattr(
+        mingwang, "_click_green_option_once",
+        lambda *a, **k: clicked.append(a[3]) or True)
+    frame = np.zeros((831, 1378, 3), dtype=np.uint8)
+    _mw_lr._reset_lanruo_state()
+    start_dlg = [
+        ("兰若寺大师姐", [437, 350, 548, 370], 1.0),
+        ("少侠可以开始清理灯笼了吗。", [436, 381, 628, 401], 1.0),
+        ("我已经准备好了。", [437, 402, 548, 421], 1.0),
+        ("我还得再准备一会儿。", [436, 419, 583, 438], 1.0),
+    ]
+    assert mingwang._click_known_dialog_option(
+        object(), start_dlg, frame) is True
+    assert clicked == ["我已经准备好了"]
+    assert _mw_lr._lr_armed_at > 0
+    # 沙海迷踪「我已经准备好了」选项不 arm 兰若灯火（armed 仅由本任务对话置位）
+    _mw_lr._reset_lanruo_state()
+    clicked.clear()
+    shahai_dlg = [
+        ("少侠准备好清理地图了吗？", [437, 381, 660, 401], 1.0),
+        ("我已经准备好了", [437, 402, 548, 421], 1.0),
+    ]
+    assert mingwang._click_known_dialog_option(
+        object(), shahai_dlg, frame) is True
+    assert clicked == ["我已经准备好了"]
+    assert _mw_lr._lr_armed_at == 0.0
+    # 开场对话「库存的灯笼都发霉了」→ 谛听大人派我过来帮忙。
+    clicked.clear()
+    open_dlg = [
+        ("兰若寺大师姐", [436, 350, 549, 371], 1.0),
+        ("库存的灯笼都发霉了，得找人帮忙清理一下。",
+         [437, 381, 733, 400], 1.0),
+        ("为什么兰若寺的弟子都用灯笼呢？", [436, 399, 660, 422], 0.997),
+        ("谛听大人派我过来帮忙。", [435, 416, 598, 440], 0.988),
+        ("我只是路过，不关我事。", [436, 435, 597, 454], 1.0),
+    ]
+    assert mingwang._click_known_dialog_option(
+        object(), open_dlg, frame) is True
+    assert clicked == ["谛听大人派我过来帮忙。"]
+    # 新任务领取复位 armed
+    _mw_lr._arm_lanruo_check()
+    monkeypatch.setattr(mingwang, "_dismiss_claim_dialog",
+                        lambda w: (False, "无领取对话框"))
+    monkeypatch.setattr(mingwang, "_resume_tracking",
+                        lambda w: (True, "ok", True))
+    ok, _info, seen = mingwang._post_claim_flow(object())
+    assert ok and seen
+    assert _mw_lr._lr_armed_at == 0.0
