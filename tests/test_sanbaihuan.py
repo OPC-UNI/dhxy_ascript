@@ -313,34 +313,6 @@ def _fake_row(text, rect, cy):
             "items": [(text, rect, 0.99)]}
 
 
-def _probe_env(monkeypatch, group, children, detail):
-    """probe_chain 环境：记录选中行/详情读取/环数读取。"""
-    calls = {"select": [], "detail": 0, "ring": 0}
-    monkeypatch.setattr(sb.task_panel, "open_task_panel",
-                        lambda w, p: (True, "已打开"))
-    monkeypatch.setattr(sb, "_panel_rows",
-                        lambda w, p: (group, children, "已读取"))
-    monkeypatch.setattr(sb.task_panel, "select_row",
-                        lambda w, row, prefix="":
-                        calls["select"].append(row["text"]) or (True, "ok"))
-
-    def _detail(_w):
-        calls["detail"] += 1
-        return detail, "ok"
-
-    monkeypatch.setattr(sb.task_panel, "read_detail_lines", _detail)
-
-    def _ring(w, p=sb.TAG):
-        calls["ring"] += 1
-        return (1, 300), "ok"
-
-    monkeypatch.setattr(sb, "_read_ring_from_child", _ring)
-    monkeypatch.setattr(sb.task_panel, "close_task_panel",
-                        lambda w, p: (True, "已关闭"))
-    monkeypatch.setattr(sb, "log", lambda *a, **k: None)
-    return calls
-
-
 # ---- 每周限制（用户 2026-11-29：每周领取一次 / 暂停续跑≤15次）----
 
 
@@ -355,6 +327,7 @@ def test_run_loop_week_done_dialog_marks_week_and_ends(monkeypatch):
     退避重试复核，仍失败不计完成、不写当天进度，回主循环等待恢复。"""
     follow_calls, claim_calls = [], []
     real_probe_chain = sb.probe_chain  # ③的 _prep_run_loop 会打桩 probe_chain
+    real_read_chain = sb.read_chain_progress  # 同上（_prep_run_loop 打桩）
     _prep_run_loop(monkeypatch,
                    ("none", 0, sb.TOTAL_RINGS, "任务栏状态读取完成"),
                    follow_calls, claim_calls)
@@ -512,6 +485,28 @@ def test_run_loop_week_done_dialog_marks_week_and_ends(monkeypatch):
                         lambda w: ([], "ok"))
     st, ring, total, info = real_probe_chain(object())
     assert st is None and "详情读取失败" in info
+
+    # open_task_panel 返回 False 也可能是面板实际已打开（两次 Alt+Q 的
+    # 投递/超时交错）：probe_chain / read_chain_progress 失败路径同样要
+    # 兜底关闭并登记残留——残留任务栏盖住门派牌匾会让灵力打造失败被
+    # 误判「无法提交物品」结束 300环（2027-01-01 实机）
+    sb._RING_STATE["panel_left"] = False
+    closes = []
+    monkeypatch.setattr(sb.task_panel, "open_task_panel",
+                        lambda w, p, abort_check=None:
+                        (False, "两次 Alt+Q 后仍未打开任务栏"))
+    monkeypatch.setattr(sb.task_panel, "close_task_panel",
+                        lambda w, p: closes.append(p) or (True, "任务栏已关闭"))
+    st, ring, total, pinfo = real_probe_chain(object())
+    assert st is None and "打开任务栏失败" in pinfo
+    assert closes == [sb.TAG] and sb._RING_STATE["panel_left"] is False
+    closes.clear()
+    monkeypatch.setattr(sb.task_panel, "close_task_panel",
+                        lambda w, p: closes.append(p) or (False, "仍开着"))
+    ring2, info2 = real_read_chain(object())
+    assert ring2 is None and "两次读取失败" in info2
+    assert closes == [sb.TAG, sb.TAG] and sb._RING_STATE["panel_left"] is True
+    sb._RING_STATE.update(panel_left=False, panel_retry_at=0.0)  # 复位全局态
 
 
 # ---- 环数刷新止损（用户 2026-11-28：寻路不刷新 + 战斗中立即放弃） ----

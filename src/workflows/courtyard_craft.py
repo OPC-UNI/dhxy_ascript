@@ -57,6 +57,7 @@ from ..device import map as game_map
 from ..device import map_nav
 from ..device import silent_click
 from ..device import task_info
+from ..device import task_panel
 from ..device import task_tracker
 from . import claim_flow
 from . import follow
@@ -1598,6 +1599,9 @@ def craft_item(win, item_name="", prefix=TAG):
     success = False  # 仅流程成功时置位（阶段 ok 会被后续步骤覆盖）
     follow.pause_round_timer()
     try:
+        # 残留任务栏（Alt+Q）会盖住屏幕中央：管家/聚灵台/打造面板模板
+        # 与选项点击都会落空（300环环数刷新与对话撞车后可能未关掉）
+        task_panel.close_residual_panel(win, tag)
         pos = game_map.read_map_position(win)
         if pos is not None and COURTYARD_MAP_KEYWORD in pos[0]:
             log(f"{tag}已在{pos[0]}，直接前往聚灵台", "SYS")

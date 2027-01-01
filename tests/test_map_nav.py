@@ -529,6 +529,39 @@ def test_special_dialog_entry_orders_plaque_and_switches(monkeypatch):
     assert not ok and "门派" in info
     assert repos_calls[0] == ("长安城", 385, 31)   # 换位偏移点（入口+22格）
 
+    # 残留任务栏（Alt+Q）盖住门派牌匾：先关任务栏再重找牌匾（2027-01-01
+    # 实机 300环：环数刷新后任务栏未关 → 牌匾模板全落空 → 灵力打造失败
+    # 被误判无法提交物品结束任务）；关掉后同帧重找命中即正常进入
+    from src.device import task_panel
+    state.update(dialog=False, plaque_clicks=[], options=[], avatar=1.0)
+    monkeypatch.setattr(
+        map_nav, "human_click",
+        lambda win, x, y, **kw: (state["plaque_clicks"].append((x, y)),
+                                 state.__setitem__("dialog", True)))
+    blocking = {"panel": True, "closed": []}
+    monkeypatch.setattr(
+        task_panel, "locate_panel",
+        lambda bgr: object() if blocking["panel"] else None)
+
+    def fake_close_residual(win, prefix=task_panel.TAG):
+        blocking["closed"].append(prefix)
+        blocking["panel"] = False
+        return True
+
+    monkeypatch.setattr(task_panel, "close_residual_panel",
+                        fake_close_residual)
+    monkeypatch.setattr(
+        map_nav.game_map, "match_frame_all",
+        lambda bgr, icon, threshold=0.8, **kw:
+        [] if blocking["panel"] else [(0.99, 720, 497)])
+    emits = []
+    ok, info = map_nav._enter_special_by_dialog(
+        _W(), "老君丹房", entry, emits.append)
+    assert ok and blocking["closed"] == ["地图导航"]
+    assert any("任务栏挡住门派牌匾" in m for m in emits)
+    assert state["plaque_clicks"] == [(720, 497)]
+    assert state["options"] == ["天宫"]
+
     # _navigate_special_map：到父地图入口（长安城 385,9）后走门派对话入口
     pos_seq = [("宝象国", 100, 100), ("长安", 385, 9)]
     calls = []

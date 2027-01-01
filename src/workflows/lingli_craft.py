@@ -40,6 +40,7 @@ from ..device import map as game_map
 from ..device import map_nav
 from ..device import silent_click
 from ..device import task_info
+from ..device import task_panel
 from ..device import task_tracker
 from ..device import world_target
 from . import follow
@@ -143,6 +144,14 @@ DIALOG_WAIT = 2.5
 CRAFT_RESULT_TIMEOUT = 15.0
 CRAFT_RESULT_POLL = 0.5
 MAX_ZHOUYI_CLICKS = 3
+# 灵力不足判定前的多帧复核：单帧 1x/2x/3x 交叉读数挡不住整帧同错
+# （截帧瞬时抖动整帧数字同被截断成同一前缀——2027-01-01 实机报
+# 「当前灵力 854，需要 46325」疑为 854xxx 掉尾截断）。再取新帧多档
+# 放大重读并按前缀规则跨帧合并；数量=1（游戏判可打造）与 OCR 读数
+# 矛盾时再加读一轮。该复核只在「初判灵力不足」时执行（罕见、且随后
+# 大概率结束任务），多花 1~2s 值得。
+LINGLI_RECHECK_ROUNDS = 2
+LINGLI_RECHECK_WAIT = 0.3
 _alt4_cleared = False   # 本模块是否已按过 Alt+4 清屏（切换态，收尾恢复）
 # 点「打造」但选中物品不是当前 300环任务所需时游戏浮字（实测 ~1.5s 后
 # 消失，2026-12-19 实机框 [539,432,774,451]）——游戏只允许打造当前任务
@@ -700,6 +709,61 @@ def _cost_plausible(cost, ref):
     return ref * 0.5 <= cost <= ref * 2.0
 
 
+def _recheck_lingli_insufficient(win, anchor, state, lingli, cost, tag=""):
+    """「灵力不足」结论前的多帧复核：返回 (state, lingli, cost, qty, raws)。
+
+    单帧内 1x/2x/3x 交叉读数（_read_int_box）防得住单档漏读/掉尾，但
+    整帧同错（截帧瞬时抖动/重绘中数字全被截断成同一前缀）时 _pick_int
+    无从纠错：短读数就是真实值前缀，pool 里没有更长值。这里再取新帧
+    cross_check 重读多轮，全部读数合并按前缀规则取最长一致值（任一
+    轮读出完整长值即纠正掉尾短值）。
+
+    「数量」是游戏侧独立佐证（单价 > 灵力时游戏默认数量 0，否则 1，
+    用户 2026-12-19 确认）：读到 1 而与 OCR 灵力不足矛盾时再加读一轮；
+    仍矛盾只记 WARN 并把全部 OCR 原文交给调用方写入失败信息留痕。
+    返回最新面板状态、合并后的灵力/单价、数量与全部 OCR 原文列表。
+    """
+    vals = [lingli]
+    raws = [state.get("lingli_raw", "") if state else ""]
+    qty = state.get("qty") if state else None
+
+    def _take(st):
+        nonlocal state, lingli, cost, qty
+        if st is None:
+            return
+        state = st
+        l2 = st.get("lingli")
+        if l2 is not None:
+            vals.append(l2)
+            raws.append(st.get("lingli_raw", ""))
+            merged = _pick_int(vals)
+            if merged is not None:
+                lingli = merged
+        c2 = st.get("cost")
+        if c2 is not None:
+            cost = c2
+        q2 = st.get("qty")
+        if q2 is not None:
+            qty = q2
+
+    def _read_once():
+        time.sleep(LINGLI_RECHECK_WAIT)
+        _take(read_panel_state(win, anchor=anchor, cross_check=True))
+
+    for _ in range(LINGLI_RECHECK_ROUNDS):
+        _read_once()
+        if lingli >= cost:
+            break
+    if lingli < cost and qty == 1:
+        # 数量=1 是游戏侧「灵力够」信号：与 OCR 读数矛盾，再加读一轮
+        _read_once()
+    if lingli < cost and qty == 1:
+        log(f"{tag}灵力不足判定与数量矛盾（灵力读数 {lingli} < 单价 "
+            f"{cost}，但数量=1 表示游戏判可打造）；OCR 原文 "
+            f"{' | '.join(dict.fromkeys(r for r in raws if r))}", "WARN")
+    return state, lingli, cost, qty, raws
+
+
 def _select_item(win, anchor, entry, tag):
     """翻页并点选目标物品 → 校验单价/悬停名/灵力/数量。
 
@@ -763,19 +827,16 @@ def _select_item(win, anchor, entry, tag):
         return None, (f"未读到当前灵力值"
                       f"（OCR 原文 {state.get('lingli_raw', '')!r}）")
     if lingli < cost:
-        # 灵力不足前复核一次：读数可能被截断（2026-12-30 实机 964276 被
-        # 读成 964，误判灵力不足空转 28 分钟）→ 新帧多档放大交叉重读
-        time.sleep(0.3)
-        st2 = read_panel_state(win, anchor=anchor, cross_check=True)
-        if st2 is not None:
-            state = st2
-            l2 = st2.get("lingli")
-            if l2 is not None:
-                lingli = l2
-            cost = st2.get("cost") or cost
-    if lingli < cost:
-        return None, (f"灵力不足：当前灵力 {lingli}，需要 {cost}"
-                      f"（{entry.name}）")
+        # 灵力不足前复核：读数可能掉尾截断（2026-12-30 实机 964276 被
+        # 读成 964 → 空转 28 分钟；2027-01-01 实机 854 疑同款）→ 新帧
+        # 多档放大重读多轮 + 跨帧前缀合并 + 数量佐证（见函数说明）
+        state, lingli, cost, _qty_r, raws = _recheck_lingli_insufficient(
+            win, anchor, state, lingli, cost, tag)
+        if lingli < cost:
+            return None, (f"灵力不足：当前灵力 {lingli}，需要 {cost}"
+                          f"（{entry.name}；OCR 原文 "
+                          f"{' | '.join(dict.fromkeys(r for r in raws if r))}；"
+                          f"数量 {state.get('qty')}）")
     qty = state.get("qty")
     if qty is None:
         time.sleep(0.3)
@@ -899,6 +960,10 @@ def craft_item(win, item_name="", item_text="", prefix=TAG):
     success = False
     follow.pause_round_timer()
     try:
+        # 残留任务栏（Alt+Q）会盖住屏幕中央：导航的门派牌匾模板、周易/
+        # 选项/打造面板全部落空（2027-01-01 实机：300环环数刷新与对话
+        # 撞车后任务栏未关，打造失败误判「无法提交物品」结束任务）
+        task_panel.close_residual_panel(win, tag)
         anchor, info = _open_panel(win, tag)
         if anchor is None:
             return False, info

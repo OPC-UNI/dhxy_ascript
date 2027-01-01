@@ -492,7 +492,6 @@ def read_chain_progress(win, prefix=TAG):
     last = "未读到任务栏"
     aborted = False
     for _attempt in (1, 2):
-        opened = False
         try:
             if abort():
                 last = RING_ABORT_BATTLE
@@ -500,7 +499,6 @@ def read_chain_progress(win, prefix=TAG):
                 break
             ok, info = task_panel.open_task_panel(
                 win, prefix, abort_check=abort)
-            opened = ok
             if not ok:
                 last = info
                 continue
@@ -529,15 +527,17 @@ def read_chain_progress(win, prefix=TAG):
                     return ring, rinfo
                 last = rinfo
         finally:
-            # opened=False 但已中止也必须关：open_task_panel 可能在投递
-            # Alt+Q 后才检测到战斗，面板仍会随后渲染出来。
-            if opened or abort():
-                okc, cinfo = task_panel.close_task_panel(win, prefix)
-                # 面板残留会遮挡后续点击/识别：标记后由 _wait_handler 限频
-                # 补关（战斗中 X 模板可能失配、Alt+Q 也可能被战斗锁）
-                _RING_STATE["panel_left"] = not okc
-                if not okc:
-                    log(f"{prefix}关闭任务栏失败：{cinfo}", "WARN")
+            # 无论 open_task_panel 返回什么都要兜底关闭：它两次 Alt+Q
+            # 的投递/超时交错时可能返回 False 而面板实际已打开（投递后
+            # 才进战斗同理会随后渲染出来）。残留面板会盖住屏幕中央的
+            # 模板（2027-01-01 实机：门派入口的「门派」牌匾被残留
+            # 任务栏挡住 → 灵力打造失败 → 误判无法提交物品结束 300环）。
+            okc, cinfo = task_panel.close_task_panel(win, prefix)
+            # 面板残留会遮挡后续点击/识别：标记后由 _wait_handler 限频
+            # 补关（战斗中 X 模板可能失配、Alt+Q 也可能被战斗锁）
+            _RING_STATE["panel_left"] = not okc
+            if not okc:
+                log(f"{prefix}关闭任务栏失败：{cinfo}", "WARN")
         time.sleep(RING_DETAIL_POLL)
     return None, last if aborted else f"两次读取失败：{last}"
 
@@ -570,6 +570,13 @@ def probe_chain(win, prefix=TAG):
     """
     ok, info = task_panel.open_task_panel(win, prefix)
     if not ok:
+        # open_task_panel 返回 False 不代表面板一定关着（两次 Alt+Q 的
+        # 投递/超时交错可能把面板打开后返回失败）：同样兜底关一次并
+        # 登记残留，避免残留面板一路挡到后续打造/门派牌匾模板。
+        okc, cinfo = task_panel.close_task_panel(win, prefix)
+        _RING_STATE["panel_left"] = not okc
+        if not okc:
+            log(f"{prefix}关闭任务栏失败：{cinfo}", "WARN")
         return None, None, None, f"打开任务栏失败：{info}"
     try:
         group, children, info = _panel_rows(win, prefix)

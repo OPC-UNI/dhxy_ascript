@@ -19,6 +19,11 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
     monkeypatch.setattr(lc.silent_click, "send_silent_move",
                         lambda *a, **k: None)
     monkeypatch.setattr(lc, "log", lambda *a, **k: None)
+    residual = []
+    monkeypatch.setattr(
+        lc.task_panel, "close_residual_panel",
+        lambda win, prefix=lc.task_panel.TAG:
+        residual.append(prefix) or True)
     monkeypatch.setattr(lc, "_ocr_text", lambda img, box, min_score=0.5: "")
     slot_tooltip_lines = lc._slot_tooltip_lines  # 下方 ⑤b 用原函数（46 行会打桩）
     real_select_item = lc._select_item  # 下方 ①b 用原函数（① 会打桩）
@@ -37,6 +42,8 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
     ok, info = lc.craft_item(_Win(), "内丹精华")
     assert not ok and "灵力不足" in info
     assert closed == [1] and clicks == []
+    # 打造前先关残留任务栏（Alt+Q 面板会挡住导航的门派牌匾模板/面板）
+    assert residual == [lc.TAG]
 
     # ①b _select_item 的灵力/单价核对：单价 > 灵力 → 失败不返回 state；
     # 1x 掉尾截断（灵力 964276→964、单价 14340→14，2026-12-30 实机）
@@ -53,12 +60,14 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
             next(seq, None))
 
     monkeypatch.setattr(lc, "read_panel_state", _seq_reader([
-        dict(base_st, lingli=100, cost=1920),
-        dict(base_st, lingli=100, cost=1920),
-        dict(base_st, lingli=100, cost=1920)]))
+        dict(base_st, lingli=100, cost=1920, lingli_raw="100 | 100"),
+        dict(base_st, lingli=100, cost=1920, lingli_raw="100 | 100"),
+        dict(base_st, lingli=100, cost=1920, lingli_raw="100 | 100")]))
     state, sinfo = real_select_item(
         _Win(), (689, 616), lc.find_item("内丹精华"), "[测试] ")
     assert state is None and "灵力不足" in sinfo
+    # 失败信息带 OCR 原文与数量留痕（核查读数是否掉尾截断）
+    assert "OCR 原文" in sinfo and "数量 0" in sinfo
 
     # 灵力被截断读成 964：末次复核读到 964276 → 正常选中
     monkeypatch.setattr(lc, "read_panel_state", _seq_reader([
@@ -68,6 +77,22 @@ def test_lingli_craft_insufficient_blocks_and_success_deducts(monkeypatch):
     state, sinfo = real_select_item(
         _Win(), (689, 616), lc.find_item("内丹精华"), "[测试] ")
     assert state and state["lingli"] == 964276 and "灵力不足" not in sinfo
+
+    # 整帧同错（单帧 1x/2x/3x 全读成掉尾前缀 854）：多帧复核的后续轮
+    # 读到完整 854638（数量 1 = 游戏判可打造）→ 跨帧前缀合并纠正，
+    # 不误判灵力不足（2027-01-01 实机 854 疑同款）
+    monkeypatch.setattr(lc, "_slot_tooltip_lines",
+                        lambda win, pt, row: ["属性13忆梦符"])
+    monkeypatch.setattr(lc, "read_panel_state", _seq_reader([
+        dict(base_st, lingli=854, cost=46325, lingli_raw="854 | 854"),
+        dict(base_st, lingli=854, cost=46325, lingli_raw="854 | 854"),
+        dict(base_st, lingli=854, cost=46325, lingli_raw="854 | 854"),
+        dict(base_st, lingli=854638, cost=46325, qty=1,
+             lingli_raw="854638 | 854638")]))
+    state, sinfo = real_select_item(
+        _Win(), (689, 616), lc.find_item("属性13忆梦符"), "[测试] ")
+    assert state and state["lingli"] == 854638 and "灵力不足" not in sinfo
+    assert "854638" in sinfo
 
     # 单价被截断读成 14（录入 14625）→ 触发交叉重读回 14340
     monkeypatch.setattr(lc, "_slot_tooltip_lines",

@@ -2612,6 +2612,41 @@ def _special_board_hits(win, icon, threshold):
         time.sleep(SPECIAL_DIALOG_BOARD_GAP)
 
 
+def _special_task_panel_blocking(img):
+    """当前帧屏幕中央是否被任务栏（Alt+Q 面板）占据。
+
+    300环环数刷新开合任务栏时与 NPC 对话/小游戏撞车关闭可能失败
+    （对话框抢占点击/热键），残留任务栏会盖住「门派」牌匾 → 模板
+    全落空。判定失败按未遮挡处理（不阻断查找牌匾主流程）。
+    """
+    if img is None:
+        return False
+    try:
+        from . import task_panel
+        return task_panel.locate_panel(game_map.bgr_frame(img)) is not None
+    except Exception:  # noqa: BLE001 —— 判定失败按未遮挡处理
+        return False
+
+
+def _special_close_blocking_task_panel(win, img, emit):
+    """门派入口：任务栏（Alt+Q）挡在牌匾前时关闭它；返回是否已关闭。
+
+    残留任务栏（300环环数刷新与 NPC 对话/小游戏撞车时关闭失败）盖住
+    屏幕中央的门派牌匾 → 模板全落空、换位重走也找不回，最终打造失败
+    被误判成「无法提交物品」结束 300环。仅当前帧检出任务栏在场才
+    调用关闭（未遮挡零开销）；关闭失败返回 False 走原失败路径。
+    """
+    if not _special_task_panel_blocking(img):
+        return False
+    emit("门派入口：检测到任务栏挡住门派牌匾，关闭任务栏后重找")
+    try:
+        from . import task_panel
+        return task_panel.close_residual_panel(win, "地图导航")
+    except Exception as e:  # noqa: BLE001 —— 关闭异常走原失败路径
+        emit(f"门派入口：关闭任务栏异常：{e}")
+        return False
+
+
 def _special_reposition_entry(win, entry, emit):
     """门派入口换位：先走到入口旁偏移点再走回入口，改变停靠格/镜头。
 
@@ -2714,8 +2749,13 @@ def _enter_special_by_dialog(win, target, entry, emit):
             order, again = _special_board_hits(win, tpl, threshold)
             if again:
                 continue
+        if not order and _special_close_blocking_task_panel(win, img, emit):
+            continue  # 残留任务栏挡住牌匾已关闭：重截帧重找
         cand = _special_first_untried(order, tried)
         if cand is None:
+            # 部分遮挡（order 非空但全是点过的错牌匾）同样先关任务栏
+            if _special_close_blocking_task_panel(win, img, emit):
+                continue
             # 高阈值牌匾全试错（或未命中）→ 放宽阈值重扫一次：被玩家
             # 名字遮挡/半露的牌匾模板分会掉到 0.6 档（无牌匾帧 ≤0.41）
             if not relaxed:

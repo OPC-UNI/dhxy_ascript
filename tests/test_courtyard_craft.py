@@ -26,8 +26,12 @@ class _Win:
         return object()
 
 
-def _patch_courtyard_entry(monkeypatch, mini_open=False):
+def _patch_courtyard_entry(monkeypatch, mini_open=False, residual=None):
     """已在庭院 + 聚灵台对话框已命中的公共桩。"""
+    monkeypatch.setattr(
+        cc.task_panel, "close_residual_panel",
+        lambda win, prefix=cc.task_panel.TAG: (
+            residual.append(prefix) if residual is not None else None) or True)
     monkeypatch.setattr(cc.game_map, "read_map_position",
                         lambda win: ("高级庭院", 111, 47))
     monkeypatch.setattr(cc.game_map, "is_mini_map_open",
@@ -50,7 +54,8 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
     ③聚灵台模板搜索前若庭院小地图仍开 → 走 trusted 关闭（无底部筛选行
     的庭院地图窗口普通关不掉，2026-12-23）；
     ⑥背包全格悬停的目录排除（family 为空不误排未分类已登记物品）。"""
-    _patch_courtyard_entry(monkeypatch)
+    residual = []
+    _patch_courtyard_entry(monkeypatch, residual=residual)
     monkeypatch.setattr(cc, "_wait_panel_or_done",
                         lambda win: ("already", None))
     called = []
@@ -59,6 +64,8 @@ def test_craft_item_already_crafted_and_no_panel(monkeypatch):
     ok, info = cc.craft_item(_Win(), "灵宝天威印", prefix="[300环] ")
     assert ok and "已打造过" in info
     assert called == []
+    # 打造前先关残留任务栏（Alt+Q 面板会挡住管家/聚灵台/打造面板模板）
+    assert residual == ["[300环] "]
 
     _patch_courtyard_entry(monkeypatch)
     monkeypatch.setattr(cc, "_wait_panel_or_done", lambda win: (None, None))

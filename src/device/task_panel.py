@@ -255,6 +255,28 @@ def ensure_task_panel_closed(win, prefix=TAG):
     return close_task_panel(win, prefix)
 
 
+def close_residual_panel(win, prefix=TAG):
+    """长流程（打造/导航）前关闭残留任务栏：返回是否已确认关闭。
+
+    残留任务栏会盖住屏幕中央的模板与点击（门派牌匾、给与面板、打造
+    入口等全落空）：300环环数刷新开合任务栏时与 NPC 对话/小游戏撞车
+    关闭可能失败（对话框抢占点击/热键），残留面板会一路挡到后续打造
+    （2027-01-01 实机：灵力打造导航找不到门派牌匾 → 误判无法提交物品
+    结束 300环）。面板本就不在场时（返回描述「任务栏未打开」）不记
+    日志；关不掉只记 WARN 不阻断（调用方自带后续兜底/重试）。
+    """
+    try:
+        ok, info = ensure_task_panel_closed(win, prefix)
+    except Exception as e:  # noqa: BLE001 —— 护栏异常按未确认关闭处理
+        log(f"{prefix}任务栏状态检查异常：{e}", "WARN")
+        return False
+    if not ok:
+        log(f"{prefix}残留任务栏未能确认关闭：{info}", "WARN")
+    elif "未打开" not in (info or ""):
+        log(f"{prefix}已关闭残留任务栏（{info}）", "SYS")
+    return ok
+
+
 def _press_toggle_hotkey(win):
     """Alt+Q 任务栏开关（toggle）：静默模式走消息投递，否则前台热键。"""
     from ..core import app_utils
