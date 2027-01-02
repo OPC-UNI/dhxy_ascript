@@ -106,7 +106,8 @@ from ..device.dialog_common import (_click_green_option_once, _dialog_text_prese
                             DAILY_LIMIT_TEXT, DAILY_LIMIT_INFO,
                             DIALOG_LOSE_TEXTS, green_option_center,
                             _option_target_center, clear_blocking_dialog,
-                            dialog_frame_score, DIALOG_FRAME_THRESHOLD)
+                            dialog_frame_score, DIALOG_FRAME_THRESHOLD,
+                            DIALOG_BOX_REGION, click_first_green_option)
 
 # 任务追踪面板中的任务标题
 TASK_MODE = "客栈"       # 控制面板任务模式名（任务次数配置键）
@@ -270,6 +271,12 @@ DIALOG_OPTION_MAP = {
     "蟠桃园近日闹了个偷桃精":"我倒要见识见识那精怪的本事",
     "那我今日便跟你拼了":"看打",
     "不过今日我还有事，明日我再来品鉴新熟的桃子哟~" : "下次见到定要再好好揍他",
+    # 「没问题」选项真实对话的问题行全文待实机截图补全（用户 2027-01-02
+    # 确认存在但暂无法提供键文案）：暂留短键。短键也会命中灵涧传讯的无选项
+    # 台词屏（玩家转述「灵兽村近日打算举办一场名为“灵兽大冒险”…」），
+    # 但绿字兜底已限定框内（框内无绿字 → 各兜底返回 False）→ 不再盲点框外
+    # 绿光，交 follow 剧情点屏推进（2027-01-01 实机 19 连点教训）。
+    # 拿到全文后换长键可省掉台词屏上每轮的重 OCR/放大重试（~1s/轮）。
     "灵兽大冒险":"没问题",
     "到时还请少侠也一同前往灵兽村观赛，届时灵兽齐聚，必有一番精彩较量！":"一定到场！",
     "女儿村的阿晴姑娘前些日子在长安酒楼订了一批上好的食材，说是要给她远":"这等喜事，自然要尽快送到，包在我身上。",
@@ -442,6 +449,7 @@ DIALOG_OPTION_MAP = {
     "哪种神鸟被认为是祥瑞的象征，百鸟之王？":"凤凰",
     "我所写之《白泽录》，囊括了天下精灵妖怪魂兽，有什么召唤兽有关的事情":"离开",
     "不错嘛，果然你这脑子比猴儿聪明，这里的问题我都问的差不多啦，也该去":"怎么一溜烟的功夫就不见了，跑的还真快……",
+    "少侠可否前去一探":"我这便去查个明白",
     "朕一人肩负仙族兴亡之责，群仙不明朕苦心，竟以为是朕私心作祟。":"客栈任务",
     "那东土大唐来的僧人，却也真是面目俊秀、知文达礼，配得上我王。":"客栈任务",
     "蟠桃园土地": "客栈任务",
@@ -3548,12 +3556,19 @@ def _click_green_option_fallback(win, items, img_np, qtxt):
     qrect = _find_qrect(items, qtxt)
     if qrect is None:
         return False
-    x0 = qrect[0] - 20
-    y0 = qrect[3]
+    bl, bt, br, bb = DIALOG_BOX_REGION
+    # 搜索区限定在对话框文字区 DIALOG_BOX_REGION 内（2027-01-01 灵涧传讯
+    # 灵兽大冒险实机：问题行左缘 -20 落到框外世界，人物绿色光效被当选项
+    # 连点 19 次；框内无绿字选项的台词屏应交剧情点屏推进）
+    x0 = max(qrect[0] - 20, bl)
+    y0 = max(qrect[3], bt)
     # 右界封顶 800：对话框右侧边缘的绿色装饰条（实测 x 956-980，
     # 24x56 绿块）会被旧 x1=qrect[2]+300 纳入误点；选项实测最右 ~780
-    x1 = min(qrect[2] + 300, 800)
-    region = img_np[y0:y0 + 80, x0:x1].astype(int)
+    x1 = min(qrect[2] + 300, br, 800)
+    y1 = min(y0 + 80, bb)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    region = img_np[y0:y1, x0:x1].astype(int)
     if region.size == 0:
         return False
     mask = task_tracker.green_mask(region, 120)
@@ -3586,10 +3601,15 @@ def _click_green_dots_below(win, items, img_np, qtxt):
     qrect = _find_qrect(items, qtxt)
     if qrect is None:
         return False
-    x0 = qrect[0] - 20
-    y0 = qrect[3]
-    x1 = min(qrect[2] + 300, 800)  # 同绿字块兜底：排除右侧绿色装饰条
-    region = img_np[y0:y0 + 80, x0:x1].astype(int)
+    bl, bt, br, bb = DIALOG_BOX_REGION
+    # 搜索区同绿字块兜底：限定对话框文字区内，框外世界绿像素不算选项
+    x0 = max(qrect[0] - 20, bl)
+    y0 = max(qrect[3], bt)
+    x1 = min(qrect[2] + 300, br, 800)  # 排除右侧绿色装饰条
+    y1 = min(y0 + 80, bb)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    region = img_np[y0:y1, x0:x1].astype(int)
     if region.size == 0:
         return False
     mask = task_tracker.green_mask(region, 90)
@@ -3946,9 +3966,11 @@ def _handle_dialog_options(win, items, img_np, frame=None):
     # 判官」），面板行命中不应触发点击（用户 2026-10-12 确认）
     norm_items = [(norm_text(t), r, s) for t, r, s in items
                   if r[0] >= task_tracker.PANEL_MAX_X]
+    map_matched = False  # 对话表问题行命中（选项在表里，暂未点中）
     for dtxt, opt in DIALOG_OPTION_MAP.items():
         if not _dialog_text_present(norm_items, norm_text(dtxt)):
             continue
+        map_matched = True
         if _click_green_option_fuzzy(win, items, img_np, opt):
             log(f"[客栈] 检测到任务对话，已点击绿色选项「{opt}」", "SYS")
             _arm_minigames(opt)
@@ -4007,6 +4029,19 @@ def _handle_dialog_options(win, items, img_np, frame=None):
         if _dialog_text_present(norm_items, norm_text(dtxt)):
             # 命中即按文案对应次数连点推进（多屏对话无需枚举后续文案）
             _click_screen_center(win, times=clicks, prefix="客栈")
+            return True
+    if frame is not None and not map_matched:
+        # 未知选项对话自愈（2026-01-02 用户规则，同 300 环
+        # first_option_fallback）：客栈对话表难穷尽，标准对话框里出现表里
+        # 没有的整行绿字选项时默认点第一个选项，否则有选项对话常驻屏幕、
+        # 剧情点屏拒点 → 卡到跟踪超时。表内问题行已命中（选项在表里、只是
+        # OCR 暂未读出）时不抢点，交下一轮重试；候选限定对话框文字区内
+        # 整行绿字（框外世界/行内绿字链接不算），放弃类危险选项由
+        # click_first_green_option 内部排除。
+        ok_first, opt_txt = click_first_green_option(win, items, img_np,
+                                                     prefix="客栈")
+        if ok_first:
+            _arm_minigames(opt_txt)
             return True
     return False
 

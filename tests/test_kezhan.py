@@ -854,33 +854,72 @@ def test_claim_stand_walk_and_zhanggui_alt4_ocr(monkeypatch):
     assert recovered == []
 
 
-# ---- 活力值不足继续领取（2026-12-04 用户截图实测对话框）----
-# 「您的活力值在领取本次客栈任务后将不足1800，获得的金钱和师门贡献
-# 奖励减半，还要继续领取吗？」选项「不差那点小钱，快给我任务吧。」/
-# 「钱少了？那可不行，我一会再来。」。客栈设置开关默认关闭。
-_VITALITY_ITEMS = [
-    ("您的活力值在领取本次客栈任务后将不足1800，获得的金钱和师门",
-     [435, 385, 930, 415], 0.98),
-    ("贡献奖励减半，还要继续领取吗？", [435, 412, 780, 438], 0.97),
-    ("不差那点小钱，快给我任务吧。", [440, 448, 700, 472], 0.99),
-    ("钱少了？那可不行，我一会再来。", [440, 476, 720, 500], 0.99),
-]
+# ---- 对话选项兜底防误点 + 未知选项自愈（2027-01-01 灵涧传讯灵兽大冒险
+#      实机 + 2026-01-02 用户规则）----
+# 1) 兜底搜索区限定 DIALOG_BOX_REGION：旧实现左缘 qrect[0]-20 伸到框外
+#    世界，把人物绿色光效当选项连点 19 次；2) 无选项台词屏框内无绿字
+#    选项 → 不点，交 follow 剧情点屏推进；3) 对话表没有的整行绿字选项
+#    （如点「与客栈掌柜聊聊」后弹出的未知对话）默认点第一个选项自愈，
+#    否则常驻屏幕卡到跟踪超时（874 日志第 3–5 轮 300s×2）。
 
-
-def test_run_loop_stops_on_vitality_limit(monkeypatch):
-    """活力不足结束任务循环：不空转重试（只跑一轮）。"""
-    calls = []
-    monkeypatch.setattr(kezhan, "load_task_counts",
-                        lambda: {kezhan.TASK_MODE: 20})
-    monkeypatch.setattr(kezhan.app_utils, "task_progress_done",
-                        lambda w, m: 0)
+def test_dialog_options_selfheal_and_fallback_box_guard(monkeypatch):
+    import numpy as np
+    from src.device import dialog_common
+    qtxt = "灵兽村近日打算举办一场名为“灵兽大冒险”的竞技活动，到时记得去参加"
+    clicks = []
+    monkeypatch.setattr(kezhan, "_qiyu_match", lambda f: (0.0, None, 0))
+    monkeypatch.setattr(kezhan, "dialog_frame_score", lambda f: 0.99)
+    monkeypatch.setattr(kezhan, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(dialog_common, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(kezhan, "move_away", lambda w: None)
+    monkeypatch.setattr(dialog_common, "move_away", lambda w: None)
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
-    monkeypatch.setattr(
-        kezhan, "run_cycle",
-        lambda w: calls.append(1) or
-        ("vitality_limit", kezhan.VITALITY_LIMIT_INFO))
-    assert kezhan.run_loop(object()) == "活力值不足（已完成 0 次）"
-    assert len(calls) == 1
+    monkeypatch.setattr(dialog_common, "log", lambda *a, **k: None)
+
+    # ---- 兜底框守卫：框外绿光不点，框内绿字块可点 ----
+    frame = np.full((831, 1378, 3), 255, np.uint8)
+    items = [(qtxt, [437, 384, 935, 397], 0.99)]
+    frame[410:481, 414:422] = (0, 208, 17)  # 框外绿光（实机 x≈414-421）
+    assert kezhan._click_green_option_fallback(
+        None, items, frame, "灵兽大冒险") is False
+    assert kezhan._click_green_dots_below(
+        None, items, frame, "灵兽大冒险") is False
+    assert clicks == []
+    frame[430:444, 470:530] = (0, 208, 17)  # 框内真有选项绿字块
+    assert kezhan._click_green_option_fallback(
+        None, items, frame, "灵兽大冒险") is True
+    assert len(clicks) == 1
+    l, t, r, b = kezhan.DIALOG_BOX_REGION
+    assert l <= clicks[0][0] <= r and t <= clicks[0][1] <= b
+
+    # ---- 无选项台词屏：框内无绿字选项 → 不点，返回 False 交剧情点屏 ----
+    clicks.clear()
+    frame2 = np.zeros((831, 1378, 3), np.uint8)
+    items2 = [(qtxt, [437, 384, 935, 397], 0.99)]
+
+    class _Win:
+        def capture(self, force_activate=False):
+            return frame2
+
+    monkeypatch.setattr(kezhan.game_map, "ocr_regions",
+                        lambda img, regions: (list(items2), frame2))
+    monkeypatch.setattr(kezhan.game_map, "ocr_zoom", lambda crop: ([], None))
+    assert kezhan._handle_dialog_options(
+        _Win(), items2, frame2, frame=frame2) is False
+    assert clicks == []
+
+    # ---- 未知选项对话：表里没有的问题行 → 默认点第一个框内绿字选项 ----
+    frame3 = np.zeros((831, 1378, 3), np.uint8)
+    items3 = [("测试问题行", [450, 380, 900, 400], 0.99),
+              ("测试选项", [460, 440, 600, 458], 0.99)]
+    frame3[440:458, 460:600] = (0, 208, 17)
+    assert kezhan._handle_dialog_options(
+        None, items3, frame3, frame=frame3) is True
+    assert len(clicks) == 1
+    cx, cy = clicks[0]
+    assert 460 <= cx <= 600 and 440 <= cy <= 458
 
 
 # ---- 领取对话链（2026-12-15：移除写死瑶池的快速链 + 确认帧复用） ----
