@@ -82,6 +82,52 @@ def test_race_from_items_guizu():
         assert counts["鬼族"] == 1 and counts["仙族"] == 0
 
 
+# ---- 任务卡标题识别（2027-01-02 实机：「不灭明灯」被 OCR 读成「不天明灯」）----
+
+def test_card_title_fuzzy_pick_and_summary(monkeypatch):
+    """标题模糊匹配：4 字标题单字替换误读 0.75 仍命中（旧 0.8 阈值漏配
+    高级卡被跳过）；非已实现标题不误领；级别优先（高级>中级>初级）不变；
+    同卡命中多个标题时相似度高者胜；日志摘要模糊命中标注「OCR→规范名」。"""
+    def _card(row, col, level, title):
+        return {"row": row, "col": col, "level": level, "title": title,
+                "rect": (0, 0, 190, 154)}
+
+    # 2027-01-02 实机 214369642 任务栏识别原样（第 6 张高级卡误读）
+    cards = [
+        _card(0, 0, "初级", "镜照千业"),
+        _card(0, 1, "中级", "奇异蜘蛛"),
+        _card(0, 2, "中级", "长业难灭"),
+        _card(1, 0, "中级", "旧世难忘"),
+        _card(1, 1, "中级", "受刑星官"),
+        _card(1, 2, "高级", "不天明灯"),
+    ]
+    card, task = mingwang._pick_card(cards)
+    assert task["title"] == "不灭明灯"
+    assert (card["row"], card["col"]) == (1, 2)
+    summary = mingwang._card_summary(cards)
+    assert "高级·不天明灯→不灭明灯" in summary
+    assert "中级·受刑星官" in summary  # 精确命中不标注
+
+    # 全部未实现（含与已实现标题近似的「长业难灭」）→ 不选卡
+    assert mingwang._pick_card(cards[:4]) == (None, None)
+
+    # 级别优先：精确命中的初级卡让位于模糊命中的高级卡
+    _c, task2 = mingwang._pick_card([_card(0, 0, "初级", "织云布雾"),
+                                     _card(0, 1, "高级", "不天明灯")])
+    assert task2["title"] == "不灭明灯"
+
+    # 卡片级别与任务级别不一致不匹配（不跨级误配）
+    assert mingwang._pick_card([_card(0, 0, "初级", "不天明灯")]) == (None, None)
+
+    # 同一张卡命中多个已实现标题：相似度最高者胜（不能首个命中即返回）
+    monkeypatch.setattr(mingwang, "CLAIM_TASKS", (
+        {"title": "甲乙丙戊", "level": None},
+        {"title": "甲乙丙丁", "level": None},
+    ))
+    _c, task3 = mingwang._pick_card([_card(0, 0, "高级", "甲乙丙丁")])
+    assert task3["title"] == "甲乙丙丁"
+
+
 def test_pending_tracking_counted_after_battle(monkeypatch):
     """上一轮 follow 超时未确认完成 → 战后追踪面板消失补计 1 次。
 
@@ -1253,12 +1299,16 @@ WL_SIG_ITEMS = [
 ]
 
 
-def test_wenluan_picker_parse_and_formations(monkeypatch):
+def test_wenluan_picker_parse_battle_arrival_and_target(monkeypatch):
     """① green_picker：只点坐标链接下划线（「化兽珠」纯绿字严禁点击），
     无下划线返回 PICK_FAIL 拒绝行级兜底；非触发阶段回退引擎默认。
     ② 目标解析：原文「前往狮驼岭(100,38)」→ (地名, 坐标)，坐标读不出时
     只认已知地图名兜底。
     ③ 名字标签 一/二/三 → HP 1/2/3（抗形近误读），站形补齐。
+    ④ 净化战斗计划：开场读 HP → 十字最少回合序列 → 化兽珠 → 防御循环；
+    出手被吞不扣血（下回合重打同一目标）；复位只撤本模块战斗计划。
+    ⑤ 到达状态机：位移门（对话吞点击不误判）→ 到达狮驼岭[100,38] →
+    phase 1 找标签点击；看不到（被人物挡住）先右击地面走开一步。
     """
     # ① green_picker
     other = [("看看盘丝洞的盘丝娘娘有啥需要帮忙的", [20, 248, 223, 274], 1.0)]
@@ -1305,11 +1355,7 @@ def test_wenluan_picker_parse_and_formations(monkeypatch):
     assert matched3 == 10 and all(v == 1 for v in hp3.values())
 
 
-def test_wenluan_battle_arrival_and_target(monkeypatch):
-    """① 净化战斗计划：开场读 HP → 十字最少回合序列 → 化兽珠 → 防御循环；
-    出手被吞不扣血（下回合重打同一目标）；复位只撤本模块战斗计划。
-    ② 到达状态机：位移门（对话吞点击不误判）→ 到达狮驼岭[100,38] →
-    phase 1 找标签点击；看不到（被人物挡住）先右击地面走开一步。"""
+    # ④ 净化战斗计划 → 化兽珠 → 防御循环；⑤ 到达状态机 → phase 1 找目标标签
     from src.device import battle as battle_lib
     hp0 = {(0, 0): 0, (0, 1): 2, (0, 2): 1, (0, 3): 2, (0, 4): 0,
            (1, 0): 1, (1, 1): 1, (1, 2): 3, (1, 3): 1, (1, 4): 1}
@@ -1352,7 +1398,7 @@ def test_wenluan_battle_arrival_and_target(monkeypatch):
     assert (battle_lib.battle_plan() or {}).get("kind") == "other"
     battle_lib.clear_battle_plan()
 
-    # ② 到达状态机 → phase 1 找目标标签
+    # ⑤ 到达状态机 → phase 1 找目标标签
     _mw_wl._reset_wenluan_state()
     monkeypatch.setattr(_mw_wl, "log", lambda *a, **k: None)
     monkeypatch.setattr(_mw_wl, "_seal_dialog_blocking",

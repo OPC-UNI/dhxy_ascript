@@ -298,6 +298,7 @@
    卡槽换新任务，可能仍是已实现的）。
 """
 
+import difflib
 import re
 import time
 
@@ -316,7 +317,6 @@ from ..device.battle import (is_in_battle, is_in_battle_frame,
                              watch_in_battle as battle_watch_in_battle)
 from ..device.dialog_common import (_click_green_option_once,
                                     _dialog_text_present,
-                                    _fuzzy_contains,
                                     clear_blocking_dialog,
                                     dialog_frame_score,
                                     close_scene_panels,
@@ -1248,12 +1248,22 @@ def _scan_panel_cards(win, timeout=PANEL_OPEN_TIMEOUT):
 
 
 def _card_summary(cards):
-    """卡片列表日志文案（级别·标题）。"""
+    """卡片列表日志文案（级别·标题；模糊命中已实现任务时标注规范名）。
+
+    原始 OCR 标题保留、「→规范名」标注（如「不天明灯→不灭明灯」），
+    既能看出实际识别到了哪张卡，又保留 OCR 误读的诊断信息。
+    """
     parts = []
     for c in cards:
         if not c["title"] and c["level"] is None:
             continue
-        parts.append(f"{c['level'] or '?'}·{c['title'] or '(未识别)'}")
+        title = c["title"] or "(未识别)"
+        if c["title"]:
+            _score, task = _match_card_task(c)
+            if (task is not None
+                    and norm_text(task["title"]) != norm_text(c["title"])):
+                title = f"{title}→{task['title']}"
+        parts.append(f"{c['level'] or '?'}·{title}")
     return "、".join(parts)
 
 
@@ -1569,32 +1579,83 @@ def _close_shanhe_panel_safely(win, reason, clear_dialog=True):
     return desc
 
 
+# 卡片标题模糊匹配阈值：已实现标题全为 4 字，OCR 单字替换误读的相似度
+# 恰为 0.75——2027-01-02 实机「不灭明灯」被稳定读成「不天明灯」5 次
+# （2026-12-31 四次、2027-01-02 一次），旧 0.8 阈值下高级卡漏配被跳过。
+# 交叉验证：24 个已实现标题两两相似度 <0.7；日志全部 50 种真实卡片标题
+# 在 0.75 下只新增这一组命中（其余未实现标题最高 0.4），不会误领。
+CARD_TITLE_MATCH_THRESHOLD = 0.75
+
+
+def _title_match_score(text, title):
+    """标题模糊相似度（0~1）：窗口长度 ±3 字的最高 difflib 比例。
+
+    与 dialog_common._fuzzy_contains 同窗口语义（抗 OCR 误读/多/少字），
+    但步长 1 且返回分数：精确窗口必须拿满分，多标题命中时高分者胜
+    （同 repair._dialog_score 教训：不能首个命中即返回）。
+    """
+    n = len(title)
+    if n == 0 or not text:
+        return 0.0
+    if n > len(text):
+        return difflib.SequenceMatcher(None, text, title).ratio()
+    best = 0.0
+    for size in range(max(1, n - 3), n + 4):
+        if size > len(text):
+            continue
+        for i in range(0, len(text) - size + 1):
+            window = text[i:i + size]
+            sm = difflib.SequenceMatcher(None, window, title)
+            if sm.real_quick_ratio() < best or sm.quick_ratio() < best:
+                continue
+            r = sm.ratio()
+            if r > best:
+                best = r
+    return best
+
+
+def _match_card_task(card):
+    """卡片 → 相似度最高的已实现任务定义，返回 (score, task) 或 (0.0, None)。
+
+    级别门沿用领取规则：任务定义级别为 None = 不限定级别；两端都有
+    级别时必须一致。同分按 CLAIM_TASKS 表序先到先得。
+    """
+    ntitle = norm_text(card.get("title") or "")
+    if not ntitle:
+        return 0.0, None
+    best_score, best_task = 0.0, None
+    for task in CLAIM_TASKS:
+        if (task["level"] is not None and card.get("level") is not None
+                and card["level"] != task["level"]):
+            continue
+        score = _title_match_score(ntitle, norm_text(task["title"]))
+        if score >= CARD_TITLE_MATCH_THRESHOLD and (
+                best_task is None or score > best_score):
+            best_score, best_task = score, task
+    return best_score, best_task
+
+
 def _pick_card(cards):
     """从卡片列表选定第一个可用的**已实现任务**卡（含其任务定义）。
 
     优先级：级别（高级>中级>初级）→ 卡片行序 → 列序。级别未知（任务定义
     或卡片 OCR 为 None）时按卡片实际级别参与排序，都不详排最后，不阻断
-    标题匹配。标题模糊匹配。返回 (card, task) 或 (None, None)。
+    标题匹配。标题模糊匹配 CARD_TITLE_MATCH_THRESHOLD，同一张卡命中
+    多个已实现标题时相似度最高者胜。返回 (card, task) 或 (None, None)。
     """
     best = None  # (sort_key, card, task)
     for c in cards:
         if not c["title"]:
             continue
-        for task in CLAIM_TASKS:
-            # 任务定义级别为 None = 不限定级别；两端都有级别时必须一致
-            if (task["level"] is not None and c["level"] is not None
-                    and c["level"] != task["level"]):
-                continue
-            if not _fuzzy_contains(norm_text(c["title"]),
-                                   norm_text(task["title"]), threshold=0.8):
-                continue
-            lv = c["level"] or task["level"]
-            rank = LEVEL_PRIORITY.index(lv) if lv in LEVEL_PRIORITY \
-                else len(LEVEL_PRIORITY)
-            key = (rank, c["row"], c["col"])
-            if best is None or key < best[0]:
-                best = (key, c, task)
-            break  # 同一张卡只匹配一个已实现任务
+        _score, task = _match_card_task(c)
+        if task is None:
+            continue
+        lv = c["level"] or task["level"]
+        rank = LEVEL_PRIORITY.index(lv) if lv in LEVEL_PRIORITY \
+            else len(LEVEL_PRIORITY)
+        key = (rank, c["row"], c["col"])
+        if best is None or key < best[0]:
+            best = (key, c, task)
     if best is None:
         return None, None
     return best[1], best[2]

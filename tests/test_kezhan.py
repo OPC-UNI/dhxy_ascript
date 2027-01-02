@@ -596,6 +596,8 @@ def test_flag_exhausted_dialog_close_and_zhanggui_click_avoids_flag(monkeypatch)
     """飞行旗次数用尽/多路标选择列表与方式2点击点（2026-12-25/30 用户实机）：
     - 次数不足对话框点「收起来」关闭，不点「快送我去」；方式3 立即失败
       不空等传送超时；正常快送对话框仍点「快送我去」；
+    - 高级飞行旗仅剩最后一次（2027-01-02：飞行棋版式无「收起来」）：
+      点「快送我去」传送；点击后对话框不关则点「什么也不做」关框降级；
     - 点旗只弹对话框不关图：次数不足后 _go_to_inn 复用开着的图走方式2；
     - 同点多飞行路标选择列表（2026-12-30 用户截图 OCR 样本）：优先点
       飞行旗（>孔明灯），不点「调整路标」；飞行旗次数 0 选孔明灯、全 0
@@ -648,6 +650,47 @@ def test_flag_exhausted_dialog_close_and_zhanggui_click_avoids_flag(monkeypatch)
     assert kezhan._try_fast_travel(_FlagFrameWin(), object()) \
         == kezhan.FAST_TRAVEL_CLICKED
     assert calls == [("fast",)]
+
+    # ---- 高级飞行旗仅剩最后一次（2027-01-02 用户截图 OCR 样本）：正文
+    # 「飞行棋剩余次数不足…」，选项 快送我去/重新做路标/什么也不做（无
+    # 「收起来」）→ 点「快送我去」消耗最后一次传送；点后对话框不关 →
+    # 点「什么也不做」关框降级 ----
+    last_use_items = [
+        ("你要到洛阳客栈(22，10)吗？", [436, 371, 637, 391], 0.97),
+        ("飞行棋剩余次数不足，无法使用快捷飞行，请及时补充！",
+         [436, 395, 812, 419], 0.99),
+        ("快送我去", [435, 420, 501, 439], 1.0),
+        ("重新做路标", [435, 450, 517, 474], 0.99),
+        ("什么也不做", [435, 479, 517, 502], 0.99),
+    ]
+    monkeypatch.setattr(
+        kezhan.game_map, "ocr_regions",
+        lambda img, regions: (list(last_use_items), None))
+    calls.clear()
+    monkeypatch.setattr(
+        kezhan, "_click_green_option_fuzzy",
+        lambda w, items, np, text: calls.append(("fuzzy", text)) or True)
+    frame_score["v"] = 0.6
+    assert kezhan._try_fast_travel(_FlagFrameWin(), object()) \
+        == kezhan.FAST_TRAVEL_CLICKED
+    assert calls == [("fuzzy", kezhan.FAST_DIALOG_OPTION)]
+
+    # 「快送我去」点了对话框不关（次数确为 0 等）：点「什么也不做」关框降级
+    def _click_dismiss_closes(w, items, np, text):
+        calls.append(("fuzzy", text))
+        if text == kezhan.FAST_DIALOG_DISMISS_OPTION:
+            frame_score["v"] = 0.6
+        return True
+
+    calls.clear()
+    frame_score["v"] = 0.95
+    monkeypatch.setattr(kezhan, "_click_green_option_fuzzy",
+                        _click_dismiss_closes)
+    assert kezhan._try_fast_travel(_FlagFrameWin(), object()) \
+        == kezhan.FAST_TRAVEL_EXHAUSTED
+    assert calls == [("fuzzy", kezhan.FAST_DIALOG_OPTION),
+                     ("fuzzy", kezhan.FAST_DIALOG_DISMISS_OPTION)]
+    frame_score["v"] = 0.6
 
     # ---- 等待循环中才出现次数不足：同样立即返回 ----
     monkeypatch.setattr(kezhan, "_try_fast_travel",

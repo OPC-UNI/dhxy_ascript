@@ -13,8 +13,9 @@
        - 方式3 飞行旗：洛阳城小地图识别「客栈」飞行旗模板
          (kezhan_feixingqi.png)，命中则点图标飞进去（含快送/飞行旗
          对话框选项；同点多飞行路标（高级飞行旗/孔明灯）选择列表优先
-         选飞行旗（>孔明灯）；快捷传送次数不足时点「收起来」关闭对话框后
-         改走方式2）；没有飞行旗不盲点坐标
+         选飞行旗（>孔明灯）；快捷传送次数不足时：孔明灯版式点「收起来」
+         关闭对话框改走方式2，高级飞行旗仅剩最后一次（飞行棋版式）点
+         「快送我去」传送）；没有飞行旗不盲点坐标
        - 方式2 任务筛选点掌柜（准确率最高）：小地图勾「任务」筛选 →
          点黄色「掌柜」（避开同处的飞行旗）→ 自动进客栈并自动点开领取
          对话 → 点完取消「任务」
@@ -194,6 +195,16 @@ FLAG_DIALOG_OPTION_NEEDLES = ("快送", "使用", "前往", "确定", "洛阳客
 # 必须点「收起来」关闭对话框后改走方式2/1（探针实测：点收起来即关）。
 FLAG_EXHAUSTED_HINTS = ("剩余次数不足", "无法使用快捷飞行")
 FLAG_DIALOG_CLOSE_OPTION = "收起来"
+# 2027-01-02 用户实机（高级飞行旗仅剩最后一次，选择列表显示剩余次数1）：
+# 点选后弹同款次数不足对话框，正文「飞行棋剩余次数不足，无法使用快捷
+# 飞行，请及时补充！」，选项 快送我去/重新做路标/什么也不做（无「收起来」）；
+# 点「快送我去」消耗最后一次仍能直接传送。用户规则：孔明灯版式（有
+# 「收起来」）点「收起来」关框降级方式2/1；高级飞行棋版式点「快送我去」。
+FAST_DIALOG_DISMISS_OPTION = "什么也不做"  # 飞行旗版式点击未传送时的关框选项
+FAST_LAST_USE_CLOSE_TIMEOUT = 2.0   # 点「快送我去」后等对话框关闭（传送）上限（秒）
+FLAG_LAST_USE_INFO = "飞行旗仅剩最后一次（已点「快送我去」使用，等待传送）"
+FLAG_LAST_USE_FAIL_INFO = ("飞行旗次数不足且「快送我去」未传送"
+                           "（已点「什么也不做」关闭对话框）")
 FAST_TRAVEL_CLICKED = "clicked"       # _try_fast_travel：已点前往选项，等传送
 FAST_TRAVEL_EXHAUSTED = "exhausted"   # _try_fast_travel：次数用尽，已点收起来
 FAST_TRAVEL_CHOOSER_CLICKED = "chooser_clicked"  # 已点多路标选择列表中的飞行路标项
@@ -1169,6 +1180,44 @@ def _wait_dialog_closed(win, timeout=1.2):
         time.sleep(0.2)
 
 
+def _handle_exhausted_dialog(win, items, img_np):
+    """「剩余次数不足」对话框分流；返回 FAST_TRAVEL_EXHAUSTED /
+    FAST_TRAVEL_CLICKED / None。
+
+    两种版式（用户规则：孔明灯选「收起来」，高级飞行棋选「快送我去」）：
+    - 孔明灯版式（2026-12-25 实机：正文含「孔明灯」/选项有「收起来」）：
+      点「快送我去」不传送且对话框不关，必须点「收起来」关闭对话框 →
+      返回 FAST_TRAVEL_EXHAUSTED 交调用方改走方式2/1。
+    - 飞行旗版式（2027-01-02 实机：高级飞行旗仅剩最后一次，正文「飞行棋
+      剩余次数不足，无法使用快捷飞行，请及时补充！」，选项 快送我去/
+      重新做路标/什么也不做、无「收起来」）：点「快送我去」消耗最后一次
+      仍能传送 → 返回 FAST_TRAVEL_CLICKED；点击后对话框不关（次数确为 0
+      等无效场景）→ 点「什么也不做」关框后返回 FAST_TRAVEL_EXHAUSTED。
+    """
+    kongming = _norm_dialog_present(items, FLAG_CHOOSER_KONGMING_KEY) or any(
+        FLAG_DIALOG_CLOSE_OPTION in norm_text(txt)
+        for txt, _rect, score in items if score >= 0.55)
+    if kongming:
+        if _click_green_option_fuzzy(win, items, img_np,
+                                     FLAG_DIALOG_CLOSE_OPTION) \
+                and _wait_dialog_closed(win):
+            log(f"[客栈] {FLAG_EXHAUSTED_INFO}，改走其他方式", "WARN")
+            return FAST_TRAVEL_EXHAUSTED
+        return None
+    if not _click_green_option_fuzzy(win, items, img_np, FAST_DIALOG_OPTION):
+        return None
+    if _wait_dialog_closed(win, timeout=FAST_LAST_USE_CLOSE_TIMEOUT):
+        log(f"[客栈] {FLAG_LAST_USE_INFO}", "SYS")
+        return FAST_TRAVEL_CLICKED
+    # 「快送我去」没生效（对话框仍在）：点「什么也不做」关框降级方式2/1
+    if _click_green_option_fuzzy(win, items, img_np,
+                                 FAST_DIALOG_DISMISS_OPTION) \
+            and _wait_dialog_closed(win):
+        log(f"[客栈] {FLAG_LAST_USE_FAIL_INFO}，改走其他方式", "WARN")
+        return FAST_TRAVEL_EXHAUSTED
+    return None
+
+
 def _try_fast_travel(win, img):
     """检测快送/飞行旗对话框并处理；返回 FAST_TRAVEL_CLICKED /
     FAST_TRAVEL_CHOOSER_CLICKED / FAST_TRAVEL_EXHAUSTED / None。
@@ -1179,10 +1228,8 @@ def _try_fast_travel(win, img):
     旗图标重叠），弹出「使用飞行旗前往…」类对话框——文案含「洛阳
     客栈」时按「快送/使用/前往/确定/洛阳客栈」顺序点绿色选项，传送
     到达由调用方按客栈地名（含客栈内 24,7 附近）确认。
-    2026-12-25 用户实机：快捷传送次数用尽时对话框正文多一行「孔明灯
-    剩余次数不足，无法使用快捷飞行，请及时补充！」，点「快送我去」不
-    传送且对话框不关→先点「收起来」关闭对话框，返回 FAST_TRAVEL_EXHAUSTED
-    交调用方改走方式2/1（不再空等传送）。
+    次数不足对话框按版式分流见 _handle_exhausted_dialog（孔明灯点
+    「收起来」降级；高级飞行旗仅剩最后一次点「快送我去」传送）。
     2026-12-30 用户实机：同位置设了多个飞行路标（高级飞行旗 + 孔明灯）
     时点旗不直接传送，而是小地图右下角弹选择列表——标准对话框不在场且
     小地图仍在场时才做该区域 OCR，优先选飞行旗（>孔明灯），返回
@@ -1190,12 +1237,7 @@ def _try_fast_travel(win, img):
     """
     items, img_np = game_map.ocr_regions(img, (task_tracker.DIALOG_REGION,))
     if _flag_exhausted_dialog(items):
-        if _click_green_option_fuzzy(win, items, img_np,
-                                     FLAG_DIALOG_CLOSE_OPTION) \
-                and _wait_dialog_closed(win):
-            log(f"[客栈] {FLAG_EXHAUSTED_INFO}，改走其他方式", "WARN")
-            return FAST_TRAVEL_EXHAUSTED
-        return None
+        return _handle_exhausted_dialog(win, items, img_np)
     if _click_fast_travel_option(win, items, img_np):
         return FAST_TRAVEL_CLICKED
     if _try_flag_dialog(win, items, img_np):
@@ -1471,8 +1513,9 @@ def _enter_inn_by_flag(win, pt):
     对话框需点绿色选项（_try_fast_travel 处理）；同位置有多个飞行路标
     （高级飞行旗+孔明灯）时不传送而弹选择列表，优先选飞行旗（>孔明灯），
     选完继续等传送/快送对话框。两种都按「洛阳客栈」地名（繁简兼容）确认
-    到达。快捷传送次数不足时点「收起来」关对话框并返回
-    (False, FLAG_EXHAUSTED_INFO)——小地图仍在场，调用方可复用走方式2。
+    到达。次数不足对话框按版式处理（_handle_exhausted_dialog）：孔明灯
+    版式点「收起来」返回 (False, FLAG_EXHAUSTED_INFO)——小地图仍在场，
+    调用方可复用走方式2；高级飞行旗仅剩最后一次点「快送我去」继续等传送。
     返回 (是否成功, 描述)。
     """
     human_click(win, pt[0], pt[1])
