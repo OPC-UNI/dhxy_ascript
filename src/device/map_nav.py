@@ -659,6 +659,10 @@ def _hover_move(win, px, py):
 
 def _hover_coord(win, px, py):
     """悬停 (px,py) 并读取浮层坐标；浮层未出现返回 None。"""
+    # 组号护栏（2027-01-02）：悬停会移动鼠标并读浮层坐标，是瞄准/采样/
+    # 校验的共同必经步骤——必须先确认在队长 Tab；不在则等待（stray 自愈
+    # 切回/用户切走等待/等 pass 结束），绝不在队员屏上悬停读图。
+    _ensure_leader_tab_for_nav(win)
     if not _hover_move(win, px, py):
         return None
     for wait in HOVER_WAIT_STEPS:
@@ -1033,6 +1037,8 @@ def _aim_and_click(win, affine, anchor_pt, tx, ty, emit,
         emit(f"瞄准 ({int(px)},{int(py)}) 读回 ({got[0]},{got[1]})，"
              f"偏差 ({ex:+d},{ey:+d})，用时 {time.time() - t0:.1f}s")
         if abs(ex) <= AIM_TOLERANCE and abs(ey) <= AIM_TOLERANCE:
+            # 组号护栏：点击前复核在队长 Tab（瞄准期间可能被切走/pass）
+            _ensure_leader_tab_for_nav(win, emit)
             human_click(win, int(px), int(py))
             if corrected and on_affine_corrected is not None:
                 on_affine_corrected(dict(aff))
@@ -1055,6 +1061,15 @@ def _wait_movement(win, before, timeout=MOVE_START_TIMEOUT):
     deadline = time.time() + timeout
     while time.time() < deadline:
         _check_cancel()
+        if tab_group.active():
+            t_guard = time.time()
+            if not tab_group.ensure_leader_tab(win):
+                # 组号：画面不在队长 Tab（pass 进行中/用户手动切走/残留
+                # 切回中）——暂停判定并等待，等待时长不计入超时（2027-01-02）
+                deadline += time.time() - t_guard + 0.5
+                time.sleep(0.5)
+                continue
+            deadline += time.time() - t_guard
         time.sleep(0.5)
         pos = _read_pos(win)
         if pos is None:
@@ -1084,6 +1099,17 @@ def _wait_map_name(win, name, timeout, emit):
     last_name = None
     while time.time() < deadline:
         _check_cancel()
+        if tab_group.active():
+            t_guard = time.time()
+            if not tab_group.ensure_leader_tab(win):
+                # 组号：画面不在队长 Tab（pass 进行中/用户手动切走/残留
+                # 切回中）——暂停进层判定并等待（2027-01-02 实机：进层等待
+                # 无门控，任务线程在队员窗口继续开小地图并点了地图坐标），
+                # 等待时长不计入超时
+                deadline += time.time() - t_guard + 0.8
+                time.sleep(0.8)
+                continue
+            deadline += time.time() - t_guard
         if watch_in_battle() and not app_utils.session_abort_reason():
             # 途中遇战斗：坐标不可读、人物不动——战斗期不计入超时
             deadline += 0.8
@@ -1544,6 +1570,14 @@ def _wait_layer_tile(win, base, layer_name, timeout):
     """
     deadline = time.time() + timeout
     while time.time() < deadline:
+        if tab_group.active():
+            t_guard = time.time()
+            if not tab_group.ensure_leader_tab(win):
+                # 组号：不在队长 Tab 时暂停层块识别（不读队员屏地图）
+                deadline += time.time() - t_guard + 0.4
+                time.sleep(0.4)
+                continue
+            deadline += time.time() - t_guard
         img = win.capture(force_activate=False)
         if img is not None:
             pt = _match_layer_tile(win, img, base, layer_name)
@@ -1880,9 +1914,11 @@ def _open_xunlu_destination(win, dest, emit):
     返回 (ok, info)；各步骤 emit 带累计耗时（入口阶段定位用）。
     """
     t0 = time.time()
+    _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：大雁塔寻路面板同守
     ok, info = game_map.open_world_map(win)
     if not ok:
         return False, f"打开世界地图失败：{info}"
+    _ensure_leader_tab_for_nav(win, emit)
     _close_xunlu_panel_if_open(win)  # 残留面板先关（实测不会自动关）
     emit(f"世界地图已打开（{time.time() - t0:.1f}s）")
     img = win.capture(force_activate=False)
@@ -1900,6 +1936,7 @@ def _open_xunlu_destination(win, dest, emit):
     if btn is None:
         return False, "世界地图未找到「寻路」按钮"
     emit(f"点击寻路按钮 @({btn[0]},{btn[1]})（{time.time() - t0:.1f}s）")
+    _ensure_leader_tab_for_nav(win, emit)
     human_click(win, btn[0], btn[1])
     # 面板渲染实测 ~1s：轮询代替固定 0.8s 等待，出现即返回。前 2s 只做
     # 模板判定（~10ms/次）；之后带 OCR 兜底（兼容按钮悬停高亮等渲染差异）
@@ -1919,12 +1956,14 @@ def _open_xunlu_destination(win, dest, emit):
     list_region = _xunlu_list_region(dao, search, from_rect)
     field_x = dao[2] + 30
     field_y = (dao[1] + dao[3]) // 2
+    _ensure_leader_tab_for_nav(win, emit)
     human_click(win, field_x, field_y)
     time.sleep(0.3)
     ok_t, ch = _type_text(win, dest)
     if not ok_t:
         return False, f"输入目的地失败：{ch}"
     time.sleep(0.2)
+    _ensure_leader_tab_for_nav(win, emit)
     human_click(win, (search[0] + search[2]) // 2,
                 (search[1] + search[3]) // 2)
     t_search = time.time()
@@ -1957,6 +1996,7 @@ def _open_xunlu_destination(win, dest, emit):
     emit(f"点击目的地链接「到{dest}」@({link[0]},{link[1]})"
          f"（搜索+滚动 {scrolls} 次 {time.time() - t_search:.1f}s，"
          f"累计 {time.time() - t0:.1f}s）")
+    _ensure_leader_tab_for_nav(win, emit)
     human_click(win, link[0], link[1])
     # 地图窗口出现即返回（模板命中 8-11ms，0.2s 轮询；无窗口画面不跑
     # OCR）。前 ~2.4s 只做模板判定，之后带 OCR 兜底（模板缺失/损坏时
@@ -2022,6 +2062,7 @@ def _open_mini_map_quick(win, timeout=1.2):
         _check_cancel()
         if game_map.is_mini_map_open(win):
             return True
+        _ensure_leader_tab_for_nav(win)  # 组号护栏：点开小地图前确认队长 Tab
         human_click(win, cx, cy)
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -2064,10 +2105,13 @@ def _prewalk_if_configured(win, pos, base, layer, emit):
         emit(f"预走路跳过：{cur}坐标 {pt} 换算点 "
              f"({px:.0f},{py:.0f}) 超出窗口")
         return 0.0
+    _ensure_leader_tab_for_nav(win, emit)
     t0 = time.time()
     if not _open_mini_map_quick(win):
         emit("预走路跳过：小地图未打开（不影响导航）")
         return 0.0
+    # 组号护栏：点小地图坐标前复核队长 Tab（开图期间可能被切走/pass）
+    _ensure_leader_tab_for_nav(win, emit)
     human_click(win, int(px), int(py))
     # 快速关小地图：刚由本流程打开（known_open 免双帧复核）、无自动
     # 关闭动画风险，不等 1s 确认，0.15s 步长尽早返回；世界地图流程
@@ -2191,12 +2235,17 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
     open_mini_map/open_mini_map_by_name 确认打开了场景地图窗口（小地图
     关闭校验用，见 _start_impl / _navigate_impl 的 trusted_mini）。
     """
+    # 组号护栏（2027-01-02）：开图/点标签/点层块/开小地图每步前确认在
+    # 队长 Tab（单号/未激活无成本）；pass 进行中/用户切走时在此等待，
+    # 绝不在队员窗口开图或点击（实机：任务线程在队员屏开小地图点了坐标）。
+    _ensure_leader_tab_for_nav(win, emit)
     closed = game_map.close_maps(win, quiet=True)
     _check_cancel()
     if closed:
         time.sleep(0.3)  # 只有真的关了地图才等关闭动画（原来恒等 0.3s）
     if layer is not None:
         if pos is not None and pos[0].strip() == layer:
+            _ensure_leader_tab_for_nav(win, emit)
             ok, info = game_map.open_mini_map(win)
             if not ok:
                 return False, f"打开小地图失败：{info}"
@@ -2206,10 +2255,12 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
         if base == "大雁塔":
             return _open_xunlu_destination(win, layer, emit)
         t0 = time.time()
+        _ensure_leader_tab_for_nav(win, emit)
         ok, info = game_map.open_world_map(win)
         if not ok:
             return False, f"打开世界地图失败：{info}"
         _check_cancel()
+        _ensure_leader_tab_for_nav(win, emit)
         ok, info = game_map.click_world_map_label(win, base)
         if not ok:
             return False, f"点击「{base}」标签失败：{info}"
@@ -2217,6 +2268,7 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
         _check_cancel()
         if label_pt is None:
             # 层块页未出现：再点一次标签（渲染/动画竞态）
+            _ensure_leader_tab_for_nav(win, emit)
             game_map.click_world_map_label(win, base)
             label_pt = _wait_layer_tile(win, base, layer, 4.0)
         if label_pt is None:
@@ -2226,6 +2278,7 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
              f"→本体@({label_pt[0]},{click_y})"
              f"（世界地图+层块页识别 {time.time() - t0:.1f}s）")
         t_tile = time.time()
+        _ensure_leader_tab_for_nav(win, emit)
         human_click(win, label_pt[0], click_y)
         if not _wait_map_name(win, layer, LAYER_ARRIVE_TIMEOUT, emit):
             return False, f"{LAYER_ARRIVE_TIMEOUT:.0f}s 内未进入「{layer}」"
@@ -2233,7 +2286,9 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
         if timing is not None:
             timing["layer_entry"] = entry_dt
         emit(f"已进入「{layer}」（进层 {entry_dt:.1f}s）")
+        _ensure_leader_tab_for_nav(win, emit)
         game_map.close_maps(win, quiet=True)
+        _ensure_leader_tab_for_nav(win, emit)
         ok, info = game_map.open_mini_map(win)
         if not ok:
             return False, f"进入「{layer}」后打开小地图失败：{info}"
@@ -2241,13 +2296,16 @@ def _open_target_map(win, base, layer, pos, emit, timing=None):
             timing["mini_confirmed"] = True
         return True, "层内地图已打开"
     if not (pos is not None and names_match(pos[0], base)):
+        _ensure_leader_tab_for_nav(win, emit)
         ok, info = game_map.open_mini_map_by_name(win, base)
         if not ok:
+            _ensure_leader_tab_for_nav(win, emit)
             ok, info = game_map.open_mini_map_by_name(win, base)
         if not ok:
             return False, f"打开「{base}」地图失败：{info}"
         _check_cancel()
     else:
+        _ensure_leader_tab_for_nav(win, emit)
         ok, info = game_map.open_mini_map(win)
         if not ok:
             return False, f"打开小地图失败：{info}"
@@ -2356,6 +2414,7 @@ def _set_minimap_filter(win, box_fn, name, want_checked, emit):
     if state == want_checked:
         return True, (f"「{name}」筛选已勾选" if want_checked
                       else f"「{name}」筛选已取消")
+    _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：点筛选框前确认队长 Tab
     human_click(win, cx, cy)
     time.sleep(0.4)
     img = win.capture(force_activate=False)
@@ -2495,6 +2554,7 @@ def _enter_special_by_npc(win, target, entry, emit):
     """
     parent = entry["parent"]
     anchor = entry.get("npc_anchor") or target
+    _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：特殊入口同守
     pos = _read_pos(win)
     emit(f"特殊入口兜底：打开{parent}场景地图，点「{anchor}」入口 NPC")
     ok, info = _open_target_map(win, parent, None, pos, emit)
@@ -2519,6 +2579,7 @@ def _enter_special_by_npc(win, target, entry, emit):
     for attempt in range(1, SPECIAL_CLICK_ATTEMPTS + 1):
         emit(f"点击「{anchor}」入口 NPC @({pt[0]},{pt[1]})"
              f"（第 {attempt}/{SPECIAL_CLICK_ATTEMPTS} 次），等待自动寻路")
+        _ensure_leader_tab_for_nav(win, emit)
         human_click(win, pt[0], pt[1])
         if _wait_special_start(win, target, before,
                                SPECIAL_CLICK_START_WAIT):
@@ -2711,6 +2772,7 @@ def _enter_special_by_dialog(win, target, entry, emit):
     deadline = time.time() + SPECIAL_DIALOG_ENTRY_DEADLINE
     while clicks < SPECIAL_DIALOG_MAX_CLICKS and time.time() < deadline:
         _check_cancel()
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：对话入口同守
         img = win.capture(force_activate=False)
         if img is None:
             time.sleep(0.3)
@@ -3188,6 +3250,7 @@ def _special_close_dialog(win, emit):
     """误点 NPC 出对话框：点屏幕中间推进/关闭（最多 4 次）。返回是否关闭。"""
     for _ in range(4):
         _check_cancel()
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：点屏关对话前确认队长 Tab
         human_click(win, 689, 415)
         time.sleep(0.6)
         img = win.capture(force_activate=False)
@@ -3292,6 +3355,7 @@ def _special_probe(win, target, emit, deadline):
         if before is None or not _special_map_name_match(before[0], target):
             continue
         img0 = win.capture(force_activate=False)
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：右键探针前确认队长 Tab
         human_click(win, px, py, button="secondary")
         after, moved = _special_wait_step(win, before, emit)
         img1 = win.capture(force_activate=False)
@@ -4464,6 +4528,7 @@ def _walk_special_coordinate(win, target, x, y, emit, use_route=True,
                  f"角色屏幕≈({A_x:.0f},{A_y:.0f}) 步长 {slen:.0f}px "
                  f"→ 右键 ({px},{py}) 途经点 ({tx_wp},{ty_wp})"
                  f"{bias_txt}{clamp_txt}")
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：右键步行前确认队长 Tab
         human_click(win, px, py, button="secondary")
         last_click_t = time.time()
         clicks += 1
@@ -4855,6 +4920,7 @@ def _navigate_special_map(win, target, x, y, entry, emit, verbose=False,
     HUD 坐标走到目标（分区图先经洞口传送，±3 格即可）。
     """
     t_start = time.time()
+    _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：特殊地图入口同守
 
     pos = _read_pos(win)
     if pos is not None and _special_map_name_match(pos[0], target):
@@ -5054,17 +5120,21 @@ def navigate_within_map(win, map_name, x, y, log_fn=None):
             return True, f"已在目标附近 {pos}"
         # 清理可能残留的世界地图/小地图：世界地图的搜索条与本图小地图
         # 同款，残留时标定会挂到错误窗口上
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：开小地图前确认队长 Tab
         game_map.close_maps(win, quiet=True)
+        _ensure_leader_tab_for_nav(win, emit)
         ok, info = game_map.open_mini_map(win)
         if not ok:
             _cleanup()
             return False, info
         mini_confirmed = True
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：定位搜索条前复核
         img = win.capture(force_activate=False)
         bar = locate_search_bar(win, img=img)
         if bar is None:
             for _ in range(4):
                 time.sleep(0.5)
+                _ensure_leader_tab_for_nav(win, emit)
                 bar = locate_search_bar(win)
                 if bar is not None:
                     break
@@ -5112,9 +5182,11 @@ def navigate_within_map(win, map_name, x, y, log_fn=None):
                 emit(f"已在目标附近 {cur}")
                 return True, f"已在目标附近 {cur}"
             emit("点击后无位移（可能点到无效点），偏移重试")
+            _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：重试点按前复核
             human_click(win, min(point[0] + CLICK_OFFSET_RETRY, 1377),
                         point[1])
             _wait_movement(win, before)
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：关图前复核
         game_map.close_maps(win, quiet=True, trusted_mini=mini_confirmed)
         ok, info = _wait_arrival(win, map_name, None, x, y, emit,
                                  allow_restart=False)
@@ -5208,6 +5280,9 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
     目的地地图窗口遮住，需等点击起点、位移启动后先关地图再补关面板）。
     """
     t_start = time.time()
+    # 组号护栏（2027-01-02）：开图/标定/点击全流程必须在队长 Tab（单号
+    # 零成本；restart 复入 _start_impl 也在这里兜底等待）
+    _ensure_leader_tab_for_nav(win, emit)
     # 场景小地图窗口已确认打开（open_mini_map/open_mini_map_by_name 成功，
     # is_mini_map_open 模板已确认）：收尾 close_maps 传 trusted_mini 跳过
     # 小地图底部筛选行结构校验——凤巢/龙窟层内小地图（层内小图，搜索条
@@ -5250,6 +5325,7 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
         return False, info, None
     mini_confirmed = bool(phases.get("mini_confirmed"))
     _check_cancel()  # 开图期间收到中断：不再继续标定/点击
+    _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：开图后复核队长 Tab
     # 任务筛选统一取消勾选（用户 2026-11-21）：仅名望快捷领取需要勾选
     # 任务筛选点黄色任务名；修罗/五倍/五环/修理等点位都是普通地形点，
     # 勾选时黄色任务名/任务点可能与点击点重叠，触发自动寻路或误开对话框。
@@ -5260,6 +5336,7 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
     if not ok_f:
         emit(f"任务筛选: {info_f}")
     if on_map_open is not None:
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：回调可能点地图
         try:
             on_map_open()
         except Exception as e:  # noqa: BLE001 —— 回调异常不影响寻路
@@ -5276,10 +5353,12 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
     suffix = ("、" + "、".join(extra)) if extra else ""
     emit(f"目标地图已打开（开图 {open_dt:.1f}s{suffix}）")
 
+    _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：定位搜索条前复核
     bar = locate_search_bar(win)
     if bar is None:
         for _ in range(4):
             time.sleep(0.5)
+            _ensure_leader_tab_for_nav(win, emit)
             bar = locate_search_bar(win)
             if bar is not None:
                 break
@@ -5353,6 +5432,7 @@ def _start_impl(win, target, x, y, emit, on_map_open=None, pos_hint=None,
                  + ("，悬停校验通过" if got is not None
                     else "，悬停不可用免校验")
                  + f"）→ ({px},{py})")
+            _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：点击前复核
             human_click(win, px, py)
             point = (px, py)
             ok = True
@@ -5436,6 +5516,7 @@ def _navigate_impl(win, target, x, y, emit, verbose=False, allow_restart=False,
     xunlu_entry = ctx.get("xunlu_entry", False)
     click_phase = ctx.get("click_phase", "标定+瞄准点击")
 
+    _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：读位移基线前确认队长 Tab
     before = _read_pos(win)
     if not _wait_movement(win, before):
         cur = _read_pos(win)
@@ -5446,6 +5527,7 @@ def _navigate_impl(win, target, x, y, emit, verbose=False, allow_restart=False,
             emit(f"耗时: 已在目标附近，总计 {time.time() - t_start:.1f}s")
             return True, "已到达目标附近（无需移动）"
         emit("点击后无位移（可能点到飞行旗等无效点），偏移重试")
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：重试点按前复核
         human_click(win, min(point[0] + CLICK_OFFSET_RETRY, 1377), point[1])
         _wait_movement(win, before)
     emit(f"位移启动（点击后 {time.time() - t_click:.1f}s）")
@@ -5455,9 +5537,13 @@ def _navigate_impl(win, target, x, y, emit, verbose=False, allow_restart=False,
     # close_maps，含 1s 关闭确认实测 ~1.5s，每轮白等）。大雁塔入口的
     # 「寻路」面板被目的地地图窗口遮住，须先关地图让面板露出再补关
     # （2026-11-21 实机：面板一直留到行走/战斗中）。
+    # 组号护栏：关图走 Alt+1/Alt+2，落在队员屏会反向开图——先确认队长 Tab
+    _ensure_leader_tab_for_nav(win, emit)
     game_map.close_maps(win, quiet=True, trusted_mini=mini_confirmed)
-    if xunlu_entry and _close_xunlu_panel_if_open(win):
-        emit("已关闭残留「寻路」面板")
+    if xunlu_entry:
+        _ensure_leader_tab_for_nav(win, emit)  # 组号护栏：关寻路面板前复核
+        if _close_xunlu_panel_if_open(win):
+            emit("已关闭残留「寻路」面板")
     if on_walk_start is not None:
         # 行走期插队回调（修罗手动寻路 → 组号队员血蓝 pass）：人物已在走，
         # 回调期间客户端寻路继续；异常只记日志，不拖垮导航

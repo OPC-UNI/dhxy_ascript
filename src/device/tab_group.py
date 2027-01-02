@@ -935,11 +935,15 @@ def return_to_leader(win):
 
 
 def ensure_leader_tab(win):
-    """确保当前在队长 Tab（pass 切回失败残留/用户切走时的自愈护栏）。
+    """组号队长 Tab 门控：在队长 Tab 才返回 True（调用方据此继续操作）。
 
-    调用方（follow 循环/主循环每轮/寻路入口/队伍检查）在点击任何东西前
-    先过此门：不在队长 Tab 就尝试切回，切不回返回 False、调用方本轮跳过
-    ——队长流程的点寻路/领任务/回程永远不会落在队员 Tab 上。
+    调用方（follow 循环/主循环每轮/寻路入口/队伍检查/地图操作）在点击
+    任何东西前先过此门，按两种情况区分（2026-11-13 用户规则 +
+    2026-12-31 自愈 + 2027-01-02 用户反馈修正）：
+    - pass 切回失败残留（_stray_off_leader，程序自己切走的）→ 主动
+      return_to_leader 切回队长 Tab（stray 自愈）；
+    - 用户手动切到队员 Tab（非残留）→ 不抢切操作，直接返回 False，
+      调用方暂停/顺延等待，用户切回队长 Tab 后自动继续（此时清除残留）。
     pass 进行中（pass_active）直接返回 False：屏幕本来就是队员 Tab，
     此时切回会把正在执行的 pass 切乱。
     未激活或无队长 ID 时返回 True（不干预单号流程）。
@@ -953,6 +957,10 @@ def ensure_leader_tab(win):
         if _current_id(win) == _leader_id:
             _stray_off_leader = False
             return True
+        if not _stray_off_leader:
+            # 用户手动切到队员 Tab：只等待不抢切（旧实现无条件切回，
+            # 用户手动切换后 1~5s 就被拉回队长——2027-01-02 实机反馈）
+            return False
         return_to_leader(win)
         return _current_id(win) == _leader_id
 

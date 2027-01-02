@@ -72,8 +72,10 @@ def wait_battle_end(win, timeout=60):
             time.sleep(0.3)
             continue
         if tab_group.active() and not tab_group.ensure_leader_tab(win):
-            # 组号：画面在队员 Tab（pass 切回失败残留/用户切走）——先切回
-            # 队长 Tab，不得在队员屏上判战斗结束继续流程（2026-12-31）
+            # 组号：画面在队员 Tab（pass 切回失败残留会先自愈切回；用户
+            # 手动切走只等待不抢切回）——不得在队员屏上判战斗结束继续
+            # 流程（2026-12-31）；等待时长不计入战斗结束超时（2027-01-02）
+            deadline += BATTLE_END_POLL
             time.sleep(BATTLE_END_POLL)
             continue
         now = time.time()

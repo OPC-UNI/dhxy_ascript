@@ -423,6 +423,13 @@ def test_switch_fallback_and_stray_recovery(monkeypatch):
     from src.device import silent_click
     monkeypatch.setattr(silent_click, "physical_buttons_down", lambda: False)
 
+    # 用户手动切到队员 Tab（非 pass 残留）：ensure 只返回 False 等待，不抢
+    # 切回队长（2027-01-02 用户实机：手动切到队员 1~5s 就被拉回队长）
+    monkeypatch.setattr(tab_group, "_stray_off_leader", False)
+    assert tab_group.ensure_leader_tab(_FakeWin()) is False
+    assert state["cur"] == "idB"
+    assert state["key_hot"] == 0 and state["click"] == 0
+
     # 键盘通道两次未生效 → 改走点击通道（首次点击也失败）
     tab_group.return_to_leader(_FakeWin())
     assert state["key_hot"] == 2 and state["click"] == 1

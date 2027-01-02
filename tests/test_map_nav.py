@@ -359,6 +359,31 @@ def test_wait_arrival_pauses_while_off_leader_tab(monkeypatch):
         _AW(), "灵兽村", None, 10, 10, lambda m: None)
     assert ok2
     assert events == ["guard"] * 4 + ["capture", "pos"]
+    # 进层等待（层间步行）同样门控：不在队长 Tab 不截帧、不读队员屏位置
+    # 判进层（2027-01-02 实机：进层等待无门控，任务线程在队员窗口开了小
+    # 地图并点击了地图坐标点）
+    events.clear()
+    seq = iter([False, True])
+    monkeypatch.setattr(map_nav.tab_group, "ensure_leader_tab",
+                        lambda win: events.append("guard") or next(seq, True))
+    monkeypatch.setattr(map_nav.game_map, "read_map_position",
+                        lambda win, img=None: events.append("pos")
+                        or ("凤巢五层", 30, 23))
+    assert map_nav._wait_map_name(_AW(), "凤巢五层", 5.0, lambda m: None)
+    assert events == ["guard", "guard", "capture", "pos"]
+    # 瞄准后点击地图坐标点前复核队长 Tab（不点击队员屏地图点）
+    calls = []
+    monkeypatch.setattr(map_nav, "_ensure_leader_tab_for_nav",
+                        lambda win, emit=None: calls.append("guard"))
+    monkeypatch.setattr(map_nav, "_hover_coord",
+                        lambda win, px, py: (100, 100))
+    monkeypatch.setattr(map_nav, "human_click",
+                        lambda win, x, y: calls.append(("click", x, y)))
+    aff = {"ax": 0, "ay": 0, "sx": 1, "sy": 1}
+    ok3, pt, err = map_nav._aim_and_click(
+        object(), aff, None, 100, 100, lambda m: None)
+    assert ok3, err
+    assert calls == ["guard", ("click", 100, 100)]
 
 
 # ---------------- 特殊地图（莲花洞等，世界地图无标签） ----------------

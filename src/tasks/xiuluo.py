@@ -3719,12 +3719,13 @@ def run_loop(win, cycle_interval=1.0):
                    else "（通用战斗设置）"), "SYS")
     round_no = 0
     while True:
-        round_no += 1
-        log(f"[修罗] ==== 第 {round_no} 轮 ====", "SYS")
-        # 组号护栏：pass 切回失败残留时先回队长 Tab 再走本轮流程
+        # 组号护栏：pass 切回失败残留自动切回；用户手动切到队员 Tab 只
+        # 等待（不抢切回），等待期间不计轮次、不刷轮次日志
         if tab_group.active() and not tab_group.ensure_leader_tab(win):
             time.sleep(cycle_interval)
             continue
+        round_no += 1
+        log(f"[修罗] ==== 第 {round_no} 轮 ====", "SYS")
         # 申请待处理态清场顺延（启动时战斗中）：战斗结束后的首个非战斗
         # 轮次执行，一次即消费；先清场后创建——清场后按钮恢复普通态，
         # 创建流程的菜单才能打开

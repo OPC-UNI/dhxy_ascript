@@ -1431,9 +1431,11 @@ def follow_task(win, title, timeout=FOLLOW_TIMEOUT, prefix="",
             _stall_reset()
             time.sleep(FOLLOW_POLL_INTERVAL)
             continue
-        # 组号护栏：pass 切回失败残留时确保回到队长 Tab 再点寻路
-        # （点任务追踪/对话框绝不能落在队员 Tab 上）
+        # 组号护栏：pass 切回失败残留时 ensure 自动切回队长 Tab 再点寻路
+        # （点任务追踪/对话框绝不能落在队员 Tab 上）；用户手动切走只暂停
+        # 等待（不抢切回），暂停时长不计入跟踪超时
         if tab_group.active() and not tab_group.ensure_leader_tab(win):
+            deadline += FOLLOW_POLL_INTERVAL
             _stall_reset()
             time.sleep(FOLLOW_POLL_INTERVAL)
             continue
