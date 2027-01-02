@@ -25,6 +25,7 @@ from src.minigames import (mingwang_diaozhe as _mw_diaozhe,
                            mingwang_jiamo as _mw_jiamo,
                            mingwang_lanruo as _mw_lr,
                            mingwang_mingdeng as _mw_mingdeng,
+                           mingwang_moku as _mw_mk,
                            mingwang_qingteng as _mw_qt,
                            mingwang_renshenguo as _mw_rsg,
                            mingwang_shadu as _mw_shadu,
@@ -1625,3 +1626,171 @@ def test_yaoyuan_register_and_panel_entry(monkeypatch):
     assert _mw_yy._handle_yaoyuan(object(), YY_SIG_ITEMS, frame) is True
     assert state["backoff"] == [1]
     _mw_yy._reset_yaoyuan_state()
+
+
+# ---- 魔窟练兵（魔族·中级，2027-01-02 实机操作通关并标定）：牛魔王 ----
+# ---- → 「魔王军点兵」气泡记忆动作小游戏 ----
+
+MK_SIG_ITEMS = [
+    ("·[日常]魔窟练兵[山河名望]", [14, 232, 204, 254], 0.97),
+    ("看看魔王寨的牛魔王有什么需", [20, 251, 221, 272], 0.99),
+    ("要帮忙的。", [20, 267, 96, 289], 1.0),
+]
+
+_MK_BUB_LINES = {
+    "atk": ("勇猛直前，无", "所畏惧"),
+    "def": ("无敌牛皮、坚", "韧不破"),
+    "cast": ("紊乱兽元之法", "，尽在掌握"),
+}
+
+
+def _mk_bub(top=None, bot=None):
+    """合成气泡 OCR 行：上槽 y305-347（上一招）、下槽 y356-399（最新一招）。"""
+    items = []
+    if top:
+        items += [(t, [694, 305 + i * 19, 803, 329 + i * 19], 0.99)
+                  for i, t in enumerate(_MK_BUB_LINES[top])]
+    if bot:
+        items += [(t, [694, 356 + i * 20, 803, 381 + i * 20], 0.99)
+                  for i, t in enumerate(_MK_BUB_LINES[bot])]
+    return items
+
+
+def test_moku_register_dialog_and_minigame_flow(monkeypatch):
+    """① 登记（中级·魔窟练兵）/对话表/skip 台词（skip 键与追踪行区分）。
+
+    ② 气泡台词分类（实机 OCR + 形近误读）与提示气泡判定。
+
+    ③ _record_demo：稳态槽位对确认——瞬态错对（上槽不符/上槽缺失）拒绝、
+    连续同招式可确认、提示气泡收尾返回完整序列。
+
+    ④ _play_input：按序逐个点图标（每步等「剩余」→ 点 → 等受理 → 下一招），
+    点对位置=标题中心相对偏移（攻击/施法/攻击/防御）；点错即「失败」返回；
+    受理超时补点一次。
+
+    ⑤ _handle_moku：触发词不在（任务追踪消失）不动作；面板未命中不进入；
+    命中阻塞 play_moku；连续失败达上限停止进入；_reset_moku_state 复位。
+
+    ⑥ _wait_success_close：成功后被动等面板自动关闭（零点击——任务追踪中
+    任务消失后不再继续操作窗口）。
+    """
+    # ① 登记与对话表
+    assert any(t["title"] == "魔窟练兵" and t["level"] == "中级"
+               for t in mingwang.CLAIM_TASKS)
+    assert mingwang.DIALOG_OPTION_MAP.get(
+        "咱们魔族的风格就是：有肉一块吃，有酒一块喝，至于有怪，"
+        "还是你自己杀") == "<山河名望>"
+    assert mingwang.DIALOG_OPTION_MAP.get("一群懒得要死的家伙") \
+        == "是逆天魔遣我过来帮忙的。"
+    assert mingwang.DIALOG_OPTION_MAP.get("那正好，俺来出招") == "看我的吧！"
+    assert mingwang.DIALOG_SKIP_TEXTS.get("去看看魔王寨的牛魔王") == 1
+    # 追踪行「看看魔王寨的牛魔王…」不含 skip 键（行走中不会误命中点屏）
+    assert "去看看" not in "".join(t for t, _r, _s in MK_SIG_ITEMS)
+
+    # ② 分类与提示判定
+    cb = _mw_mk._classify_bubble
+    for text, want in (("勇猛直前，无", "atk"), ("所畏惧", "atk"),
+                       ("勇狂直前", "atk"), ("无敌牛皮、坚", "def"),
+                       ("韧不破", "def"), ("无散牛皮、韧不破", "def"),
+                       ("紊乱兽元之法", "cast"), ("，尽在掌握", "cast"),
+                       ("素乱兽元之法，尽在掌握", "cast")):
+        assert cb(text) == want, text
+    assert cb("斧头帮小虾米") is None and cb("") is None
+    assert _mw_mk._is_prompt("请少侠按照俺演示招式顺序依次演练")
+    assert not _mw_mk._is_prompt("勇猛直前，无所畏惧")
+
+    # ③ _record_demo（脚本化气泡帧序列）
+    script = [
+        [], _mk_bub(bot="atk"), _mk_bub(bot="atk"),
+        _mk_bub(top="atk", bot="cast"), _mk_bub(top="atk", bot="cast"),
+        _mk_bub(top="def", bot="cast"), _mk_bub(top="def", bot="cast"),
+        _mk_bub(bot="cast"), _mk_bub(bot="cast"),
+        _mk_bub(top="cast", bot="atk"), _mk_bub(top="cast", bot="atk"),
+        _mk_bub(top="atk", bot="def"), _mk_bub(top="atk", bot="def"),
+        [("请少侠按照俺", [694, 323, 803, 347], 0.99),
+         ("演示招式顺序", [694, 341, 803, 364], 0.99),
+         ("依次演练", [712, 359, 784, 380], 0.99)],
+    ]
+
+    def _ocr(img, regions):
+        if tuple(regions[0]) == _mw_mk.MK_BUBBLE_REGION:
+            return script.pop(0), None
+        return [], None
+
+    monkeypatch.setattr(_mw_mk.game_map, "ocr_regions", _ocr)
+    monkeypatch.setattr(_mw_mk.time, "sleep", lambda s: None)
+    monkeypatch.setattr(_mw_mk, "log", lambda *a, **k: None)
+    win = _FakeWin([Image.fromarray(np.zeros((831, 1378, 3), np.uint8))])
+    seq, sinfo = _mw_mk._record_demo(win, (156, 299))
+    assert seq == ["atk", "cast", "atk", "def"]
+    assert "4 招" in sinfo
+
+    # ④ _play_input：成功路径（点击位置=标题中心+图标偏移）
+    clicks = []
+    monkeypatch.setattr(_mw_mk, "human_click",
+                        lambda w, x, y: clicks.append((x, y)))
+    statuses = iter([(True, "剩余5秒", None), (True, "", None),
+                     (True, "剩余5秒", None), (True, "", None),
+                     (True, "剩余5秒", None), (True, "", None),
+                     (True, "剩余5秒", None), (True, "成功", None),
+                     (True, "成功", None)])
+    monkeypatch.setattr(_mw_mk, "_wait_status",
+                        lambda w, pt, pred, timeout, confirm=1:
+                        next(statuses))
+    ok, iinfo = _mw_mk._play_input(object(), (156, 299),
+                                   ["atk", "cast", "atk", "def"])
+    assert ok and "4 招" in iinfo
+    assert clicks == [(93, 447), (217, 447), (93, 447), (154, 447)]
+    # 点错 → 状态行「失败」立即返回失败（不再继续点）
+    clicks.clear()
+    statuses = iter([(True, "剩余5秒", None), (True, "失败", None)])
+    ok, iinfo = _mw_mk._play_input(object(), (156, 299), ["atk", "cast"])
+    assert ok is False and "失败" in iinfo and clicks == [(93, 447)]
+    # 受理超时（点击被吞）→ 补点一次同图标后成功
+    clicks.clear()
+    statuses = iter([(True, "剩余5秒", None),
+                     (False, "剩余5秒", None), (True, "成功", None),
+                     (True, "成功", None)])
+    ok, iinfo = _mw_mk._play_input(object(), (156, 299), ["atk"])
+    assert ok and clicks == [(93, 447), (93, 447)]
+
+    # ⑤ _handle_moku 触发门控
+    plays = []
+    monkeypatch.setattr(_mw_mk, "_seal_frame",
+                        lambda w, items: (None, object()))
+    monkeypatch.setattr(_mw_mk.game_map, "best_match_np",
+                        lambda bgr, icon, region=None: (0.1, (0, 0)))
+    monkeypatch.setattr(_mw_mk, "play_moku",
+                        lambda win, pt, prefix="名望":
+                        (plays.append(pt) or True, "作答成功"))
+    _mw_mk._reset_moku_state()
+    other = [("·[日常]药园虫患[山河名望]", [14, 232, 204, 254], 0.97)]
+    assert _mw_mk._handle_moku(object(), other, None) is False
+    assert plays == []
+    _mw_mk._mk_last_check = 0.0
+    assert _mw_mk._handle_moku(object(), MK_SIG_ITEMS, None) is False
+    assert plays == []
+    monkeypatch.setattr(_mw_mk.game_map, "best_match_np",
+                        lambda bgr, icon, region=None: (1.0, (156, 299)))
+    _mw_mk._mk_last_check = 0.0
+    assert _mw_mk._handle_moku(object(), MK_SIG_ITEMS, None) is True
+    assert plays == [(156, 299)]
+    # 连续失败达上限后停止自动进入（不再调 play_moku）
+    _mw_mk._mk_fail_streak = _mw_mk.MK_PLAY_FAIL_MAX
+    _mw_mk._mk_last_check = 0.0
+    assert _mw_mk._handle_moku(object(), MK_SIG_ITEMS, None) is False
+    assert len(plays) == 1
+    _mw_mk._reset_moku_state()
+    assert _mw_mk._mk_fail_streak == 0
+
+    # ⑥ 成功收尾：只截帧等标题模板消失，全程零点击
+    close_clicks = []
+    monkeypatch.setattr(_mw_mk, "human_click",
+                        lambda *a, **k: close_clicks.append(a))
+    scores = iter([1.0, 0.05])
+    monkeypatch.setattr(_mw_mk.game_map, "best_match_np",
+                        lambda bgr, icon, region=None: (next(scores),
+                                                        (156, 299)))
+    ok, cinfo = _mw_mk._wait_success_close(
+        _FakeWin([_pil(_noise_bgr(seed=20270102))]), (156, 299), "作答成功")
+    assert ok and "自动关闭" in cinfo and close_clicks == []

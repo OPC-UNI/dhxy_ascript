@@ -244,6 +244,17 @@
    直接复用 minigames/duchong.play：只拍幼年/成年/彩翼毒虫，银翼蜻蜓和
    七星虫不拍；一局达标直接弹完成对话「多谢少侠帮忙，这下药园的药草
    都能健康成长了！」）→ 任务完成。入口见 minigames/mingwang_yaoyuan.py。
+   魔窟练兵（魔族·中级，2027-01-02 实机全流程操作通关并标定）：看板接取后
+   逆天魔台词「去看看魔王寨的牛魔王有啥需要帮忙的。」点屏推进 → 追踪点绿字
+   「牛魔王」自动寻路到 魔王寨(75,42) → 牛魔王三屏对话依次选「<山河名望>」
+   「是逆天魔遣我过来帮忙的。」「看我的吧！」→ 传送到 大唐边境(447,156) 弹出
+   「魔王军点兵」面板：点「开始」→ 听牛魔王每 ~3.1s 喊一招（气泡实时 OCR：
+   勇猛直前，无所畏惧=攻击 / 无敌牛皮、坚韧不破=防御 / 紊乱兽元之法，尽在
+   掌握=施法）→ 提示气泡「请少侠按照俺演示招式顺序依次演练一遍。」后按顺序
+   逐个点击动作图标（每步 6s 倒计时「剩余N秒」，点错/超时立刻「失败」，点
+   「重新开始」重来）→ 全部点对状态行变「成功」→ 面板自动关闭、追踪消失 =
+   任务完成；**任务追踪中任务消失后不再继续操作窗口**。状态机与面板/气泡
+   标定见 minigames/mingwang_moku.py。
 5. 领取后（用户 2026-11-10 规则）：接取后出现对话框——对话框模板
    门控命中则点屏幕中间关闭；任务追踪出现「山河名望」→ 复用
    workflows.follow.follow_task 跟踪到任务完成（每轮点击追踪绿字推进）。
@@ -322,6 +333,7 @@ from ..minigames import (mingwang_diaoyu as diaoyu,
                          mingwang_jiamo as jiamo,
                          mingwang_lanruo as lanruo,
                          mingwang_lingligao as lingligao,
+                         mingwang_moku as moku,
                          mingwang_qingteng as qingteng,
                          mingwang_mingdeng as mingdeng,
                          mingwang_renshenguo as renshenguo,
@@ -928,6 +940,17 @@ CLAIM_TASKS = (
     # 银翼蜻蜓/七星虫；一局达标直接弹完成对话「多谢少侠帮忙，这下药园的
     # 药草都能健康成长了！」）→ 任务完成。入口见 minigames/mingwang_yaoyuan.py。
     {"title": "药园虫患", "level": "初级"},
+    # 魔窟练兵（魔族，2027-01-02 实机全流程操作通关并标定，山水云烟-飘过
+    # 小虎鱼）：中级卡片（卡片描述「兵刃久了不用会生锈，长久蛰伏的魔兵亦是
+    # 如此。」）；逆天魔台词推进 → 追踪点绿字「牛魔王」自动寻路到 魔王寨
+    # (75,42) → 牛魔王三屏对话选「<山河名望>」/「是逆天魔遣我过来帮忙的。」
+    # /「看我的吧！」→ 传送到大唐边境弹出「魔王军点兵」小游戏面板：听牛魔王
+    # 每 ~3.1s 喊一招（气泡实时 OCR：勇猛直前=攻击/无敌牛皮=防御/紊乱兽元=施法）
+    # → 提示「请少侠按照俺演示招式顺序依次演练一遍。」后按序逐个点动作图标
+    # （每步 6s 倒计时，点错/超时即失败可重新开始）→ 全对变「成功」→ 面板
+    # 自动关闭、追踪消失 = 任务完成；任务追踪消失后不再操作窗口。
+    # 状态机与面板/气泡标定见 minigames/mingwang_moku.py。
+    {"title": "魔窟练兵", "level": "中级"},
 )
 
 
@@ -1888,6 +1911,14 @@ DIALOG_OPTION_MAP = {
     # 毒虫吧！」选「开始吧！」（点击后弹出拍毒虫面板，见 mingwang_yaoyuan）
     "药园的毒草真是越长越多了": "是瑶姬大人遣我过来帮忙的。",
     "请少侠帮忙消灭毒虫吧": "开始吧！",
+    # 魔窟练兵（魔族·中级，2027-01-02 实机）：魔王寨(75,42) 牛魔王第一屏与
+    # 凿石造像同文同选项（选「<山河名望>」，表已收录上方）；第二屏「一群懒得
+    # 要死的家伙…」三选项（为何要操练？/是逆天魔遣我过来帮忙的。/我路过，
+    # 溜达溜达。）选「是逆天魔遣我过来帮忙的。」；第三屏「那正好，俺来出招…」
+    # 两选项（看我的吧！/还是先做一下心理准备吧！）选「看我的吧！」→ 传送到
+    # 大唐边境弹出「魔王军点兵」小游戏面板（见 minigames/mingwang_moku.py）。
+    "一群懒得要死的家伙": "是逆天魔遣我过来帮忙的。",
+    "那正好，俺来出招": "看我的吧！",
 }
 
 # ---- 点击屏幕中间推进的对话（同玄枢轶闻/客栈的跳过对话表机制）----
@@ -1969,6 +2000,11 @@ DIALOG_SKIP_TEXTS = {
     "药园里的毒虫马上要出来进食": 1,
     "这下药园的药草都能健康成长": 1,
     "多谢少侠帮忙，这下药园的药草都能健康成长了！":1,
+    # 魔窟练兵（魔族·中级，2027-01-02 实机）：领取后逆天魔台词「去看看魔王寨
+    # 的牛魔王 有啥需要帮忙的。」（无选项，点屏推进并自动寻路）。注意与追踪
+    # 文案「看看魔王寨的牛魔王有什么需要帮忙的。」区分（无「去」字），行走中
+    # 追踪行不会误命中 skip 表。
+    "去看看魔王寨的牛魔王": 1,
 }
 
 
@@ -2087,6 +2123,8 @@ def _handle_dialog_options(win, items, img_np):
     返回是否已处理。
     """
     if shahai._maybe_play_shahai(win):
+        return True
+    if moku._handle_moku(win, items, img_np):
         return True
     if diyu._handle_diyu_dialog(win, items, img_np):
         return True
@@ -2302,6 +2340,7 @@ def _post_claim_flow(win):
     lanruo._reset_lanruo_state()  # 兰若灯火：新任务防残留（armed 复位）
     qingteng._reset_qingteng_state()  # 清藤苏生：新任务防残留
     yaoyuan._reset_yaoyuan_state()  # 药园虫患：新任务防残留
+    moku._reset_moku_state()  # 魔窟练兵：新任务防残留（限频/失败计数复位）
     dismissed, dinfo = _dismiss_claim_dialog(win)
     log(f"[名望] {dinfo}", "SYS" if dismissed else "INFO")
     ok, info, seen = _resume_tracking(win)

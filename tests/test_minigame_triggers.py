@@ -9,10 +9,12 @@ from src.minigames import duchong
 from src.tasks import kezhan, xuanshu
 
 
-# ---- 客栈：拍毒虫优先于已 armed 的音律 ----
-def test_kezhan_duchong_priority_over_armed_yinlv(monkeypatch):
+# ---- 客栈拍毒虫优先于已 armed 的音律；玄枢机关须先命中提示对话 ----
+def test_minigame_trigger_gates_panel_priority_and_dialog_requirement(
+        monkeypatch):
     import numpy as np
 
+    # ① 客栈：面板按钮在场 → 只进拍毒虫，不进入已 armed 的音律检测
     monkeypatch.setattr(kezhan, "_kj_frame",
                         lambda win, items: np.zeros((10, 10, 3), np.uint8))
     monkeypatch.setattr(kezhan, "is_in_battle_frame", lambda bgr: False)
@@ -28,16 +30,25 @@ def test_kezhan_duchong_priority_over_armed_yinlv(monkeypatch):
                         lambda items, xmax=None: [])
     monkeypatch.setattr(kezhan.task_tracker, "panel_row_xmax",
                         lambda img: None)
-
     calls = []
     monkeypatch.setattr(kezhan, "_play_duchong",
                         lambda win: calls.append("duchong") or (True, "ok"))
     monkeypatch.setattr(kezhan, "_play_yinlv",
                         lambda win, banner_pt=None: calls.append("yinlv")
                         or (kezhan.YINLV_DONE, "ok"))
-
     assert kezhan._handle_follow_extras(object(), [], None) is True
-    assert calls == ["duchong"]  # 面板按钮在场时不再进入音律检测
+    assert calls == ["duchong"]
+
+    # ② 玄枢：无机关提示对话 → 不进入机关流程
+    jiguan_calls = []
+    monkeypatch.setattr(xuanshu, "_diaoyu_window_check", lambda *a, **k: False)
+    monkeypatch.setattr(xuanshu, "_play_jiguan_puzzle",
+                        lambda *a, **k: jiguan_calls.append("jiguan")
+                        or (True, "ok"))
+    monkeypatch.setattr(xuanshu.game_map, "find_template_in",
+                        lambda *a, **k: None)  # 锄遗聚宝不在场
+    assert xuanshu._follow_wait_handler(object(), [], None, None) is False
+    assert jiguan_calls == []
 
 
 # ---- 客栈：愿者上钩钓鱼（2026-12-04 用户规则：命中 xuanshu_diaoyu 即钓鱼）----
@@ -71,14 +82,3 @@ def _patch_extras_for_diaoyu(monkeypatch, play_result, fail_present=False):
                         lambda img: None)
     monkeypatch.setattr(kezhan, "log", lambda *a, **k: None)
     return calls
-
-
-def test_xuanshu_jiguan_requires_dialog_text(monkeypatch):
-    calls = []
-    monkeypatch.setattr(xuanshu, "_diaoyu_window_check", lambda *a, **k: False)
-    monkeypatch.setattr(xuanshu, "_play_jiguan_puzzle",
-                        lambda *a, **k: calls.append("jiguan") or (True, "ok"))
-    monkeypatch.setattr(xuanshu.game_map, "find_template_in",
-                        lambda *a, **k: None)  # 锄遗聚宝不在场
-    assert xuanshu._follow_wait_handler(object(), [], None, None) is False
-    assert calls == []  # 没有提示对话，不进入机关流程
